@@ -2864,6 +2864,12 @@ A2A = [
         'if method == "SendStreamingMessage":',
     ),
     ('_ENDED = "TASK_STATE_CANCELED"', '_ENDED = "TASK_STATE_FAILED"'),
+    # A message that a late injection held goes after its call ended as a copy
+    # (#105, ADR 0064), caught by the A2A wire vectors' fields.
+    (
+        "                    response = await (self._complete(request) if held else send())",
+        "                    response = await send()",
+    ),
 ]
 
 
@@ -3131,6 +3137,19 @@ MCP = [
     ),
     ('kept.append("data: " + error)', 'kept.append("data:" + error)'),
     ("    if not _within(message, _DEPTH):\n        return None\n", ""),
+    # A tool call that a late injection held goes after its call ended as a
+    # copy, and a copy in a session that session_lost ended is answered 404
+    # unsent (#105, ADR 0064), caught by the MCP wire vectors.
+    (
+        "                    response = await (self._complete(request) if held else send())",
+        "                    response = await send()",
+    ),
+    (
+        "        if named is not None and named in self._lost:\n"
+        "            return cast(Resp, _library(request).Response(404, request=request))\n"
+        "        copy = _detached(request)",
+        "        copy = _detached(request)",
+    ),
 ]
 
 # The harness's Agent Framework driver, scripted model and model wiring (ADR
@@ -3215,6 +3234,17 @@ WIRE = [
         "out.append(c)",
     ),
     (" or (base == 10 and len(digits) > 10)", ""),
+    # The copy that completes a late write (#105, ADR 0064) drops the fields of
+    # one connection and those that its Connection field names.
+    (
+        "        if name.lower() not in _HOP and name.lower() not in named",
+        "        if name.lower() not in named",
+    ),
+    (
+        "        if name.lower() not in _HOP and name.lower() not in named",
+        "        if name.lower() not in _HOP",
+    ),
+    ("        token.strip().lower()\n", "        token.lower()\n"),
     # A write that raised after the server took it (#51): the adapter probes
     # once more, and a probe that fails too leaves the effect unknown.
     (
@@ -5626,6 +5656,38 @@ def check_dotnet():
             "catch (InvalidOperationException)\n            {\n                continue;",
             "catch (ArgumentException)\n            {\n                continue;",
         ),
+        # A write that a late injection held goes after its call ended as a copy
+        # taken while the client's exchange was open, without the fields of one
+        # connection or those its Connection field names, and a copy in a
+        # session that session_lost ended is answered 404 unsent (#105, ADR
+        # 0064). Caught by the wire vectors' refunds, fields and events.
+        (
+            "Adapters/McpWireHandler.cs",
+            "? await CompleteAsync(copy, named, token).ConfigureAwait(false)",
+            "? await Send(token).ConfigureAwait(false)",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "        if (named is { } session && lost.ContainsKey(session)) "
+            "return new HttpResponseMessage(HttpStatusCode.NotFound);\n",
+            "",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "? await CompleteAsync(copy, token).ConfigureAwait(false)",
+            "? await Send(token).ConfigureAwait(false)",
+        ),
+        (
+            "Adapters/Wire.cs",
+            "!Hop.Contains(f.Key) && !named.Contains(f.Key)",
+            "!named.Contains(f.Key)",
+        ),
+        (
+            "Adapters/Wire.cs",
+            "!Hop.Contains(f.Key) && !named.Contains(f.Key)",
+            "!Hop.Contains(f.Key)",
+        ),
+        ("Adapters/Wire.cs", "named.Add(token.Trim());", "named.Add(token);"),
         # What the MCP wire handler reads alike in a request (#43), caught by
         # McpWireTests; check_adapters holds the Python half.
         (
@@ -10034,6 +10096,43 @@ TYPESCRIPT = [
         "a2a.ts",
         'const ENDED = "TASK_STATE_CANCELED";',
         'const ENDED = "TASK_STATE_FAILED";',
+    ),
+    # A write that a late injection held goes after its call ended as a copy,
+    # without the client's signal and without the fields of one connection or
+    # those its Connection field names, and a copy in a session that
+    # session_lost ended is answered 404 unsent (#105, ADR 0064). Caught by the
+    # wire vectors, whose first request's signal is aborted after its exchange.
+    # A held copy that fails after the caller aborted is settled, not thrown;
+    # no vector fails a copy, so that has no control.
+    (
+        "mcp.ts",
+        "            const held = ended;",
+        "            const held = ended && false;",
+    ),
+    (
+        "mcp.ts",
+        "      if (session !== null && this.lost.has(session)) return new Response(null, { status: 404 });\n",
+        "",
+    ),
+    (
+        "a2a.ts",
+        "            const held = ended;",
+        "            const held = ended && false;",
+    ),
+    (
+        "wire.ts",
+        "if (!HOP.has(name) && !named.has(name)) copy.append(name, value);",
+        'if (!HOP.has("") && !named.has(name)) copy.append(name, value);',
+    ),
+    (
+        "wire.ts",
+        "if (!HOP.has(name) && !named.has(name)) copy.append(name, value);",
+        "if (!HOP.has(name) && !named.has(name.slice(1))) copy.append(name, value);",
+    ),
+    (
+        "wire.ts",
+        ".map((token) => token.trim().toLowerCase())",
+        ".map((token) => token.toLowerCase())",
     ),
     # The request the adapter carries keeps the caller's scope, and an inner
     # scope keeps the request.

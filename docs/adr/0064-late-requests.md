@@ -96,7 +96,8 @@ and the `perturb.dev/v2` semantic records are unchanged.
   shipped. Those adapters present a `late` injection as a timeout like every
   adapter, but the held request is the adapter's own action. The kill
   criterion allowed shipping slice 1 (core, tool adapters and harness) alone;
-  [#105](https://github.com/yoichiozaki/perturb/issues/105) tracks the wire.
+  [#105](https://github.com/yoichiozaki/perturb/issues/105) tracks the wire;
+  the amendment below ships it.
 
 ## Consequences
 
@@ -129,3 +130,82 @@ and the `perturb.dev/v2` semantic records are unchanged.
 - `Session.settle` / `Trial.SettleAsync` / `Session.settle` are new public
   API. Records gain one event kind; `v3alpha1` is not frozen until
   2.0.0-rc.1, where `late`, `calls` and `complete` freeze.
+
+## Amendment: late requests over the wire adapters (#105)
+
+The MCP and A2A wire adapters now complete a request that a `late` injection
+held, in all three runtimes. The adapter answers the client as a timeout as
+before; when the held action runs, after the client's call ended, it sends the
+request itself.
+
+### Decisions
+
+- **A copy, not the original.** The held request goes as a copy through the
+  adapter's inner transport, without the client's signal or cancellation. The
+  copy keeps the method, URL, HTTP version and body bytes. It drops the fields
+  that belong to one connection (`Connection`, `Content-Length`,
+  `Keep-Alive`, `Proxy-Authenticate`, `Proxy-Authorization`,
+  `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`) and
+  every field that the request's `Connection` field names. Its answer is read
+  whole (a stream to its end) and received by nobody; C# disposes it. Before
+  this change, Python already re-sent the original request, hop fields
+  included; C# failed because the client had disposed its request; TypeScript
+  failed when the client had aborted the request's signal (for example after
+  `client.close()`).
+- **When the copy is taken.** C# takes its snapshot before the write enters the
+  port, while the client's exchange is open, because the client may dispose
+  the request at any time after. The body is already buffered for the
+  adapter's own read, so the snapshot adds no read. Python builds the copy
+  when the held action runs, from the request whose body it already read;
+  TypeScript from the fields and body it read when the request arrived.
+- **A lost session stays lost.** A copy that names an MCP session that
+  `session_lost` ended is answered 404 without being sent, as every later
+  request in that session is. The issue proposed reading a 404 as an unknown
+  receipt; instead the write's commit probe decides, as for every wire write,
+  so a 404 that the server answered after committing still counts as a commit.
+- **The negative control is `timeout`.** The issue named `response_loss`. On
+  the reference hosts `response_loss` already fails the broken agent (the
+  acknowledgement is lost after the commit, and it retries with a new key), so
+  it cannot separate the two agents. With `timeout` nothing reaches the
+  server, and both agents refund once.
+- **Where the exit test runs.** The built-in targets never cross a wire
+  adapter, so a `verify_*` case in `compare.py` cannot exercise this path. The
+  exit test runs on the four reference hosts that use a wire adapter (MCP wire
+  and A2A, Python and .NET), and the TypeScript suite drives the official MCP
+  and A2A JavaScript SDKs.
+- **Nothing is faked on a client that closes.** Agent Framework Python's MCP
+  client ends its streamable HTTP session on any transport error, already
+  recorded as `CLOSES` in `conformance/adapters.py`. On that host every later
+  tool call fails locally, so only the held refund reaches the server: the
+  broken agent passes the late experiment, and the control fails its
+  `min refunds 1` check. The gate checks that host with `closed()` instead of
+  requiring its records to match.
+
+### Evidence
+
+- Shared vectors: [`mcp-wire.json`](../../conformance/mcp-wire.json) cases 69
+  and 70 and [`a2a-wire.json`](../../conformance/a2a-wire.json) cases 71 and 72.
+  They check the refunds the server took, the fields it received and the
+  events. Before the change Python failed 3 of them (hop fields, and the lost
+  session's events), C# 3 (no commit) and TypeScript 4 (`AbortError`); after
+  it, all pass in every runtime.
+- Host exit test:
+  [`late-refund.json`](../../integrations/agents/late-refund.json) and its
+  control
+  [`late-refund-control.json`](../../integrations/agents/late-refund-control.json).
+  On Agent Framework A2A (Python and .NET) and MCP wire (.NET), the broken
+  agent exits 1 with two refunds and the fixed one exits 0; the control
+  passes both. Their records are identical across hosts and model APIs.
+  Before the change, both .NET hosts recorded a `complete` without a commit,
+  and the broken agent refunded once.
+- `conformance/adapters.py` checks, in `completed()`, that the late records
+  are identical on every wire host but the closing one, that each late
+  treatment has exactly one `complete` and it committed, that the control has
+  none, and that the comparison on the reference host is "improved".
+- TypeScript drives the official MCP SDK's client and server (a late refund
+  that completes at the next call, one completed by `settle()` after
+  `client.close()`, and the timeout control) and the official A2A JavaScript
+  client against the SDK's `DefaultRequestHandler`.
+- Mutation controls in all three runtimes remove the copy, the hop and
+  `Connection` drops, the token trimming and the lost-session 404; each fails
+  the wire vectors.

@@ -59,7 +59,8 @@ public sealed class McpWireTests
     // JSON-RPC error 'refused'; with depth, with a result whose response nests that deep; and with stream, it answers
     // every request as an event stream: a notification, then the response.
     private sealed class Server(List<string> ledger, List<JsonElement?> sent, string? drop = null,
-        JsonElement @case = default) : HttpMessageHandler
+        JsonElement @case = default, List<(JsonElement? Message, HashSet<string> Fields)>? heard = null)
+        : HttpMessageHandler
     {
         private bool Has(string name, out JsonElement value)
         {
@@ -87,6 +88,7 @@ public sealed class McpWireTests
                 message = null;
             }
             sent.Add(message);
+            heard?.Add((message, Received(request)));
             JsonNode result = new JsonObject();
             var calls = Text(Member(message, "method")) == "tools/call";
             if (calls)
@@ -191,10 +193,39 @@ public sealed class McpWireTests
             Assert.True(request.Headers.TryAddWithoutValidation(pair[0].GetString()!, pair[1].GetString()));
     }
 
+    // The names of the fields a server received with a request, in lower case.
+    internal static HashSet<string> Received(HttpRequestMessage request) =>
+    [
+        .. request.Headers.NonValidated.Select(f => f.Key.ToLowerInvariant()),
+        .. request.Content?.Headers.NonValidated.Select(f => f.Key.ToLowerInvariant()) ?? [],
+    ];
+
+    // The names of the case's header fields that the server received with the case's own request, sorted, or null
+    // when the server never received it. Only a case that states them calls it: a message may hold a property name
+    // that is not Unicode text, which no lookup can compare.
+    internal static string[]? ReceivedFields(JsonElement @case, List<(JsonElement? Message, HashSet<string> Fields)> heard)
+    {
+        var id = @case.GetProperty("request").GetProperty("id");
+        foreach (var (message, fields) in heard)
+        {
+            if (message is not { ValueKind: JsonValueKind.Object } found || !found.TryGetProperty("id", out var named) ||
+                !JsonElement.DeepEquals(named, id))
+                continue;
+            var names = @case.TryGetProperty("headers", out var headers)
+                ? headers.EnumerateArray().Select(p => p[0].GetString()!.ToLowerInvariant()).Distinct()
+                : [];
+            return [.. names.Where(fields.Contains).Order(StringComparer.Ordinal)];
+        }
+        return null;
+    }
+
     private static Fault FaultOf(JsonElement fault) => new(fault.GetProperty("operation").GetString()!,
         fault.GetProperty("kind").GetString()!,
         Start: fault.TryGetProperty("start", out var start) ? start.GetInt32() : 1,
-        Value: fault.TryGetProperty("value", out var value) ? value.GetString() : null);
+        Value: fault.TryGetProperty("value", out var value) ? value.GetString() : null)
+    {
+        Calls = fault.TryGetProperty("calls", out var calls) ? calls.GetInt32() : null,
+    };
 
     // Whether the server received one of a case's later requests, and the status the client got.
     private static async Task<(bool Sent, int Status)> Step(HttpClient http, JsonElement step,
@@ -225,6 +256,7 @@ public sealed class McpWireTests
             : [FaultOf(@case.GetProperty("fault"))];
         var ledger = new List<string>();
         var sent = new List<JsonElement?>();
+        var heard = new List<(JsonElement? Message, HashSet<string> Fields)>();
         var seen = new Dictionary<string, object?>();
         var then = new List<(bool Sent, int Status)>();
         var run = await Execute(faults, operations,
@@ -232,6 +264,7 @@ public sealed class McpWireTests
             {
                 ledger.Clear();
                 sent.Clear();
+                heard.Clear();
                 seen.Clear();
                 then.Clear();
                 var fixtures = @case.TryGetProperty("unchanged", out var unchanged) && unchanged.GetBoolean()
@@ -251,7 +284,8 @@ public sealed class McpWireTests
                         }
                         : null;
                 string? drop = @case.TryGetProperty("drop", out var dropped) ? dropped.GetString() : null;
-                using var http = new HttpClient(new McpWireHandler(trial, new Server(ledger, sent, drop, @case),
+                using var http = new HttpClient(new McpWireHandler(trial,
+                    new Server(ledger, sent, drop, @case, heard),
                     new Dictionary<string, Func<CancellationToken, ValueTask<object?>>>
                     {
                         ["issue_refund"] = _ => drop == "down" && ledger.Count > 0
@@ -311,10 +345,14 @@ public sealed class McpWireTests
                 {
                     seen["error"] = "infrastructure";
                 }
+                // As the MCP client does: a request is disposed once its exchange ended.
+                request.Dispose();
                 seen["sent"] = sent.Count > 0;
                 if (@case.TryGetProperty("then", out var steps))
                     foreach (var step in steps.EnumerateArray())
                         then.Add(await Step(http, step, sent, ct));
+                seen["refunds"] = ledger.Count;
+                if (@case.TryGetProperty("fields", out _)) seen["fields"] = ReceivedFields(@case, heard);
             }, @case.TryGetProperty("apiVersion", out var apiVersion) ? apiVersion.GetString()! : Experiment.Version);
         // The last arm that ran: the treatment, or a control that failed closed.
         var row = run.Results[^1];
@@ -341,6 +379,10 @@ public sealed class McpWireTests
         Assert.Equal(@case.TryGetProperty("then", out var later)
             ? later.EnumerateArray().Select(s => (s.GetProperty("sent").GetBoolean(), s.GetProperty("status").GetInt32()))
             : [], then);
+        if (@case.TryGetProperty("refunds", out var refunds))
+            Assert.Equal(refunds.GetInt32(), seen["refunds"]);
+        if (@case.TryGetProperty("fields", out var fields))
+            Assert.Equal(fields.EnumerateArray().Select(f => f.GetString()), (string[]?)seen["fields"]);
     }
 
     [Fact]

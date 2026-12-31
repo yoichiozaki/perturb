@@ -44,6 +44,7 @@ from ._wire import (
     _body,
     _changed,
     _constant,
+    _detached,
     _integer,
     _ipv4,
     _library,
@@ -458,11 +459,15 @@ class WireTransport(Generic[Req, Resp]):
 
         if capability == "write":
             probe = self._commits[name]
+            # Set once the call ended. A late injection's request runs after
+            # that, when the client stopped waiting, so it goes as a copy.
+            ended = False
 
             async def write() -> Receipt[Resp]:
+                held = ended
                 before = await _observe(port, probe)
                 try:
-                    response = await send()
+                    response = await (self._complete(request) if held else send())
                 except Exception as error:
                     return Receipt.failed(error, await _settled(probe, before))
                 try:
@@ -472,7 +477,10 @@ class WireTransport(Generic[Req, Resp]):
                     raise
                 return Receipt(response, committed)
 
-            return await port.write(name, write, agent=agent, offers=_OFFERS)
+            try:
+                return await port.write(name, write, agent=agent, offers=_OFFERS)
+            finally:
+                ended = True
         if capability == "read":
             fixture = self._fixtures.get(name)
 
@@ -490,6 +498,17 @@ class WireTransport(Generic[Req, Resp]):
                 ),
             )
         return await port.call(name, send, agent=agent, offers=_OFFERS)
+
+    async def _complete(self, request: Req) -> Resp:
+        """Send a tool call that a ``late`` injection held, after its call ended
+        (ADR 0064): a copy, through the inner transport, read whole and then
+        received by nobody. A session that ``session_lost`` ended stays lost, so
+        a copy that names it is answered 404 without being sent."""
+        named = _session(request)
+        if named is not None and named in self._lost:
+            return cast(Resp, _library(request).Response(404, request=request))
+        copy = _detached(request)
+        return await _whole(copy, await self._inner.handle_async_request(copy))
 
     async def __aenter__(self) -> WireTransport[Req, Resp]:
         enter = getattr(self._inner, "__aenter__", None)

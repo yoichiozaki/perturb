@@ -33,7 +33,7 @@ import {
 } from "../src/index.js";
 import { INTERVENTIONS, wireFetch, type Fetch, type Fixture } from "../src/a2a.js";
 import type { JsonObject } from "../src/model.js";
-import { ROOT } from "./support.js";
+import { ROOT, received, receivedFields } from "./support.js";
 
 type Row = Run["results"][number];
 
@@ -134,7 +134,9 @@ function pathOf(url: string): string {
  * With remote "error", every message gets the file's JSON-RPC failure, and with
  * an answer, every message gets that text, as an event stream for a streaming
  * message. With drop, the connection fails before or after the server handles
- * the message, as fetch fails.
+ * the message, as fetch fails. heard collects each message with the names of
+ * the fields it came with, and a request whose signal aborted fails as fetch
+ * fails it.
  */
 function server(
   ledger: string[],
@@ -142,12 +144,15 @@ function server(
   remote: unknown = null,
   answer: string | null = null,
   drop: string | null = null,
+  heard: Array<[unknown, Set<string>]> = [],
 ): Fetch {
   return async (input, init) => {
+    if (init?.signal?.aborted === true) throw new DOMException("This operation was aborted", "AbortError");
     if (drop === "before") throw new TypeError("fetch failed");
     // A body that .NET would not parse, such as one with NaN, has no method.
     const message = loads(await bytesOf(init));
     sent.push(message);
+    heard.push([message, received(input, init)]);
     const fields = isObject(message) ? message : {};
     const method = fields["method"];
     const sends = method === "SendMessage" || method === "SendStreamingMessage";
@@ -239,6 +244,8 @@ interface Seen {
   error?: string;
   sent?: boolean;
   then: Step[];
+  refunds?: number;
+  fields?: string[] | null;
 }
 
 function encoded(value: unknown): Uint8Array {
@@ -287,12 +294,14 @@ for (const [n, item] of CASES.entries()) {
   test(`wire vector ${n}: ${(item["about"] as string).slice(0, 72)}`, async () => {
     const ledger: string[] = [];
     const sent: unknown[] = [];
+    const heard: Array<[unknown, Set<string>]> = [];
     const got: Seen[] = [];
     const written = (WRITTEN["cases"] as JsonObject[])[n] as JsonObject;
     const request = item["request"] as JsonObject;
     const scenario: Scenario = async (session) => {
       ledger.length = 0;
       sent.length = 0;
+      heard.length = 0;
       const fixture: Fixture | null =
         item["unchanged"] === true
           ? () => {
@@ -305,7 +314,7 @@ for (const [n, item] of CASES.entries()) {
               : null;
       const answer = Object.hasOwn(item, "answer") ? text(item["answer"] as unknown[]) : null;
       const drop = (item["drop"] as string | undefined) ?? null;
-      const send = wireFetch(session, server(ledger, sent, item["remote"] ?? null, answer, drop), {
+      const send = wireFetch(session, server(ledger, sent, item["remote"] ?? null, answer, drop, heard), {
         agents: (item["agents"] ?? A2A["agents"]) as Record<string, string>,
         commits: {
           issue_refund: () => {
@@ -317,11 +326,14 @@ for (const [n, item] of CASES.entries()) {
       });
       const body = Object.hasOwn(item, "body") ? latin1(text(item["body"] as unknown[])) : encoded(written["request"]);
       const seen: Seen = { then: [] };
+      // As a client that gave up does: the request's signal aborts once its exchange ended.
+      const exchange = new AbortController();
       try {
         const response = await send((item["url"] as string | undefined) ?? `http://agents.test/${item["agent"] as string}`, {
           method: "POST",
           body,
-          headers: { "content-type": "application/json" },
+          headers: [["content-type", "application/json"], ...((item["headers"] ?? []) as Array<[string, string]>)],
+          signal: exchange.signal,
         });
         seen.status = response.status;
         const reply = await response.text();
@@ -338,12 +350,15 @@ for (const [n, item] of CASES.entries()) {
         // A client that swallows errors.
         seen.error = failure(error);
       }
+      exchange.abort();
       seen.sent = sent.length > 0;
       const names = new Map<string, unknown>();
       if (Object.hasOwn(item, "then")) {
         for (const key of ["result", "rpcError", "stream"] as const) bound(item[key], seen[key], names);
       }
       seen.then = await then(send, (item["then"] ?? []) as JsonObject[], (written["then"] ?? []) as JsonObject[], sent, names);
+      seen.refunds = ledger.length;
+      if (Object.hasOwn(item, "fields")) seen.fields = receivedFields(item, heard);
       got.push(seen);
       return { done: 1 };
     };
@@ -383,6 +398,8 @@ for (const [n, item] of CASES.entries()) {
         assert.ok(bound(step[key], record[key], names), `${JSON.stringify(step)} got ${JSON.stringify(record)}`);
       }
     }
+    if (Object.hasOwn(item, "refunds")) assert.equal(seen.refunds, item["refunds"]);
+    if (Object.hasOwn(item, "fields")) assert.deepStrictEqual(seen.fields, item["fields"]);
   });
 }
 
@@ -1367,6 +1384,46 @@ for (const kind of ["task_failed", "task_failed_after_commit"]) {
     assert.deepStrictEqual((seen[0] as Record<string, unknown>)["client"], completed);
     assert.deepStrictEqual((seen[0] as Record<string, unknown>)["agent"], completed);
     assert.deepStrictEqual([control?.outcome, treated?.outcome], ["Passed", "Passed"]);
+  });
+}
+
+for (const kind of ["late", "timeout"]) {
+  test(`a refund message that ${kind} ends reaches the A2A SDK's agent ${kind === "late" ? "after its client gave up" : "never"} (#105)`, async () => {
+    // The client that sends the refund again after it failed. late holds the
+    // streaming message until just before the retry and then sends it, so the
+    // agent refunds twice and its stream is read to the end; timeout, the
+    // negative control, never sends it.
+    const seen: Array<[unknown[], number]> = [];
+    const scenario = async (session: Session) => {
+      const ledger: string[] = [];
+      const results: unknown[] = [];
+      const tool = async (args: JsonObject): Promise<string> => {
+        ledger.push(String(args["order_id"]));
+        return "refunded";
+      };
+      const agent = endpointOf(new JsonRpcTransportHandler(new DefaultRequestHandler(CARD, new InMemoryTaskStore(), new Delegate(tool))));
+      const through = wireFetch(session, agent, { agents: { [AGENT_URL]: "issue_refund" }, commits: { issue_refund: () => ledger.length } });
+      const client = await new ClientFactory({ transports: [new JsonRpcTransportFactory({ fetchImpl: through as typeof fetch })] }).createFromAgentCard(CARD);
+      const refund = JSON.stringify({ order_id: "order-1", amount_cents: 3500 });
+      try {
+        results.push(typeof (await sendRefund(client, refund)));
+      } catch (error) {
+        results.push((error as Error).name);
+        results.push(typeof (await sendRefund(client, refund)));
+      }
+      seen.push([results, ledger.length]);
+      return { done: 1 };
+    };
+    const fault = kind === "late" ? { operation: "issue_refund", kind, calls: 1 } : { operation: "issue_refund", kind };
+    const [control, treated] = (await execute(plan([fault], "perturb.dev/v3alpha1"), scenario)).results;
+    assert.deepStrictEqual([control?.outcome, treated?.outcome, treated?.error], ["Passed", "Passed", undefined]);
+    const held = kind === "late" ? [["complete", "issue_refund"], ["commit", "issue_refund"]] : [];
+    assert.deepStrictEqual(
+      treated?.events.map((e) => [e.kind, e.name]),
+      [["call", "issue_refund"], ["inject", kind], ...held, ["call", "issue_refund"], ["commit", "issue_refund"]],
+    );
+    assert.deepStrictEqual(seen[0], [["string"], 1]);
+    assert.deepStrictEqual(seen[1], [["TimeoutError", "string"], kind === "late" ? 2 : 1]);
   });
 }
 

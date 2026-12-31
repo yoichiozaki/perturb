@@ -513,6 +513,13 @@ const result = await run(
 - A session belongs to its endpoint, computed as the other two compute it
   from the URL that the client gives `fetch`; a host name outside ASCII is
   compared in its ASCII form.
+- `late` on a write rejects as `timeout` does and holds the call. When the
+  engine completes it, the adapter sends a copy through the inner `fetch`:
+  the same method, URL and body, without the client's signal, the fields of
+  one connection or those its `Connection` field names. Its answer is read
+  whole and reaches nobody, so a client that aborted its request or closed
+  meanwhile does not stop it. A copy whose session `session_lost` ended gets
+  404 without being sent.
 
 ## A2A messages over fetch
 
@@ -578,6 +585,8 @@ const result = await run(
 - A body is read as the MCP adapter reads one, and a message's response,
   a whole event stream included, is read before the client gets it, so a
   write's probe runs after the agent has answered.
+- `late` on a write rejects as `timeout` does, and its completion sends a
+  copy of the message as the MCP adapter does.
 
 ## The command line
 

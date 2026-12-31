@@ -316,20 +316,32 @@ public sealed class A2AWireHandler : DelegatingHandler
             case OperationKind.Write:
                 var probe = commits[name];
                 HttpResponseMessage? captured = null;
+                // Set once the call ended. A late injection's message is sent after that, when the client stopped
+                // waiting and may have disposed its request, so it goes as a copy taken now.
+                var ended = false;
+                var copy = await DetachedAsync(request, cancellationToken).ConfigureAwait(false);
                 try
                 {
                     var result = await port.WriteAsync(name, async token =>
                     {
+                        var held = ended;
                         var before = await ObserveAsync(probe, token).ConfigureAwait(false);
                         HttpResponseMessage response;
-                        try { response = await Send(token).ConfigureAwait(false); }
+                        try
+                        {
+                            response = held
+                                ? await CompleteAsync(copy, token).ConfigureAwait(false)
+                                : await Send(token).ConfigureAwait(false);
+                        }
                         catch (Exception error) when (error is not ExperimentStoppedException &&
                             !(error is OperationCanceledException && token.IsCancellationRequested))
                         {
                             return Receipt<HttpResponseMessage>.Failed(error,
                                 await SettledAsync(probe, before, token).ConfigureAwait(false));
                         }
-                        captured = response;
+                        // Nobody receives a completion's answer.
+                        if (held) response.Dispose();
+                        else captured = response;
                         var after = await ObserveAsync(probe, token).ConfigureAwait(false);
                         bool committed;
                         try { committed = !Equals(before, after); }
@@ -341,6 +353,7 @@ public sealed class A2AWireHandler : DelegatingHandler
                 }
                 finally
                 {
+                    ended = true;
                     captured?.Dispose();
                 }
             case OperationKind.Read:
@@ -351,6 +364,24 @@ public sealed class A2AWireHandler : DelegatingHandler
             default:
                 return await port.CallAsync(name, Send, agent, Offers, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    // A message that a late injection held, sent after its call ended (ADR 0064): a copy, through the inner handler,
+    // read whole.
+    private async Task<HttpResponseMessage> CompleteAsync(Func<HttpRequestMessage> copy, CancellationToken token)
+    {
+        using var request = copy();
+        var response = await base.SendAsync(request, token).ConfigureAwait(false);
+        try
+        {
+            await response.Content.LoadIntoBufferAsync(token).ConfigureAwait(false);
+        }
+        catch
+        {
+            response.Dispose();
+            throw;
+        }
+        return response;
     }
 
     private async ValueTask<object?> ObserveAsync(Func<CancellationToken, ValueTask<object?>> probe,

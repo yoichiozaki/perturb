@@ -154,7 +154,7 @@ await session.settle();
 return { refunds: ledger.count() };
 ```
 
-A request that never completes leaves its rule `unexposed-N`, and `explain` adds "call settle() before measuring". The built-in target `late-refund` and [`experiments/late/refund.json`](../../experiments/late/refund.json) are the example: the agent that reads the status and retries with a new key posts two refunds (exit 1), and the one that sends the order as its key posts one (exit 0). The MCP and A2A wire adapters present `late` as a timeout but do not yet complete a held request over the wire ([#105](https://github.com/yoichiozaki/perturb/issues/105)).
+A request that never completes leaves its rule `unexposed-N`, and `explain` adds "call settle() before measuring". The built-in target `late-refund` and [`experiments/late/refund.json`](../../experiments/late/refund.json) are the example: the agent that reads the status and retries with a new key posts two refunds (exit 1), and the one that sends the order as its key posts one (exit 0). Through the MCP and A2A wire adapters the held request completes as a copy that their inner transport sends, without the client's signal, the fields of one connection and those its `Connection` field names; a copy in an MCP session that `session_lost` ended gets 404 unsent ([#105](https://github.com/yoichiozaki/perturb/issues/105)).
 
 ## A request delivered twice
 

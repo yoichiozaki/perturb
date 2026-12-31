@@ -63,7 +63,8 @@ public sealed class A2AWireTests
     // with an answer, every message gets that text, as an event stream for a streaming message. With drop, the
     // connection ends early before or after the server handles the message.
     private sealed class Server(List<string> ledger, List<JsonElement?> sent, string? remote = null,
-        string? answer = null, string? drop = null) : HttpMessageHandler
+        string? answer = null, string? drop = null, List<(JsonElement? Message, HashSet<string> Fields)>? heard = null)
+        : HttpMessageHandler
     {
         private static HttpRequestException Dropped() =>
             new(HttpRequestError.ResponseEnded, "The response ended prematurely.");
@@ -84,6 +85,7 @@ public sealed class A2AWireTests
                 message = null;
             }
             sent.Add(message);
+            heard?.Add((message, McpWireTests.Received(request)));
             // A method that is not Unicode text names nothing, and a property whose name is not is none.
             var method = Text(Member(message, "method"));
             if (method is "SendMessage" or "SendStreamingMessage" &&
@@ -282,15 +284,20 @@ public sealed class A2AWireTests
         var fault = @case.GetProperty("fault");
         var ledger = new List<string>();
         var sent = new List<JsonElement?>();
+        var heard = new List<(JsonElement? Message, HashSet<string> Fields)>();
         var seen = new Dictionary<string, object?>();
         var then = new List<(bool Sent, int? Status, JsonNode? Result, JsonNode? Error, JsonNode? Stream)>();
         var run = await Execute(new Fault(fault.GetProperty("operation").GetString()!,
             fault.GetProperty("kind").GetString()!,
-            Value: fault.TryGetProperty("value", out var value) ? value.GetString() : null), operations,
+            Value: fault.TryGetProperty("value", out var value) ? value.GetString() : null)
+        {
+            Calls = fault.TryGetProperty("calls", out var calls) ? calls.GetInt32() : null,
+        }, operations,
             async (trial, ct) =>
             {
                 ledger.Clear();
                 sent.Clear();
+                heard.Clear();
                 seen.Clear();
                 then.Clear();
                 var fixtures = @case.TryGetProperty("unchanged", out var unchanged) && unchanged.GetBoolean()
@@ -315,7 +322,8 @@ public sealed class A2AWireTests
                     ? own.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString()!)
                     : Agents;
                 string? drop = @case.TryGetProperty("drop", out var dropped) ? dropped.GetString() : null;
-                using var http = new HttpClient(new A2AWireHandler(trial, new Server(ledger, sent, remote, text, drop),
+                using var http = new HttpClient(new A2AWireHandler(trial,
+                    new Server(ledger, sent, remote, text, drop, heard),
                     agents, new Dictionary<string, Func<CancellationToken, ValueTask<object?>>>
                     {
                         ["issue_refund"] = _ => drop == "down" && ledger.Count > 0
@@ -332,6 +340,9 @@ public sealed class A2AWireTests
                         : new StringContent(@case.GetProperty("request").GetRawText(), Encoding.UTF8,
                             "application/json"),
                 };
+                if (@case.TryGetProperty("headers", out var headers))
+                    foreach (var pair in headers.EnumerateArray())
+                        Assert.True(request.Headers.TryAddWithoutValidation(pair[0].GetString()!, pair[1].GetString()));
                 try
                 {
                     using var response = await http.SendAsync(request, ct);
@@ -366,13 +377,19 @@ public sealed class A2AWireTests
                 {
                     seen["error"] = "infrastructure";
                 }
+                // As the A2A client does: a request is disposed once its exchange ended.
+                request.Dispose();
                 seen["sent"] = sent.Count > 0;
-                if (!@case.TryGetProperty("then", out _)) return;
-                var names = new Dictionary<string, string>();
-                foreach (var key in new[] { "result", "rpcError", "stream" })
-                    Bound(@case.TryGetProperty(key, out var given) ? JsonNode.Parse(given.GetRawText(), documentOptions: Deep) : null,
-                        seen.GetValueOrDefault(key) as JsonNode, names);
-                then.AddRange(await Then(http, @case, sent, names, ct));
+                if (@case.TryGetProperty("then", out _))
+                {
+                    var names = new Dictionary<string, string>();
+                    foreach (var key in new[] { "result", "rpcError", "stream" })
+                        Bound(@case.TryGetProperty(key, out var given) ? JsonNode.Parse(given.GetRawText(), documentOptions: Deep) : null,
+                            seen.GetValueOrDefault(key) as JsonNode, names);
+                    then.AddRange(await Then(http, @case, sent, names, ct));
+                }
+                seen["refunds"] = ledger.Count;
+                if (@case.TryGetProperty("fields", out _)) seen["fields"] = McpWireTests.ReceivedFields(@case, heard);
             }, @case.TryGetProperty("apiVersion", out var version) ? version.GetString() : null);
         // The last arm that ran: the treatment, or a control that failed closed.
         var row = run.Results[^1];
@@ -411,6 +428,10 @@ public sealed class A2AWireTests
             Assert.True(Bound(Stated("rpcError"), record.Error, bound), $"{step.GetRawText()}: {record.Error?.ToJsonString()}");
             Assert.True(Bound(Stated("stream"), record.Stream, bound), $"{step.GetRawText()}: {record.Stream?.ToJsonString()}");
         }
+        if (@case.TryGetProperty("refunds", out var refunds))
+            Assert.Equal(refunds.GetInt32(), seen["refunds"]);
+        if (@case.TryGetProperty("fields", out var fields))
+            Assert.Equal(fields.EnumerateArray().Select(f => f.GetString()), (string[]?)seen["fields"]);
     }
 
     [Fact]

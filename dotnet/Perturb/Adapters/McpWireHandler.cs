@@ -155,7 +155,8 @@ public sealed class McpWireHandler : DelegatingHandler
         {
             try
             {
-                response = await DispatchAsync(request, id, name, kind, arguments, cancellationToken).ConfigureAwait(false);
+                response = await DispatchAsync(request, id, name, kind, arguments, named, cancellationToken)
+                    .ConfigureAwait(false);
             }
             catch (Exception error) when ((flight.Lost is not null || flight.Erred is not null) &&
                 !Port.Interrupted(error, cancellationToken))
@@ -244,7 +245,7 @@ public sealed class McpWireHandler : DelegatingHandler
     }
 
     private async Task<HttpResponseMessage> DispatchAsync(HttpRequestMessage request, JsonElement id, string name,
-        OperationKind kind, JsonElement arguments, CancellationToken cancellationToken)
+        OperationKind kind, JsonElement arguments, (string Endpoint, string Id)? named, CancellationToken cancellationToken)
     {
         async Task<HttpResponseMessage> Send(CancellationToken token)
         {
@@ -266,20 +267,32 @@ public sealed class McpWireHandler : DelegatingHandler
             case OperationKind.Write:
                 var probe = commits[name];
                 HttpResponseMessage? captured = null;
+                // Set once the call ended. A late injection's request runs after that, when the client stopped waiting
+                // and may have disposed its request, so it goes as a copy taken now.
+                var ended = false;
+                var copy = await DetachedAsync(request, cancellationToken).ConfigureAwait(false);
                 try
                 {
                     var result = await port.WriteAsync(name, async token =>
                     {
+                        var held = ended;
                         var before = await ObserveAsync(probe, token).ConfigureAwait(false);
                         HttpResponseMessage response;
-                        try { response = await Send(token).ConfigureAwait(false); }
+                        try
+                        {
+                            response = held
+                                ? await CompleteAsync(copy, named, token).ConfigureAwait(false)
+                                : await Send(token).ConfigureAwait(false);
+                        }
                         catch (Exception error) when (error is not ExperimentStoppedException &&
                             !(error is OperationCanceledException && token.IsCancellationRequested))
                         {
                             return Receipt<HttpResponseMessage>.Failed(error,
                                 await SettledAsync(probe, before, token).ConfigureAwait(false));
                         }
-                        captured = response;
+                        // Nobody receives a completion's answer.
+                        if (held) response.Dispose();
+                        else captured = response;
                         var after = await ObserveAsync(probe, token).ConfigureAwait(false);
                         bool committed;
                         try { committed = !Equals(before, after); }
@@ -291,6 +304,7 @@ public sealed class McpWireHandler : DelegatingHandler
                 }
                 finally
                 {
+                    ended = true;
                     captured?.Dispose();
                 }
             case OperationKind.Read:
@@ -305,6 +319,27 @@ public sealed class McpWireHandler : DelegatingHandler
             default:
                 return await port.CallAsync(name, Send, agent, Offers, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    // A tool call that a late injection held, sent after its call ended (ADR 0064): a copy, through the inner handler,
+    // read whole. A session that session_lost ended stays lost, so a copy that names it is answered 404 without being
+    // sent.
+    private async Task<HttpResponseMessage> CompleteAsync(Func<HttpRequestMessage> copy,
+        (string Endpoint, string Id)? named, CancellationToken token)
+    {
+        if (named is { } session && lost.ContainsKey(session)) return new HttpResponseMessage(HttpStatusCode.NotFound);
+        using var request = copy();
+        var response = await base.SendAsync(request, token).ConfigureAwait(false);
+        try
+        {
+            await response.Content.LoadIntoBufferAsync(token).ConfigureAwait(false);
+        }
+        catch
+        {
+            response.Dispose();
+            throw;
+        }
+        return response;
     }
 
     private async ValueTask<object?> ObserveAsync(Func<CancellationToken, ValueTask<object?>> probe,

@@ -328,3 +328,47 @@ async def _whole(request: object, response: Resp) -> Resp:
             extensions=real.extensions,
         ),
     )
+
+
+# The fields that belong to one connection (RFC 9110, section 7.6.1, and the
+# hop-by-hop fields of RFC 2616, section 13.5.1), and the length, which a copy's
+# content states again.
+_HOP = frozenset(
+    {
+        "connection",
+        "content-length",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "proxy-connection",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    }
+)
+
+
+def _detached(request: Req) -> Req:
+    """A copy of a request whose body the adapter read, for the completion of a
+    ``late`` write (ADR 0064): the same method, URL, fields and bytes, without
+    the fields that belong to one connection or that its ``Connection`` field
+    names. The client stopped waiting for the request long ago, so the copy goes
+    apart from the exchange that the client ended."""
+    real: Any = request
+    named = {
+        token.strip().lower()
+        for value in real.headers.get_list("connection")
+        for token in value.split(",")
+    }
+    headers = [
+        (name, value)
+        for name, value in real.headers.multi_items()
+        if name.lower() not in _HOP and name.lower() not in named
+    ]
+    return cast(
+        Req,
+        _library(request).Request(
+            real.method, real.url, headers=headers, content=real.content
+        ),
+    )

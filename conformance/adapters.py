@@ -539,7 +539,10 @@ def agents(with_tests=True, typed=True, shard=None):
     task, and each must show what its model read and did next; and
     task-input-required.json, whose payments agent refunds and then leaves the task
     waiting for input, where only the fixed host hands off, with its control
-    task-input-required-control.json, where nothing waits. The two Agent
+    task-input-required-control.json, where nothing waits. The MCP wire and A2A
+    hosts also run late-refund.json, whose first refund request goes through
+    after its client stopped waiting, with its control late-refund-control.json,
+    where it never does. The two Agent
     Framework function-tool hosts also run the
     malformed-call fault in perturb.dev/v3alpha1 and aimed at the final answer, which
     has no tool call to break: v1 passes that fault, and v3alpha1 must show that it
@@ -609,6 +612,8 @@ def agents(with_tests=True, typed=True, shard=None):
         definitions[AFTER_COMMIT] = agents / f"{AFTER_COMMIT}.json"
         for experiment in ASKED:
             definitions[experiment] = agents / f"{experiment}.json"
+        for experiment in LATER:
+            definitions[experiment] = agents / f"{experiment}.json"
         for experiment in EXPOSURE:
             definitions[experiment] = agents / f"{experiment}.json"
         for host, base in SESSIONS.items():
@@ -657,6 +662,10 @@ def agents(with_tests=True, typed=True, shard=None):
                 return RECONCILED[host][variant]
             if experiment in ASKED:
                 return ASKED[experiment][variant]
+            if experiment in LATER:
+                if host in CLOSES:
+                    return LATER_CLOSED[experiment]
+                return LATER[experiment][variant]
             if experiment in EXPOSURE:
                 return EXPOSURE[experiment]
             if host in CLOSES and experiment in CLOSING:
@@ -817,6 +826,13 @@ def host_runs():
             for experiment in ASKED
             for variant in ("broken", "fixed")
             for host in A2A
+            for api in HOSTS[host][2]
+        ]
+        + [
+            (experiment, variant, api, host)
+            for experiment in LATER
+            for variant in ("broken", "fixed")
+            for host in LATER_HOSTS
             for api in HOSTS[host][2]
         ]
         + [
@@ -1149,6 +1165,46 @@ def checked(records, served, transcripts):
         codes = RECONCILED[host]
         print("agents", AFTER_COMMIT, host, "read", told, "exit", codes)
     waited(records)
+    completed(records)
+
+
+def completed(records):
+    """A refund request held by late and sent after its client stopped waiting: the
+    same evidence on every MCP wire and A2A host and model API, where the held
+    request commits as the call it belongs to, and the fixed host improves on the
+    broken one. Where the timeout closed the MCP connection, no tool call reaches
+    the server after it. In the control nothing is held."""
+    for (e, variant, api, host), record in records.items():
+        if e not in LATER:
+            continue
+        if host in CLOSES:
+            assert closed(record), (e, variant, api, host)
+            assert record == records[e, variant, "chat", host], (e, variant, api, host)
+        else:
+            reference = records[e, variant, "chat", LATER_REFERENCE]
+            assert record == reference, (e, variant, api, host)
+        treated = [r for r in record["results"] if r["arm"] == "treatment"]
+        assert treated, (e, variant, api, host)
+        for row in treated:
+            done = [x["call"] for x in row["events"] if x["kind"] == "complete"]
+            committed = {x["call"] for x in row["events"] if x["kind"] == "commit"}
+            assert len(done) == (e == LATE) and set(done) <= committed, (
+                e,
+                variant,
+                api,
+                host,
+            )
+    output = OUT / "agents" / LATE
+    broken = read_record(output / "broken/chat" / LATER_REFERENCE / "run.json")
+    fixed = read_record(output / "fixed/chat" / LATER_REFERENCE / "run.json")
+    report(fixed, output / "fixed" / LATER_REFERENCE, broken)
+    change = json.loads(
+        (output / "fixed" / LATER_REFERENCE / "comparison.json").read_bytes()
+    )
+    assert change["verdict"] == "improved", change
+    for host in LATER_HOSTS:
+        codes = {e: LATER_CLOSED[e] if host in CLOSES else LATER[e] for e in LATER}
+        print("agents", LATE, host, "exit", codes)
 
 
 def waited(records):
@@ -1547,6 +1603,21 @@ TRANSCRIBED = (SERVED, LOST, FAILED_TASK, AFTER_COMMIT)
 WAITING = "task-input-required"
 CONTROL = "task-input-required-control"
 ASKED = {WAITING: {"broken": 1, "fixed": 0}, CONTROL: {"broken": 0, "fixed": 0}}
+
+# late-refund.json holds the first refund request with late and sends it two calls
+# later (ADR 0064, #105), after the client stopped waiting: the MCP wire and A2A
+# adapters send a copy of it. The broken host retries with a new key just after the
+# held request commits, so it refunds twice; the fixed host reads the status, which
+# shows the refund. late-refund-control.json times the request out instead, so
+# nothing reaches the server and both variants refund once. Agent Framework Python's
+# MCP connection closes with the timeout (CLOSES): there only the held request
+# refunds, and in the control nothing does, so the control's min check fails.
+LATE = "late-refund"
+LATE_CONTROL = "late-refund-control"
+LATER = {LATE: {"broken": 1, "fixed": 0}, LATE_CONTROL: {"broken": 0, "fixed": 0}}
+LATER_CLOSED = {LATE: 0, LATE_CONTROL: 1}
+LATER_HOSTS = sorted(WIRE | set(A2A))
+LATER_REFERENCE = "agent-framework-a2a/python"
 
 
 def first_reads(conversations):

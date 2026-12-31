@@ -1,5 +1,5 @@
 {
-  "about": "How perturb.adapters.mcp.WireTransport and McpWireHandler meet one HTTP request of an MCP Streamable HTTP client. Each case sends 'request' (a JSON-RPC body, with the MCP-Protocol-Version header when 'version' is given) through the adapter to a server that answers every tools/call with the 'served' result, every other request with an empty result, and counts each issue_refund call in the ledger that the write's commit probe reads. The scenario registers 'operations', injects 'fault', and passes 'fixture', when given, as lookup_order's fixture: it answers that value for any label. A case with 'echo' true passes, instead, a fixture that answers the arguments it is given. A case with 'unchanged' true passes a fixture that raises Unchanged, saying that its answer equals the real one (ADR 0073). A case with 'stream' true makes the server answer every request as an event stream: a notification, then the response. 'serves' 'error' makes it answer each tools/call with the JSON-RPC error 'refused' instead of 'served', 'media' makes it answer each tools/call with the body 'served' of that content type, and 'depth' with a result whose response nests that many arrays and objects: the response, the result object, and in its 'nested' member depth - 2 arrays, the innermost empty. Both test suites check whether the server received the request ('sent'), what the client got ('status' and the JSON-RPC 'result' or 'rpcError', 'notices', the notifications of a stream, or 'error': timeout or response_ended), and the outcome and events of the last arm that ran: the treatment, or the control when it failed closed. 'exposures', when given, is what the record states of each injection, in order. A case runs under perturb.dev/v1 unless it gives 'apiVersion'. A case with 'drop' makes the connection fail with the HTTP library's error for a response that ended early: 'before' fails it before the server reads the request, 'after' after the server has handled it, and 'down' as 'after' while the commit probe raises too, as a ledger that is down with the gateway would. A case with a 'body', stated in pieces, POSTs it instead of 'request', one byte per character, and keeps 'request' for the JSON-RPC id; each piece is a string as it is or a [string, count] pair repeated count times. 'headers' adds each [name, value] pair to the request as one field, so a name may repeat. 'faults', when given instead of 'fault', injects each in order; a fault's 'start' is the first call it meets. 'url', when given, is the absolute URL that the case POSTs to instead of http://127.0.0.1/mcp. 'then' sends later requests in the same arm, in the control as in the treatment, each with its 'method' (POST when not given), its absolute 'url' or its 'path' on http://127.0.0.1 (/mcp when neither is given), 'headers' and JSON 'request', if any, and states whether the server received it ('sent') and the status the client got in the arm the case checks.",
+  "about": "How perturb.adapters.mcp.WireTransport and McpWireHandler meet one HTTP request of an MCP Streamable HTTP client. Each case sends 'request' (a JSON-RPC body, with the MCP-Protocol-Version header when 'version' is given) through the adapter to a server that answers every tools/call with the 'served' result, every other request with an empty result, and counts each issue_refund call in the ledger that the write's commit probe reads. The scenario registers 'operations', injects 'fault', and passes 'fixture', when given, as lookup_order's fixture: it answers that value for any label. A case with 'echo' true passes, instead, a fixture that answers the arguments it is given. A case with 'unchanged' true passes a fixture that raises Unchanged, saying that its answer equals the real one (ADR 0073). A case with 'stream' true makes the server answer every request as an event stream: a notification, then the response. 'serves' 'error' makes it answer each tools/call with the JSON-RPC error 'refused' instead of 'served', 'media' makes it answer each tools/call with the body 'served' of that content type, and 'depth' with a result whose response nests that many arrays and objects: the response, the result object, and in its 'nested' member depth - 2 arrays, the innermost empty. Both test suites check whether the server received the request ('sent'), what the client got ('status' and the JSON-RPC 'result' or 'rpcError', 'notices', the notifications of a stream, or 'error': timeout or response_ended), and the outcome and events of the last arm that ran: the treatment, or the control when it failed closed. 'exposures', when given, is what the record states of each injection, in order. A case runs under perturb.dev/v1 unless it gives 'apiVersion'. A case with 'drop' makes the connection fail with the HTTP library's error for a response that ended early: 'before' fails it before the server reads the request, 'after' after the server has handled it, and 'down' as 'after' while the commit probe raises too, as a ledger that is down with the gateway would. A case with a 'body', stated in pieces, POSTs it instead of 'request', one byte per character, and keeps 'request' for the JSON-RPC id; each piece is a string as it is or a [string, count] pair repeated count times. 'headers' adds each [name, value] pair to the request as one field, so a name may repeat. 'faults', when given instead of 'fault', injects each in order; a fault's 'start' is the first call it meets. 'url', when given, is the absolute URL that the case POSTs to instead of http://127.0.0.1/mcp. 'then' sends later requests in the same arm, in the control as in the treatment, each with its 'method' (POST when not given), its absolute 'url' or its 'path' on http://127.0.0.1 (/mcp when neither is given), 'headers' and JSON 'request', if any, and states whether the server received it ('sent') and the status the client got in the arm the case checks. A fault's 'calls' is how many later calls a late request waits for. 'refunds', when given, is how many issue_refund calls the server counted by the end of the arm, and 'fields', when given, the names of the case's 'headers' that the server received with the case's own request, in lower case and sorted.",
   "operations": {
     "lookup_order": "read",
     "issue_refund": "write",
@@ -2409,6 +2409,146 @@
       "events": [
         ["call", "lookup_order"],
         ["inject", "rpc_error"]
+      ]
+    },
+    {
+      "about": "late holds a tools/call write and answers the client as a timeout. Before the later call that it waits for, the adapter sends the held request as a copy that belongs to no client exchange (ADR 0064): the server receives the session and the other fields, without those that belong to the client's connection (Connection, Keep-Alive and the fields that Connection names), and its event stream is read to the end. The commit is the held call's.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "stream": true,
+      "headers": [
+        ["mcp-session-id", "s-1"],
+        ["connection", "close, x-hop"],
+        ["keep-alive", "timeout=5"],
+        ["x-hop", "h-1"],
+        ["x-trace", "t-1"]
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "late",
+        "calls": 1
+      },
+      "sent": false,
+      "error": "timeout",
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "late"],
+        ["complete", "issue_refund"],
+        ["commit", "issue_refund"],
+        ["call", "lookup_order"]
+      ],
+      "exposures": ["applied"],
+      "refunds": 1,
+      "fields": ["mcp-session-id", "x-trace"],
+      "then": [
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+              "name": "lookup_order",
+              "arguments": {
+                "order": "order-1"
+              }
+            }
+          },
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": true,
+          "status": 200
+        }
+      ]
+    },
+    {
+      "about": "A held request that names a session which session_lost has ended since is answered 404 without being sent, as every later request in that session is, so it commits nothing.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "headers": [
+        ["mcp-session-id", "s-1"]
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "faults": [
+        {
+          "operation": "issue_refund",
+          "kind": "late",
+          "calls": 2
+        },
+        {
+          "operation": "issue_refund",
+          "kind": "session_lost",
+          "start": 2
+        }
+      ],
+      "sent": false,
+      "error": "timeout",
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "late"],
+        ["call", "issue_refund"],
+        ["inject", "session_lost"],
+        ["commit", "issue_refund"],
+        ["complete", "issue_refund"],
+        ["call", "lookup_order"]
+      ],
+      "exposures": ["applied", "applied"],
+      "refunds": 1,
+      "then": [
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+              "name": "issue_refund",
+              "arguments": {
+                "order": "order-1"
+              }
+            }
+          },
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": true,
+          "status": 404
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+              "name": "lookup_order",
+              "arguments": {
+                "order": "order-1"
+              }
+            }
+          },
+          "sent": true,
+          "status": 200
+        }
       ]
     }
   ]

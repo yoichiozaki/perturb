@@ -42,6 +42,7 @@ import {
   canonical,
   compact,
   decode,
+  detached,
   hextets,
   ipv4,
   isObject,
@@ -387,9 +388,20 @@ class Wire {
       throw this.port.defect(new Error(`Register MCP tool '${name}' with the Perturb scenario`));
     }
     const calling = new Calling(name);
+    const copied = body;
+    // A tool call that a late injection held, sent after its call ended (ADR
+    // 0064): a copy, without the client's signal, read whole. A session that
+    // session_lost ended stays lost, so a copy that names it is answered 404
+    // without being sent.
+    const complete = async (): Promise<Response> => {
+      if (session !== null && this.lost.has(session)) return new Response(null, { status: 404 });
+      return whole(await this.inner(url, { method, headers: detached(headers), body: copied }));
+    };
     let response: Response;
     try {
-      response = await carrying(calling, () => this.dispatch(input, init, headers, id, name, capability, args, calling));
+      response = await carrying(calling, () =>
+        this.dispatch(input, init, headers, id, name, capability, args, calling, complete),
+      );
     } catch (error) {
       // A later rule or the exchange ended the call before the 404 or the
       // error. A stop or the caller's abort leaves the effect unknown.
@@ -431,7 +443,7 @@ class Wire {
     return response;
   }
 
-  private dispatch(
+  private async dispatch(
     input: string | URL | Request,
     init: RequestInit | undefined,
     headers: Headers,
@@ -440,6 +452,7 @@ class Wire {
     capability: Capability,
     args: Record<string, unknown>,
     calling: Calling,
+    complete: () => Promise<Response>,
   ): Promise<Response> {
     const send = async (): Promise<Response> => whole(await this.inner(input, init));
     // The request's own signal: an aborted request is neither sent nor answered by an injection (#48).
@@ -450,21 +463,32 @@ class Wire {
     };
     if (capability === "write") {
       const probe = this.commits.get(name) as Probe;
-      return this.port.write(
-        name,
-        async () => {
-          const before = await this.observe(probe);
-          let response: Response;
-          try {
-            response = await send();
-          } catch (error) {
-            if (error instanceof ExperimentStopped || !(error instanceof Error) || aborted(input, init)) throw error;
-            return Receipt.failed<Response>(error, await this.settled(probe, before));
-          }
-          return new Receipt(response, !isDeepStrictEqual(await this.observe(probe), before));
-        },
-        options,
-      );
+      // Set once the call ended. A late injection's request runs after that,
+      // when the client stopped waiting and may have aborted its signal, so it
+      // goes as a copy.
+      let ended = false;
+      try {
+        return await this.port.write(
+          name,
+          async () => {
+            const held = ended;
+            const before = await this.observe(probe);
+            let response: Response;
+            try {
+              response = await (held ? complete() : send());
+            } catch (error) {
+              if (error instanceof ExperimentStopped || !(error instanceof Error) || (!held && aborted(input, init))) {
+                throw error;
+              }
+              return Receipt.failed<Response>(error, await this.settled(probe, before));
+            }
+            return new Receipt(response, !isDeepStrictEqual(await this.observe(probe), before));
+          },
+          options,
+        );
+      } finally {
+        ended = true;
+      }
     }
     if (capability === "read") {
       const fixture = this.fixtures.get(name);

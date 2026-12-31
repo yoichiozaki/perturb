@@ -10,6 +10,7 @@ import time
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import httpx
 import httpx2
@@ -2043,12 +2044,28 @@ WIRE_CASES = json.loads(
 )
 
 
+def received_fields(case: dict, heard: list[tuple[object, Any]]) -> list[str] | None:
+    """The names of the case's header fields that the server received with the
+    case's own request, sorted, or None when the server never received it."""
+    names = sorted({name.lower() for name, _ in case.get("headers", [])})
+    held = next(
+        (
+            headers
+            for message, headers in heard
+            if isinstance(message, dict) and message.get("id") == case["request"]["id"]
+        ),
+        None,
+    )
+    return None if held is None else [name for name in names if name in held]
+
+
 @pytest.mark.parametrize(
     "case", WIRE_CASES["cases"], ids=[c["about"][:48] for c in WIRE_CASES["cases"]]
 )
 def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
     ledger: list[str] = []
     sent: list[object] = []
+    heard: list[tuple[object, Any]] = []
     got: list[dict[str, object]] = []
 
     drop = case.get("drop")
@@ -2068,6 +2085,7 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
         except (ValueError, RecursionError):
             message = None
         sent.append(message)
+        heard.append((message, request.headers))
         method = message.get("method") if isinstance(message, dict) else None
         if method == "tools/call":
             params = message.get("params") if isinstance(message, dict) else None
@@ -2116,6 +2134,7 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
     async def scenario(session):
         ledger.clear()
         sent.clear()
+        heard.clear()
         fixtures = (
             {"lookup_order": _unchanged}
             if case.get("unchanged")
@@ -2187,6 +2206,8 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
             seen["then"] = [
                 await mcp_step(http, step, sent) for step in case.get("then", [])
             ]
+        seen["refunds"] = len(ledger)
+        seen["fields"] = received_fields(case, heard)
         got.append(seen)
         return {"done": 1}
 
@@ -2195,7 +2216,11 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
         PLAN,
         faults=tuple(
             Fault(
-                f["operation"], f["kind"], value=f.get("value"), start=f.get("start", 1)
+                f["operation"],
+                f["kind"],
+                value=f.get("value"),
+                start=f.get("start", 1),
+                calls=f.get("calls"),
             )
             for f in faults
         ),
@@ -2227,6 +2252,10 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
     assert seen.get("notices") == case.get("notices")
     then = [{"sent": s["sent"], "status": s["status"]} for s in case.get("then", [])]
     assert seen["then"] == then
+    if "refunds" in case:
+        assert seen["refunds"] == case["refunds"]
+    if "fields" in case:
+        assert seen["fields"] == case["fields"]
 
 
 async def mcp_step(
@@ -2656,13 +2685,15 @@ def a2a_server(
     remote: str | None = None,
     answer: str | None = None,
     drop: str | None = None,
+    heard: list[tuple[object, Any]] | None = None,
 ):
     """The conformance file's agents: a served task, a stream of the streamed
     results, or an empty result, with each message to the refunds agent counted.
     With ``remote`` "error", every message gets the file's JSON-RPC failure, and
     with an ``answer``, every message gets that text, as an event stream for a
     streaming message. With ``drop``, the connection ends early before or after
-    the server handles the message."""
+    the server handles the message. ``heard`` collects each message the server
+    read with the fields it came with."""
 
     def dropped(request: httpx.Request) -> httpx.RemoteProtocolError:
         return httpx.RemoteProtocolError(
@@ -2678,6 +2709,8 @@ def a2a_server(
         except ValueError:
             message = None
         sent.append(message)
+        if heard is not None:
+            heard.append((message, request.headers))
         method = message.get("method") if isinstance(message, dict) else None
         if method in ("SendMessage", "SendStreamingMessage") and (
             request.url.path.rstrip("/") == "/refunds"
@@ -2784,11 +2817,13 @@ def stream_results(response: httpx.Response, rpc_id: object) -> list[object]:
 def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
     ledger: list[str] = []
     sent: list[object] = []
+    heard: list[tuple[object, Any]] = []
     got: list[dict[str, object]] = []
 
     async def scenario(session):
         ledger.clear()
         sent.clear()
+        heard.clear()
         fixtures = (
             {"lookup_order": _unchanged}
             if case.get("unchanged")
@@ -2814,6 +2849,7 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
                     case.get("remote"),
                     a2a_text(case["answer"]) if "answer" in case else None,
                     drop,
+                    heard,
                 )
             ),
             agents=case.get("agents", A2A_CASES["agents"]),
@@ -2833,7 +2869,10 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
                     if "url" in case
                     else f"http://agents.test/{case['agent']}",
                     content=body,
-                    headers={"content-type": "application/json"},
+                    headers=[
+                        ("content-type", "application/json"),
+                        *((name, value) for name, value in case.get("headers", [])),
+                    ],
                 )
             except httpx.ReadTimeout:
                 seen["error"] = "timeout"
@@ -2866,13 +2905,22 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
                 for key in ("result", "rpcError", "stream"):
                     bound(case.get(key), seen.get(key), names)
             seen["then"] = await a2a_then(http, case, sent, names)
+        seen["refunds"] = len(ledger)
+        seen["fields"] = received_fields(case, heard)
         got.append(seen)
         return {"done": 1}
 
     fault = case["fault"]
     plan = replace(
         PLAN,
-        faults=(Fault(fault["operation"], fault["kind"], value=fault.get("value")),),
+        faults=(
+            Fault(
+                fault["operation"],
+                fault["kind"],
+                value=fault.get("value"),
+                calls=fault.get("calls"),
+            ),
+        ),
         api_version=case.get("apiVersion", PLAN.api_version),
     )
     # The last arm that ran: the treatment, or a control that failed closed.
@@ -2910,6 +2958,10 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
         assert record.get("status") == step.get("status"), (step, record)
         for key in ("result", "rpcError", "stream"):
             assert bound(step.get(key), record.get(key), names), (step, record)
+    if "refunds" in case:
+        assert seen["refunds"] == case["refunds"]
+    if "fields" in case:
+        assert seen["fields"] == case["fields"]
 
 
 def test_a2a_wire_transport_checks_its_agents_probes_and_fixtures():

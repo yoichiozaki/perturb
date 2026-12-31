@@ -540,6 +540,14 @@ A replacement, or the fixture an adapter calls inside it, can raise `perturb.Unc
 - **`v1`.** A `v1` or `v1alpha1` record cannot say it, so the signal ends the arm as Infrastructure Error.
 - **Wire adapters.** A read whose fixture raises it is sent: the server or remote agent runs it, and an MCP `rpc_error` on the same read can then act.
 
+### Late requests over the wire adapters (1.21.0)
+
+The MCP and A2A wire adapters complete a request that `late` held ([ADR 0064](adr/0064-late-requests.md#amendment-late-requests-over-the-wire-adapters-105), [#105](https://github.com/yoichiozaki/perturb/issues/105)). Definitions, records, readers and public API keep their shape.
+
+- **Records.** A held write over a wire adapter used to complete without a commit in C#, and in TypeScript when the client had aborted the request's signal: the adapter sent the client's request, which the client had disposed or aborted. It now commits as the server commits it, so a `perturb.dev/v3alpha1` treatment with `late` on a wire write may now fail a check where it passed, or pass where it was Not Exercised.
+- **What reaches the server.** The completion is a copy of the request, sent through the adapter's inner transport without the client's signal or cancellation. It keeps the method, URL, HTTP version and body, and drops the fields of one connection (`Connection`, `Content-Length`, `Keep-Alive`, `Proxy-*`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`) and those that `Connection` names; Python used to send them as the client did. Its answer is read whole and discarded.
+- **Lost sessions.** A held MCP tool call whose session `session_lost` ended is answered 404 without being sent, as every later request in that session is; its commit probe decides the effect.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.
