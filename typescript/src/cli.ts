@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 /**
  * The perturb command line of the TypeScript SDK: semantic, init, validate,
- * run, replay, report, compare, pool, explore, verify-search and
- * compare-search, with the output and exit codes of the Python and .NET
+ * run, replay, report, compare, pool, explore, verify-search, compare-search
+ * and migrate, with the output and exit codes of the Python and .NET
  * command lines (0 passed, 1 a check was violated, 2 invalid input, 3 evidence
  * incomplete).
  */
 
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { EOL } from "node:os";
-import { join, parse as parsePath, sep } from "node:path";
+import { basename, dirname, join, parse as parsePath, sep } from "node:path";
 
 import { assurance, assuranceText, phaseOf, required, run, type Intervention, type Run } from "./engine.js";
 import {
@@ -21,6 +21,7 @@ import {
   runSemantic,
 } from "./envelope.js";
 import { exact, explore, type Candidate, type Exploration } from "./exploration.js";
+import { migrate } from "./migration.js";
 import {
   Experiment,
   LEGACY,
@@ -60,7 +61,7 @@ import {
 } from "./report.js";
 import { builtin, kinds } from "./targets.js";
 
-const USAGE = `usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,pool,explore,verify-search,compare-search} ...
+const USAGE = `usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,pool,explore,verify-search,compare-search,migrate} ...
 
 Run Perturb experiments on the built-in simulations and read records. Options
 go before or after the paths, as --name value or --name=value; -h or --help
@@ -96,6 +97,11 @@ after any command prints this text, and --version prints the version.
   compare-search BEFORE PATH [--out DIR] [--sarif]
                          compare the findings of two explorations of one
                          definition; exit 1 on a new finding
+  migrate PATH [--check] [--out PATH]
+                         write definitions in a file or directory as
+                         perturb.dev/v3alpha1 and print each change that can
+                         alter a verdict; --check writes nothing and exits 1
+                         when one would change
 
 --sarif also writes report.sarif, explore.sarif or changes.sarif beside the
 JUnit file: SARIF 2.1.0 for code scanning, with each result located at PATH.
@@ -114,6 +120,7 @@ const COMMANDS = [
   "explore",
   "verify-search",
   "compare-search",
+  "migrate",
 ];
 
 interface Options {
@@ -124,6 +131,8 @@ interface Options {
   readonly variant: string;
   readonly dryRun: boolean;
   readonly sarif: boolean;
+  /** migrate --check: write nothing and exit 1 when a definition would change. */
+  readonly check: boolean;
   readonly stopFile: string | null;
   readonly manifest: readonly string[];
   readonly alone: readonly string[];
@@ -178,6 +187,7 @@ function parse(command: string, args: readonly string[]): Options {
     "semantic explore": ["--variant", "--out", "--stop-file", "--budget"],
     "semantic verify": [],
     "semantic verify-search": [],
+    migrate: ["--check", "--out"],
   };
   const known = allowed[command] ?? [];
   const values = new Map<string, string>();
@@ -210,7 +220,7 @@ function parse(command: string, args: readonly string[]): Options {
       unknown.push([i, arg]);
       continue;
     }
-    if (name === "--dry-run" || name === "--sarif") {
+    if (name === "--dry-run" || name === "--sarif" || name === "--check") {
       if (equals >= 0) throw new UsageError(`argument ${name}: ignored explicit argument '${arg.slice(equals + 1)}'`);
       if (values.has(name)) throw new UsageError(`option ${name} specified more than once`);
       values.set(name, "");
@@ -290,6 +300,7 @@ function parse(command: string, args: readonly string[]): Options {
     variant: values.get("--variant") ?? "fixed",
     dryRun: values.has("--dry-run"),
     sarif: values.has("--sarif"),
+    check: values.has("--check"),
     stopFile: values.get("--stop-file") ?? null,
     manifest,
     alone,
@@ -785,6 +796,48 @@ async function main(argv: readonly string[]): Promise<number> {
       for (const line of searchLines(changes)) print(line);
       print(child(out, "changes.json"));
       return exitCode(changes);
+    }
+    if (command === "migrate") {
+      if (args.check && args.out !== null) throw new ValidationError("--check writes nothing; leave out --out");
+      // Every definition is read and migrated before anything is written, so
+      // an invalid one leaves every file as it was.
+      const paths = definitions(args.path);
+      if (paths.length === 0) throw new ValidationError("Provide at least one experiment JSON file");
+      const folder = statSync(args.path).isDirectory();
+      const found = paths.map((path) => {
+        try {
+          const migration = migrate(head(path, 65537));
+          return { path, migration, text: migration.text() };
+        } catch (error) {
+          if (error instanceof ValidationError) throw new ValidationError(`${path}: ${error.message}`);
+          throw error;
+        }
+      });
+      let outdated = false;
+      for (const { path, migration, text } of found) {
+        outdated ||= !migration.current;
+        if (args.check) {
+          print(migration.current ? `Current: ${path}` : `Outdated: ${path} (${migration.source})`);
+        } else if (args.out === null && migration.current) {
+          print(`Current: ${path}`);
+        } else {
+          const into = args.out !== null && (folder || statSync(args.out, { throwIfNoEntry: false })?.isDirectory() === true);
+          const target = args.out === null ? path : into ? child(args.out, basename(path)) : pathlib(args.out);
+          mkdirSync(dirname(target), { recursive: true });
+          const temporary = join(dirname(target), `.${basename(target)}.${process.pid}.tmp`);
+          try {
+            writeFileSync(temporary, text.replaceAll("\n", EOL), "utf8");
+            renameSync(temporary, target);
+          } catch (error) {
+            rmSync(temporary, { force: true });
+            throw error;
+          }
+          const line = migration.current ? `Current: ${path}, copied` : `Migrated: ${path} (${migration.source})`;
+          print(args.out === null ? line : `${line} to ${target}`);
+        }
+        for (const change of migration.changes) print(`  ${change}`);
+      }
+      return args.check && outdated ? 1 : 0;
     }
     if (command === "validate") {
       const paths = definitions(args.path);

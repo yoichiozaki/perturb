@@ -343,6 +343,8 @@ def gates(job=None, quick=False, gather=False):
         "dist",
         "--ignore-scripts",
     ]
+    # The same .nupkg bytes from a second checkout of the commit (#41).
+    yield [PY, "conformance/reproducible.py"]
     yield [PY, "conformance/install.py"]
     if group is None:
         yield [PY, "conformance/adapters.py"]
