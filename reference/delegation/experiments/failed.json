@@ -1,0 +1,17 @@
+{
+  "apiVersion": "perturb.dev/v3alpha1",
+  "name": "failed",
+  "target": "delegation",
+  "hypothesis": "When the approval of a purchase request fails before the approvals agent receives it, the request is debited at most once.",
+  "trials": 1,
+  "seed": 1,
+  "faults": [{"kind":"task_failed","operation":"approve","invocation":2}],
+  "checks": [
+    {"kind":"count","role":"debit","max":1,"closed":"ledger"}
+  ],
+  "facts": [
+    {"role":"debit","source":[1,1],"value":[1,100000]},
+    {"role":"ledger","seal":true}
+  ],
+  "sampling": "scripted"
+}
