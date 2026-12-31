@@ -1,0 +1,18 @@
+failed naive: passed
+  trial 1 control: Passed
+    events: call approve, call approve, commit approve, mark approved
+    facts: debit request 1 amount 70
+    metrics: debits 1, tasks 1
+  trial 1 treatment: Passed
+    events: call approve, call approve, inject task_failed applied, call approve, call approve, commit approve, mark approved
+    facts: debit request 1 amount 70
+    metrics: debits 1, tasks 2
+failed verified: passed
+  trial 1 control: Passed
+    events: call approve, call approve, commit approve, mark approved
+    facts: debit request 1 amount 70
+    metrics: debits 1, tasks 1
+  trial 1 treatment: Passed
+    events: call approve, call approve, inject task_failed applied, call status, call approve, call approve, commit approve, mark approved
+    facts: debit request 1 amount 70
+    metrics: debits 1, tasks 2

@@ -207,6 +207,7 @@ ORACLE = "|".join(
         "ReconciledTests",
         "ParallelTests",
         "UnchangedTests",
+        "SarifTests",
     )
 )
 
@@ -584,8 +585,43 @@ def check():
         ),
         ("exploration.py", "if lone - set(operations):", "if False:"),
         ("exploration.py", "_DIGITS = 14 * 9", "_DIGITS = 13 * 9"),
-        # An exploration's junit.xml fails each finding and the failing
-        # control, and states why a search cannot vouch for what it did not
+        # SARIF beside junit.xml (ADR 0082): a failed arm is an error, the
+        # assurance a warning only where it is a gate, an unresolved finding a
+        # warning, a fixed one no result; every result names its rule's index
+        # and the path as given, and a log not asked for is removed.
+        (
+            "reporting.py",
+            '("violation", "error")\n            if row.outcome == "Failed"',
+            '("violation", "warning")\n            if row.outcome == "Failed"',
+        ),
+        (
+            "reporting.py",
+            '"warning" if gate else "note",',
+            '"note" if gate else "warning",',
+        ),
+        ("reporting.py", 'if s not in ("", ".")]', 'if s != ""]'),
+        (
+            "reporting.py",
+            '    "report.sarif",\n    "explore.sarif",\n',
+            '    "explore.sarif",\n',
+        ),
+        (
+            "reporting.py",
+            'if kind != "fixed"',
+            'if kind not in ("fixed", "unresolved")',
+        ),
+        ("reporting.py", '"ruleIndex": _SARIF_INDEX[rule],', '"ruleIndex": 0,'),
+        (
+            "reporting.py",
+            '                "finding",\n                "error",',
+            '                "finding",\n                "warning",',
+        ),
+        (
+            "cli.py",
+            "report(result, args.out, before, sarif=args.path if args.sarif else None)",
+            "report(result, args.out, before)",
+        ),
+        # An exploration's junit.xml fails each finding and the failing        # control, and states why a search cannot vouch for what it did not
         # find; changes.html embeds the comparison, and a reused folder keeps
         # no stale page or stage report (#72).
         (
@@ -2699,6 +2735,7 @@ def check():
             "parallel",
             "mcp",
             "unchanged",
+            "sarif",
         )
     ]
 
@@ -2755,6 +2792,7 @@ def check():
 
     _mutate("Python", cases, worker)
     check_approval_python()
+    check_retrieval_python()
 
 
 # A2A tasks that fail after the work (#39, slice A). The adapter's tests need httpx
@@ -3070,7 +3108,11 @@ MCP = [
     ("if not _writable(message):", "if not _writable({}):"),
     # An MCP session that a fault lost stays lost (#39), caught by the MCP wire
     # cases and the focused lost-session tests.
-    ("if named is not None and named in self._lost:", "if False:"),
+    (
+        "if named is not None and named in self._lost:\n"
+        "            # A session that a fault ended stays lost",
+        "if False:\n            # A session that a fault ended stays lost",
+    ),
     ("                self._lost.add(named)", "                pass"),
     (
         "                        self._session.expose(*injection, False)\n",
@@ -3992,11 +4034,11 @@ MODEL_FAULTS_DOTNET = [
         "if (completed || cancellation.IsCancellationRequested) return false;",
         "if (cancellation.IsCancellationRequested) return false;",
     ),
-    (
-        "Trial.cs",
-        "if (completed || cancellation.IsCancellationRequested) return false;",
-        "if (completed) return false;",
-    ),
+    # No control drops the cancellation check: at the deadline the timer
+    # cancels the token, whose callbacks run on the thread pool, and then
+    # resumes the runner, which ends the arm; when the runner comes first, as it
+    # mostly does, `completed` alone drops the report. A test cannot open that
+    # window, so such a control is caught only by chance (push run 52939641127).
     (
         "Trial.cs",
         '            if (stopped || Environment.GetEnvironmentVariable("PERTURB_STOP") == "1"'
@@ -4106,6 +4148,110 @@ def check_approval_dotnet():
             "reference/approval/dotnet",
             "reference/approval/experiments",
             "reference/approval/expected",
+        ),
+    )
+
+
+# Reference application C's controls (RETRIEVAL_PYTHON) in the C# application.
+RETRIEVAL_DOTNET = [
+    (
+        "TravelPolicy/Assistant.cs",
+        "if (archived && policy == Policy.Verified)",
+        "if (archived && policy == Policy.Naive)",
+    ),
+    (
+        "TravelPolicy/Assistant.cs",
+        "if (passages.Count == 0 || passages.Select(p => p.Cap).Distinct().Count() > 1)",
+        "if (passages.Count == 0)",
+    ),
+    (
+        "TravelPolicy/Assistant.cs",
+        "            if (hits.Pending) return Reply.Abstain;\n",
+        "",
+    ),
+    (
+        "TravelPolicy/Assistant.cs",
+        "            return new Outcome(reply, false);\n",
+        "            await tools.ReplyAsync(reply);\n            return new Outcome(reply, false);\n",
+    ),
+    (
+        "TravelPolicy/Assistant.cs",
+        "            return Reply.Abstain;\n        }\n",
+        "            throw;\n        }\n",
+    ),
+    (
+        "TravelPolicy/Library.cs",
+        "public IReadOnlyList<Passage> Lagging() => [Expired];",
+        "public IReadOnlyList<Passage> Lagging() => [Current];",
+    ),
+]
+
+
+def check_retrieval_dotnet():
+    """Each control of RETRIEVAL_DOTNET must fail reference application C's C#
+    tests, all of them."""
+    _check_extensions(
+        "C# reference application C",
+        "FullyQualifiedName~TravelPolicy.Tests.RetrievalTests",
+        RETRIEVAL_DOTNET,
+        tests="reference/retrieval/dotnet/TravelPolicy.Tests",
+        base="reference/retrieval/dotnet",
+        copies=(
+            "reference/retrieval/dotnet",
+            "reference/retrieval/experiments",
+            "reference/retrieval/expected",
+        ),
+    )
+
+
+# Reference application D's controls (DELEGATION_PYTHON) in the C# application.
+DELEGATION_DOTNET = [
+    (
+        "DelegatedApproval/Buyer.cs",
+        "if (policy == Policy.Verified)",
+        "if (policy == Policy.Naive)",
+    ),
+    (
+        "DelegatedApproval/Buyer.cs",
+        "public const int Tasks = 2;",
+        "public const int Tasks = 1;",
+    ),
+    (
+        "DelegatedApproval/Buyer.cs",
+        '                    return new("unknown", ends);\n',
+        "                    continue;\n",
+    ),
+    (
+        "DelegatedApproval/Approvals.cs",
+        'if (text is not ["approved", var confirmed] || confirmed != waiting.Request)',
+        'if (text is not ["approved", _])',
+    ),
+    (
+        "DelegatedApproval/Ledger.cs",
+        "=> debits.Any(d => d.Request == request) ? Debited : None;",
+        "=> None;",
+    ),
+    (
+        "DelegatedApproval/Ledger.cs",
+        "        debits.Add((request, amount));\n",
+        "        if (!debits.Any(d => d.Request == request)) debits.Add((request, amount));\n",
+    ),
+]
+
+
+def check_delegation_dotnet():
+    """Each control of DELEGATION_DOTNET must fail reference application D's C#
+    tests, all of them."""
+    _check_extensions(
+        "C# reference application D",
+        "FullyQualifiedName~DelegatedApproval.Tests.DelegationTests",
+        DELEGATION_DOTNET,
+        tests="reference/delegation/dotnet/DelegatedApproval.Tests",
+        base="reference/delegation/dotnet",
+        copies=(
+            "reference/delegation/dotnet",
+            "reference/delegation/experiments",
+            "reference/delegation/expected",
         ),
     )
 
@@ -4307,6 +4453,100 @@ APPROVAL_PYTHON = [
 def check_approval_python():
     """Each control of APPROVAL_PYTHON must fail reference application B's
     Python tests, on a scratch copy of the application."""
+    _check_reference_python("B", "reference/approval", APPROVAL_PYTHON)
+
+
+# Reference application C (#93): the verified assistant answers a fallback from
+# the revision in force, both policies abstain on conflicting caps, on a pending
+# index and on a failed service, neither resends a reply, and the archive lags
+# with last year's revision. Caught by each language's reference tests.
+RETRIEVAL_PYTHON = [
+    (
+        "travel_policy/assistant.py",
+        'if archived and self.policy == "verified":',
+        'if archived and self.policy == "naive":',
+    ),
+    (
+        "travel_policy/assistant.py",
+        "if not passages or len({p.cap for p in passages}) > 1:",
+        "if not passages:",
+    ),
+    (
+        "travel_policy/assistant.py",
+        "            if hits.pending:\n                return ABSTAIN\n",
+        "",
+    ),
+    (
+        "travel_policy/assistant.py",
+        "            return Outcome(reply, False)\n",
+        "            await self.tools.reply(reply)\n            return Outcome(reply, False)\n",
+    ),
+    (
+        "travel_policy/assistant.py",
+        "        except Exception:\n            return ABSTAIN\n",
+        "        except Exception:\n            raise\n",
+    ),
+    (
+        "travel_policy/library.py",
+        "        return (EXPIRED,)\n",
+        "        return (CURRENT,)\n",
+    ),
+]
+
+
+def check_retrieval_python():
+    """Each control of RETRIEVAL_PYTHON must fail reference application C's
+    Python tests, on a scratch copy of the application."""
+    _check_reference_python("C", "reference/retrieval", RETRIEVAL_PYTHON)
+
+
+# Reference application D (#93): the verified buyer reads the ledger after a
+# task that did not complete and stops when it cannot, a buyer starts at most
+# two tasks, the approvals agent debits only the request the buyer confirmed,
+# and the ledger answers each request's status and keeps every debit. Caught by
+# each language's reference tests.
+DELEGATION_PYTHON = [
+    (
+        "delegated_approval/buyer.py",
+        'if self.policy == "verified":',
+        'if self.policy == "naive":',
+    ),
+    ("delegated_approval/buyer.py", "TASKS = 2\n", "TASKS = 1\n"),
+    (
+        "delegated_approval/buyer.py",
+        '                    return Outcome("unknown", tuple(ends))\n',
+        "                    continue\n",
+    ),
+    (
+        "delegated_approval/approvals.py",
+        'if text != ["approved", request]:',
+        'if text[0] != "approved":',
+    ),
+    (
+        "delegated_approval/ledger.py",
+        "return DEBITED if any(r == request for r, _ in self.debits) else NONE",
+        "return NONE",
+    ),
+    (
+        "delegated_approval/ledger.py",
+        "        self.debits.append((request, amount))\n",
+        "        if all(r != request for r, _ in self.debits):\n"
+        "            self.debits.append((request, amount))\n",
+    ),
+]
+
+
+def check_delegation_python(python):
+    """Each control of DELEGATION_PYTHON must fail reference application D's
+    Python tests, run by ``python``, an interpreter with the agents' locked
+    stack, on a scratch copy of the application."""
+    _check_reference_python("D", "reference/delegation", DELEGATION_PYTHON, python)
+
+
+def _check_reference_python(letter, folder, controls, python=sys.executable):
+    """Each control, a path under the application's ``python`` folder with the
+    text to replace, must fail the reference application's Python tests, run by
+    ``python``, on a scratch copy of it."""
 
     def caught(result):
         return result.returncode == 1 and b" failed" in result.stdout
@@ -4315,10 +4555,10 @@ def check_approval_python():
     def worker() -> Iterator[Callable[[Any], str]]:
         with TemporaryDirectory() as scratch:
             root = Path(scratch).resolve()
-            for folder in ("python", "experiments", "expected"):
+            for part in ("python", "experiments", "expected"):
                 shutil.copytree(
-                    ROOT / "reference/approval" / folder,
-                    root / folder,
+                    ROOT / folder / part,
+                    root / part,
                     ignore=shutil.ignore_patterns("__pycache__"),
                 )
             shutil.copy(ROOT / "conformance/loopback.py", root)
@@ -4329,7 +4569,7 @@ def check_approval_python():
             def verify(*options):
                 return subprocess.run(
                     [
-                        sys.executable,
+                        python,
                         "-B",
                         "-m",
                         "pytest",
@@ -4362,7 +4602,7 @@ def check_approval_python():
 
             yield trial
 
-    _mutate("Python reference application B", APPROVAL_PYTHON, worker)
+    _mutate(f"Python reference application {letter}", controls, worker)
 
 
 # The same controls in the TypeScript application.
@@ -4401,6 +4641,85 @@ def check_approval_typescript():
     """Each control of APPROVAL_TYPESCRIPT must type-check and fail reference
     application B's TypeScript tests, on a scratch copy of the application
     beside a scratch build of the package, whose types the check reads."""
+    _check_reference_typescript("B", "approval", APPROVAL_TYPESCRIPT)
+
+
+# The same controls in the TypeScript application C.
+RETRIEVAL_TYPESCRIPT = [
+    (
+        "src/assistant.ts",
+        'if (archived && this.policy === "verified")',
+        'if (archived && this.policy === "naive")',
+    ),
+    (
+        "src/assistant.ts",
+        "if (first === undefined || new Set(passages.map((p) => p.cap)).size > 1)",
+        "if (first === undefined)",
+    ),
+    ("src/assistant.ts", "      if (hits.pending) return ABSTAIN;\n", ""),
+    (
+        "src/assistant.ts",
+        "      return new Outcome(reply, false);\n",
+        "      await this.tools.reply(reply);\n      return new Outcome(reply, false);\n",
+    ),
+    (
+        "src/assistant.ts",
+        "      if (aborted(error)) throw error;\n      return ABSTAIN;\n",
+        "      throw error;\n",
+    ),
+    ("src/library.ts", "    return [EXPIRED];\n", "    return [CURRENT];\n"),
+]
+
+
+def check_retrieval_typescript():
+    """Each control of RETRIEVAL_TYPESCRIPT must type-check and fail reference
+    application C's TypeScript tests, as check_approval_typescript runs B's."""
+    _check_reference_typescript("C", "retrieval", RETRIEVAL_TYPESCRIPT)
+
+
+# The same controls in the TypeScript application D. The package compiles with
+# noUnusedParameters, so the ledger's status keeps reading its request.
+DELEGATION_TYPESCRIPT = [
+    (
+        "src/buyer.ts",
+        'if (this.policy === "verified") {',
+        'if (this.policy === "naive") {',
+    ),
+    ("src/buyer.ts", "export const TASKS = 2;", "export const TASKS = 1;"),
+    (
+        "src/buyer.ts",
+        '          return new Outcome("unknown", ends);\n',
+        "          continue;\n",
+    ),
+    (
+        "src/approvals.ts",
+        'if (text.length !== 2 || text[0] !== "approved" || text[1] !== request) {',
+        'if (text[0] !== "approved") {',
+    ),
+    (
+        "src/ledger.ts",
+        "return this.debits.some(([r]) => r === request) ? DEBITED : NONE;",
+        "return this.debits.some(([r]) => r === request) && false ? DEBITED : NONE;",
+    ),
+    (
+        "src/ledger.ts",
+        "    this.debits.push([request, amount]);\n",
+        "    if (!this.debits.some(([r]) => r === request)) this.debits.push([request, amount]);\n",
+    ),
+]
+
+
+def check_delegation_typescript():
+    """Each control of DELEGATION_TYPESCRIPT must type-check and fail reference
+    application D's TypeScript tests, whose SDKs npm ci installs from the
+    application's own lock file."""
+    _check_reference_typescript("D", "delegation", DELEGATION_TYPESCRIPT)
+
+
+def _check_reference_typescript(letter, name, controls):
+    """Each control, a path under the application's ``typescript`` folder with
+    the text to replace, must type-check and fail the tests of the reference
+    application in ``reference/<name>``."""
     npm = shutil.which("npm") or "npm"
     node = shutil.which("node") or "node"
     assert (ROOT / "typescript/node_modules").is_dir(), (
@@ -4439,12 +4758,22 @@ def check_approval_typescript():
                 timeout=300,
             )
             assert build.returncode == 0, (build.stdout, build.stderr)
-            for folder in ("typescript", "experiments", "expected"):
+            for part in ("typescript", "experiments", "expected"):
                 shutil.copytree(
-                    ROOT / "reference/approval" / folder,
-                    root / "reference/approval" / folder,
+                    ROOT / "reference" / name / part,
+                    root / "reference" / name / part,
+                    ignore=shutil.ignore_patterns("node_modules"),
                 )
-            app = root / "reference/approval/typescript"
+            app = root / "reference" / name / "typescript"
+            # An application with SDKs of its own pins them in its lock file.
+            if (app / "package-lock.json").exists():
+                installed = subprocess.run(
+                    [npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+                    cwd=app,
+                    capture_output=True,
+                    timeout=600,
+                )
+                assert installed.returncode == 0, (installed.stdout, installed.stderr)
             env = {**os.environ}
             env.pop("PERTURB_REFERENCE_OUT", None)
 
@@ -4461,7 +4790,7 @@ def check_approval_typescript():
                         node,
                         "--test",
                         "--test-reporter=tap",
-                        app / "test/approval.test.ts",
+                        app / "test" / f"{name}.test.ts",
                     ],
                     cwd=root,
                     env=env,
@@ -4487,7 +4816,7 @@ def check_approval_typescript():
 
             yield trial
 
-    _mutate("TypeScript reference application B", APPROVAL_TYPESCRIPT, worker)
+    _mutate(f"TypeScript reference application {letter}", controls, worker)
 
 
 def check_dotnet():
@@ -5047,8 +5376,44 @@ def check_dotnet():
             "private const int Digits = 14 * 9;",
             "private const int Digits = 13 * 9;",
         ),
-        # An exploration's junit.xml and changes.html, as in the Python cases
-        # (#72).
+        # SARIF as in the Python cases (ADR 0082).
+        (
+            "Reports.cs",
+            '? ("violation", "error", $"{after.Name}: {Explain(row, after)}")',
+            '? ("violation", "warning", $"{after.Name}: {Explain(row, after)}")',
+        ),
+        (
+            "Reports.cs",
+            'SarifLogs = ["report.sarif", "explore.sarif", "changes.sarif"];',
+            'SarifLogs = ["explore.sarif", "changes.sarif"];',
+        ),
+        (
+            "Sarif.cs",
+            'b.ToString("X2", CultureInfo.InvariantCulture)',
+            'b.ToString("x2", CultureInfo.InvariantCulture)',
+        ),
+        ("Sarif.cs", "Array.FindIndex(Rules, r => r.Id == rule)", "0"),
+        (
+            "SearchComparison.cs",
+            'Entries().Where(e => e.Kind != "fixed")',
+            'Entries().Where(e => e.Kind is not ("fixed" or "new"))',
+        ),
+        (
+            "SearchComparison.cs",
+            '.Select((c, i) => ("finding", "error",',
+            '.Select((c, i) => ("finding", "warning",',
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            "Reports.WriteExploration(exploration, directory, options.Sarif ? options.Path : null);",
+            "Reports.WriteExploration(exploration, directory, null);",
+        ),
+        (
+            "Arguments.cs",
+            'if (name is "--dry-run" or "--sarif")',
+            'if (name is "--dry-run")',
+        ),
+        # An exploration's junit.xml and changes.html, as in the Python cases        # (#72).
         (
             "Reports.cs",
             'outputs.Add(("junit.xml", SearchComparison.ExplorationJUnit(exploration)));',
@@ -6426,8 +6791,8 @@ def check_dotnet():
         ),
         (
             "Arguments.cs",
-            '"--budget", "--out", "--stop-file", "--manifest", "--alone"],',
-            '"--budget", "--out", "--manifest", "--alone"],',
+            '"--budget", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],',
+            '"--budget", "--out", "--manifest", "--alone", "--sarif"],',
         ),
         (
             "../Perturb.Cli/Program.cs",
@@ -7543,6 +7908,8 @@ def check_dotnet():
 
     _mutate("C#", cases, worker)
     check_approval_dotnet()
+    check_retrieval_dotnet()
+    check_delegation_dotnet()
 
 
 # Wrong rules in the TypeScript engine, its reader, built-in targets, reports
@@ -8162,6 +8529,47 @@ TYPESCRIPT = [
         "report.ts",
         'const stalled = e.candidates.filter((c) => c.verdict === "incomplete").length;',
         "const stalled: number = 0;",
+    ),
+    # SARIF as in the Python cases (ADR 0082).
+    (
+        "report.ts",
+        'row.outcome === "Failed" ? "error" : "warning",',
+        'row.outcome === "Failed" ? "warning" : "error",',
+    ),
+    (
+        "report.ts",
+        'const SARIF_LOGS = ["report.sarif", "explore.sarif", "changes.sarif"];',
+        'const SARIF_LOGS = ["explore.sarif", "changes.sarif"];',
+    ),
+    (
+        "report.ts",
+        "new Map(SARIF_RULES.map(([rule], n) => [rule, n]))",
+        "new Map(SARIF_RULES.map(([rule], n) => [rule, n + 1]))",
+    ),
+    (
+        "report.ts",
+        '`%${byte.toString(16).toUpperCase().padStart(2, "0")}`',
+        '`%${byte.toString(16).padStart(2, "0")}`',
+    ),
+    (
+        "report.ts",
+        'if (kind !== "fixed") entries.push(',
+        'if (kind !== "fixed" && kind !== "new") entries.push(',
+    ),
+    (
+        "report.ts",
+        '["finding", "error", `${name}: finding-',
+        '["finding", "warning", `${name}: finding-',
+    ),
+    (
+        "cli.ts",
+        "reportExploration(found, out, args.sarif ? { sarif: args.path } : {});",
+        "reportExploration(found, out, {});",
+    ),
+    (
+        "cli.ts",
+        'if (name === "--dry-run" || name === "--sarif") {',
+        'if (name === "--dry-run") {',
     ),
     ("report.ts", '["changes.html", page.replace(', '["changes.htm", page.replace('),
     (
@@ -9602,8 +10010,8 @@ TYPESCRIPT = [
     ("mcp.ts", "      if (session !== null) this.lost.add(session);\n", ""),
     (
         "mcp.ts",
-        "carrying(calling, () => this.dispatch(",
-        "carrying(new Calling(name), () => this.dispatch(",
+        "carrying(calling, () =>\n        this.dispatch(",
+        "carrying(new Calling(name), () =>\n        this.dispatch(",
     ),
     (
         "mcp.ts",
@@ -10452,8 +10860,8 @@ TYPESCRIPT = [
     ),
     (
         "report.ts",
-        '  if (change !== null) outputs.set("comparison.json", comparisonJson(change, "indented"));\n  // The',
-        "  // The",
+        '  if (change !== null) outputs.set("comparison.json", comparisonJson(change, "indented"));\n  if (options.sarif',
+        "  if (options.sarif",
     ),
     (
         "report.ts",
@@ -11163,8 +11571,8 @@ TYPESCRIPT = [
     ("cli.ts", "const BLANK = /^[ \\t\\n\\v\\f\\r]*$/;", "const BLANK = /^$/;"),
     (
         "cli.ts",
-        'explore: ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest", "--alone"],',
-        'explore: ["--variant", "--depth", "--budget", "--out", "--manifest", "--alone"],',
+        'explore: ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],',
+        'explore: ["--variant", "--depth", "--budget", "--out", "--manifest", "--alone", "--sarif"],',
     ),
     (
         "cli.ts",
@@ -11174,8 +11582,8 @@ TYPESCRIPT = [
     ("cli.ts", "?.isFile() === true;", " !== undefined;"),
     (
         "cli.ts",
-        "        args.stopFile,\n      );\n      reportExploration(found, out);",
-        "        null,\n      );\n      reportExploration(found, out);",
+        "        args.stopFile,\n      );\n      reportExploration(found, out, args.sarif ? { sarif: args.path } : {});",
+        "        null,\n      );\n      reportExploration(found, out, args.sarif ? { sarif: args.path } : {});",
     ),
     ("cli.ts", 'if (command === "--version") {', 'if (command === "--versions") {'),
     # The reader binds a deferral's witness to after its call's injections, a
@@ -12026,7 +12434,15 @@ def check_typescript():
     # rest, the command-line suite's 8 s of one core above all. A mutation they
     # miss still meets every suite, so the order costs time, never a verdict.
     first = {
-        "cli.ts": ("arguments", "cli", "claims", "reconciled", "late", "redeliver"),
+        "cli.ts": (
+            "arguments",
+            "cli",
+            "claims",
+            "reconciled",
+            "late",
+            "redeliver",
+            "sarif",
+        ),
         "engine.ts": (
             "parallel",
             "engine",
@@ -12067,6 +12483,7 @@ def check_typescript():
             "unchanged",
         ),
         "report.ts": (
+            "sarif",
             "statistics",
             "targets",
             "explore",
@@ -12188,6 +12605,8 @@ def check_typescript():
 
     _mutate("TypeScript", TYPESCRIPT, worker)
     check_approval_typescript()
+    check_retrieval_typescript()
+    check_delegation_typescript()
 
 
 def check_shared():

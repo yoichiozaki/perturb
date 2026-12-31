@@ -1,0 +1,13 @@
+{
+  "name": "delegated-approval",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Reference application D: a buyer that delegates a purchase approval over A2A to an approvals agent, which debits an MCP-served ledger.",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@a2a-js/sdk": "1.3.0",
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "zod": "4.6.7"
+  }
+}

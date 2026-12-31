@@ -75,14 +75,18 @@ WHEEL = [PY, "-m", "build", "--wheel", "--no-isolation", "--outdir", "dist", "py
 # The agent hosts run in HOST_SHARDS jobs; after every job, ci.yml's hosts job
 # checks their records together on each system (--gather).
 HOST_SHARDS = 2
-# The TypeScript mutation controls in three jobs; conformance/mutations.py runs a core
+# The TypeScript mutation controls in four jobs; conformance/mutations.py runs a core
 # mutation's likeliest suites first and the others only if they all pass. In two
-# jobs, a Windows shard ran out of its 45 minutes at 757 controls.
-TYPESCRIPT_SHARDS = 3
+# jobs, a Windows shard ran out of its 45 minutes at 757 controls, and in three, one
+# took 42 of them.
+TYPESCRIPT_SHARDS = 4
 # The Python core's mutation controls in four jobs: each reruns the core's suite,
 # which takes 32 s alone on a workstation, and in two jobs a Windows shard of 513
 # controls ran out of its 45 minutes.
 PYTHON_SHARDS = 4
+# The C# mutation controls in six jobs: in four, a Windows shard took 44 of its 45
+# minutes and the macOS shards 36 to 44.
+DOTNET_SHARDS = 6
 JOBS = {
     **{
         f"mutations-typescript-{k}": (
@@ -92,6 +96,10 @@ JOBS = {
         for k in range(1, TYPESCRIPT_SHARDS + 1)
     },
     **{
+        f"mutations-dotnet-{k}": ("mutations-dotnet", f"{k}/{DOTNET_SHARDS}")
+        for k in range(1, DOTNET_SHARDS + 1)
+    },
+    **{
         f"mutations-python-{k}": ("mutations-python", f"{k}/{PYTHON_SHARDS}")
         for k in range(1, PYTHON_SHARDS + 1)
     },
@@ -99,7 +107,6 @@ JOBS = {
         f"adapter-hosts-{k}": ("adapter-hosts", f"{k}/{HOST_SHARDS}")
         for k in range(1, HOST_SHARDS + 1)
     },
-    **{f"mutations-dotnet-{k}": ("mutations-dotnet", f"{k}/4") for k in range(1, 5)},
     "adapter-mutations": ("adapter-mutations", None),
     "compare": ("compare", None),
     "checks": ("checks", None),
@@ -109,34 +116,40 @@ JOBS = {
 # another. An account runs at most five macOS jobs at once, shared with its other
 # repositories, and GitHub cancels a job that no macOS runner took within 15 to 35
 # minutes: of eleven macOS jobs of 4 to 9.5 minutes each, most waited and some never
-# ran. A group has 90 minutes; with two TypeScript shards, the group of the first
-# took 86 (C# 28 and 24, TypeScript 32), so the first two C# shards are in separate
-# groups. The group with every host shard gathers their records itself, so macOS needs
-# no hosts job. A group runs each setup gate once and its jobs in the order of a full
-# run, except that checks comes last and its group's name ends with it: the group
-# uploads the packages that checks built, and ci.yml prints their checksums.
-# scripts/workflows.py requires both, and the groups to hold every job once.
+# ran. A group has 135 minutes. In push run 52907256641 the macOS jobs took about 378
+# minutes together: the C# shards 36 to 44 each of four, the TypeScript shards 31 each
+# of three, compare 11, the Python shards 15 to 18, the host shards 7 and 8; two groups
+# of two C# shards and a TypeScript shard ran out of 90. By those times, with six C#
+# and four TypeScript shards, each group takes about 84 to 101 minutes. The group with
+# every host shard gathers their records itself, so macOS needs no hosts job. A group
+# runs each setup gate once and its jobs in the order given, except that checks comes
+# last and its group's name ends with it: the group uploads the packages that checks
+# built, and ci.yml prints their checksums. scripts/workflows.py requires both, and
+# the groups to hold every job once.
 GROUPS = {
-    "adapter-hosts-tests-python-2-4-checks": (
+    "adapter-hosts-tests-dotnet-6-python-2-4-checks": (
         *(f"adapter-hosts-{k}" for k in range(1, HOST_SHARDS + 1)),
+        "mutations-dotnet-6",
         "mutations-python-2",
         "mutations-python-4",
         "adapter-tests",
         "checks",
     ),
-    "mutations-dotnet-1-3-typescript-1": (
+    "mutations-dotnet-1-3-typescript-1-3": (
         "mutations-dotnet-1",
         "mutations-dotnet-3",
         "mutations-typescript-1",
+        "mutations-typescript-3",
     ),
-    "mutations-dotnet-2-4-typescript-2": (
+    "mutations-dotnet-2-4-typescript-2-4": (
         "mutations-dotnet-2",
         "mutations-dotnet-4",
         "mutations-typescript-2",
+        "mutations-typescript-4",
     ),
-    "adapter-mutations-python-1-3-compare": (
+    "adapter-mutations-dotnet-5-python-1-3-compare": (
         "compare",
-        "mutations-typescript-3",
+        "mutations-dotnet-5",
         "mutations-python-1",
         "mutations-python-3",
         "adapter-mutations",
@@ -283,6 +296,7 @@ def gates(job=None, quick=False, gather=False):
     if group is None:
         yield [PY, "conformance/compare.py"]
         yield [PY, "reference/approval/check.py"]
+        yield [PY, "reference/retrieval/check.py"]
         yield [PY, "conformance/mutations.py"]
     # The memory, latency and leak budgets in miniature; run hours-long soaks with
     # --seconds on a quiet machine (docs/measurement.md).
@@ -344,8 +358,10 @@ def split(group, shard):
         yield ["dotnet", "build", "dotnet/Perturb.Cli", "-c", "Release", "--no-restore"]
         yield from TYPESCRIPT[:2]
         yield [PY, "conformance/compare.py"]
-        # Reference application B in three languages, its records in three CLIs.
+        # Reference applications B and C in three languages, their records and
+        # searches in three CLIs.
         yield [PY, "reference/approval/check.py"]
+        yield [PY, "reference/retrieval/check.py"]
     elif group == "mutations-typescript":
         # Wrong rules in the TypeScript engine; each worker builds its own copy.
         yield TYPESCRIPT[0]
