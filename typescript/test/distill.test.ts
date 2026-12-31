@@ -111,7 +111,7 @@ test("no output for an absent or passing trial, invalid arguments or an unverifi
 test("distill help states the required options and the optional model operation", () => {
   const help = perturb("distill", "--help");
   assert.equal(help.status, 0);
-  assert.match(help.stdout, /compare-search,distill}/);
+  assert.match(help.stdout, /compare-search,distill,migrate}/);
   assert.ok(help.stdout.includes("distill PATH --trial N --out FILE [--model OP]"));
 });
 

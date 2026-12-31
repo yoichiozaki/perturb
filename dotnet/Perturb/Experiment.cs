@@ -259,6 +259,17 @@ public sealed partial class Experiment
         Domains.Count == 0 ? null : Domains.ToDictionary(d => d.Name, d => d.Operations, StringComparer.Ordinal);
 
     /// <summary>
+    /// The same design in <see cref="V3"/> with its sampling stated, scripted unless it declares one: what
+    /// <c>perturb migrate</c> writes (ADR 0083).
+    /// </summary>
+    internal Experiment Migrated(IReadOnlySet<string>? customFaults) =>
+        ParseElement(JsonSerializer.SerializeToElement(
+            new Document(V3, Name, Target, Hypothesis, Trials, Seed, MaxCalls, DeadlineMs, Faults, Checks,
+                Facts.Count == 0 ? null : Facts, Profile, Sampling ?? "scripted", Tolerance, Confidence)
+            { Domains = DomainMap() },
+            DefinitionJson.Contract<Document>()), customFaults);
+
+    /// <summary>
     /// The expanded definition, in its own contract unless <paramref name="version"/> names another. The legacy form
     /// omits fields its contract did not have and refuses a design it cannot express: a non-default deadline, a custom
     /// fault kind, a delay over 1,000 ms, metric relations or an evaluator check. No definition changes into or out of
