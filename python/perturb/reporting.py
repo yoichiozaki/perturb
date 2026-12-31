@@ -12,6 +12,7 @@ from importlib.resources import files
 from math import comb, sqrt
 from pathlib import Path
 from typing import Literal, NotRequired, TypedDict, TypeVar, cast
+from urllib.parse import quote
 from xml.etree import ElementTree as ET
 
 from .engine import (
@@ -2591,6 +2592,61 @@ def _lost(call: LostCall) -> str:
     return f"{call['operation']} #{call['invocation']} by {call['agent']}{after}"
 
 
+def _search_entries(change: SearchComparison) -> list[tuple[str, str]]:
+    """Each finding and lost call of a search comparison: its class and the
+    line the command lines print for it, in their order."""
+    entries = [
+        (
+            "new",
+            f"new finding-{c['finding']}: {_trigger(c['faults'])} "
+            f"(before: {c['before']}): {' '.join(c['issues'])}",
+        )
+        for c in change["new"]
+    ]
+    entries += [
+        (
+            "persisting",
+            f"persisting finding-{c['finding']}: {_trigger(c['faults'])}: "
+            f"{' '.join(c['issues'])}",
+        )
+        for c in change["persisting"]
+    ]
+    entries += [
+        (
+            "masked",
+            f"masked finding-{m['finding']}: {_trigger(m['faults'])} "
+            f"(by {', '.join(f'finding-{n}' for n in m['by'])} before): "
+            f"{' '.join(m['issues'])}",
+        )
+        for m in change["masked"]
+    ]
+    entries += [
+        (
+            "unsearched",
+            f"unsearched finding-{c['finding']}: {_trigger(c['faults'])} "
+            f"(before: {c['before']}): {' '.join(c['issues'])}",
+        )
+        for c in change["unsearched"]
+    ]
+    entries += [
+        ("fixed", f"fixed: {_trigger(c['faults'])} (finding-{c['finding']} before)")
+        for c in change["fixed"]
+    ]
+    entries += [
+        ("unresolved", f"unresolved: {_trigger(c['faults'])} (after: {c['after']})")
+        for c in change["unresolved"]
+    ]
+    entries += [
+        (
+            "lost",
+            f"lost: {_lost(call)} (made in only "
+            f"{_plural(call['trials'], 'later trial', 'later trials')})",
+        )
+        for call in change["lost"]
+    ]
+    return entries
+
+
 def search_lines(change: SearchComparison) -> list[str]:
     """A search comparison in a few lines, as the command lines print it."""
     lines = [
@@ -2601,38 +2657,7 @@ def search_lines(change: SearchComparison) -> list[str]:
         f"{len(change['fixed'])} fixed, {len(change['unresolved'])} unresolved, "
         f"{len(change['lost'])} lost"
     ]
-    for c in change["new"]:
-        lines.append(
-            f"  new finding-{c['finding']}: {_trigger(c['faults'])} "
-            f"(before: {c['before']}): {' '.join(c['issues'])}"
-        )
-    for c in change["persisting"]:
-        lines.append(
-            f"  persisting finding-{c['finding']}: {_trigger(c['faults'])}: "
-            f"{' '.join(c['issues'])}"
-        )
-    for m in change["masked"]:
-        lines.append(
-            f"  masked finding-{m['finding']}: {_trigger(m['faults'])} "
-            f"(by {', '.join(f'finding-{n}' for n in m['by'])} before): "
-            f"{' '.join(m['issues'])}"
-        )
-    for c in change["unsearched"]:
-        lines.append(
-            f"  unsearched finding-{c['finding']}: {_trigger(c['faults'])} "
-            f"(before: {c['before']}): {' '.join(c['issues'])}"
-        )
-    for c in change["fixed"]:
-        lines.append(
-            f"  fixed: {_trigger(c['faults'])} (finding-{c['finding']} before)"
-        )
-    for c in change["unresolved"]:
-        lines.append(f"  unresolved: {_trigger(c['faults'])} (after: {c['after']})")
-    for call in change["lost"]:
-        lines.append(
-            f"  lost: {_lost(call)} (made in only "
-            f"{_plural(call['trials'], 'later trial', 'later trials')})"
-        )
+    lines += [f"  {text}" for _, text in _search_entries(change)]
     lines += [f"  {reason}" for reason in change["reasons"]]
     lines += _registered_lines(change["registered"])
     lines += [
@@ -2759,6 +2784,233 @@ def _junit(
     return "<?xml version='1.0' encoding='utf-8'?>\n" + ET.tostring(
         suite, encoding="unicode"
     )
+
+
+_SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
+
+# The rules of every SARIF file Perturb writes, in this order, as id, default
+# level, short and full description (ADR 0082). The three runtimes hold the
+# same table, so the files are byte for byte the same.
+_SARIF_RULES: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "violation",
+        "error",
+        "A check was violated",
+        "An arm of the run, or the control of the search, violated a check of "
+        "the definition: the agent broke an obligation under the faults the "
+        "definition injects.",
+    ),
+    (
+        "finding",
+        "error",
+        "A set of faults makes the agent violate a check",
+        "The search found a set of faults under which the agent violates a "
+        "check while the control passes. finding-N.json beside this file is a "
+        "definition that reproduces it with perturb run.",
+    ),
+    (
+        "new",
+        "error",
+        "A finding the earlier search did not have",
+        "compare-search found a finding whose fault set the earlier search ran "
+        "without breaking the same checks: the change introduced it.",
+    ),
+    (
+        "incomplete",
+        "warning",
+        "The evidence cannot decide",
+        "An arm or a search ended without the evidence to pass or fail: a check "
+        "left open, a fault that never fired or never applied, a stop, a "
+        "deadline, an error in the host, or a search that cannot vouch for "
+        "what it did not find.",
+    ),
+    (
+        "unsearched",
+        "warning",
+        "A finding the earlier search could not cover",
+        "compare-search found a finding whose fault set the earlier search "
+        "could not cover: it has more faults than its depth or a kind it did "
+        "not register, or the budget, a stop or an incomplete candidate ended "
+        "it there.",
+    ),
+    (
+        "lost",
+        "warning",
+        "A call the later search explored no more",
+        "compare-search found a call the earlier search placed faults on that "
+        "the later search made in only some of its arms after the same faults, "
+        "so it explored it no more.",
+    ),
+    (
+        "unresolved",
+        "warning",
+        "An earlier finding the later search did not confirm fixed",
+        "compare-search found an earlier finding whose fault set the later "
+        "search left incomplete, changed nothing with or did not run: the fix "
+        "is not confirmed.",
+    ),
+    (
+        "persisting",
+        "note",
+        "A finding the earlier search had too",
+        "compare-search found a finding whose fault set broke the same checks "
+        "in the earlier search: it is known and does not fail the comparison.",
+    ),
+    (
+        "masked",
+        "note",
+        "A finding the earlier search skipped as a superset of its findings",
+        "compare-search found a finding whose fault set the earlier search "
+        "skipped because it contains earlier findings: it is known and does not "
+        "fail the comparison.",
+    ),
+    (
+        "assurance",
+        "warning",
+        "The treatments cannot bound the failure rate",
+        "A run that declares independent sampling states whether its "
+        "treatments rule out the failure rate the definition tolerates. A "
+        "warning means too few treatments or no tolerance; a note means the "
+        "arms already show the failure or the missing treatments.",
+    ),
+)
+_SARIF_INDEX = {rule[0]: n for n, rule in enumerate(_SARIF_RULES)}
+_SARIF_HELP = "https://github.com/yoichiozaki/perturb/blob/main/docs/guide/ci.md#sarif"
+
+
+def _artifact_uri(path: str | os.PathLike[str]) -> str:
+    """The SARIF artifact URI of a path as a command line was given it (ADR
+    0082): its segments split at ``/`` and ``\\``, without empty and ``.``
+    segments, joined by ``/`` after a ``/`` when the path began with a
+    separator, with every UTF-8 byte outside ``A-Z a-z 0-9 - . _ ~ /``
+    percent-encoded. A path relative to the repository's root is what code
+    scanning matches against its files."""
+    text = os.fspath(path)
+    segments = [s for s in re.split(r"[/\\]", text) if s not in ("", ".")]
+    joined = ("/" if text[:1] in ("/", "\\") else "") + "/".join(segments)
+    return quote(joined, safe="/", errors="surrogateescape")
+
+
+def _sarif(
+    entries: Sequence[tuple[str, str, str]], path: str | os.PathLike[str]
+) -> str:
+    """A SARIF 2.1.0 log with one result per entry, as rule, level and
+    message, each located at the first line of ``path``."""
+    location = {
+        "physicalLocation": {
+            "artifactLocation": {"uri": _artifact_uri(path)},
+            "region": {"startLine": 1},
+        }
+    }
+    rules = [
+        {
+            "id": rule,
+            "shortDescription": {"text": short},
+            "fullDescription": {"text": full},
+            "help": {"text": f"{full} See {_SARIF_HELP}."},
+            "defaultConfiguration": {"level": level},
+        }
+        for rule, level, short, full in _SARIF_RULES
+    ]
+    results = [
+        {
+            "ruleId": rule,
+            "ruleIndex": _SARIF_INDEX[rule],
+            "level": level,
+            "message": {"text": text},
+            "locations": [location],
+        }
+        for rule, level, text in entries
+    ]
+    document = {
+        "$schema": _SARIF_SCHEMA,
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "Perturb",
+                        "informationUri": "https://github.com/yoichiozaki/perturb",
+                        "rules": rules,
+                    }
+                },
+                "results": results,
+            }
+        ],
+    }
+    return json.dumps(document, indent=2)
+
+
+def _run_sarif(after: Run) -> list[tuple[str, str, str]]:
+    """A run's SARIF results: an error for each Failed arm, a warning for each
+    other arm that did not pass, and the assurance as a warning where it is a
+    gate the arms cannot show and as a note where they already show it, as
+    junit.xml has them."""
+    entries = [
+        (
+            ("violation", "error")
+            if row.outcome == "Failed"
+            else ("incomplete", "warning")
+        )
+        + (f"{after.name}: {explain(row, after.design)}",)
+        for row in after.results
+        if row.outcome != "Passed"
+    ]
+    assurance = after.assurance
+    if assurance is not None and assurance["verdict"] != "passed":
+        gate = assurance["reason"] in ("no_tolerance", "too_few")
+        entries.append(
+            (
+                "assurance",
+                "warning" if gate else "note",
+                f"{after.name}: {_assurance_text(assurance)}",
+            )
+        )
+    return entries
+
+
+def _exploration_sarif(e: Exploration) -> list[tuple[str, str, str]]:
+    """An exploration's SARIF results: the search as an error when its control
+    violated a check and as a warning when it cannot vouch for what it did not
+    find, and an error for each finding, as junit.xml has them."""
+    name = e.design.name
+    reasons = _exploration_reasons(e)
+    entries: list[tuple[str, str, str]] = []
+    if e.control == "violation":
+        entries.append(("violation", "error", f"{name}: {'; '.join(reasons)}"))
+    elif reasons:
+        entries.append(("incomplete", "warning", f"{name}: {'; '.join(reasons)}"))
+    findings = (c for c in e.candidates if c.verdict == "violation")
+    for n, c in enumerate(findings, 1):
+        trigger = _trigger([_exact(f) for f in c.faults])
+        entries.append(
+            (
+                "finding",
+                "error",
+                f"{name}: finding-{n}.json: {trigger}: {' '.join(c.issues)}",
+            )
+        )
+    return entries
+
+
+def _search_sarif(change: SearchComparison) -> list[tuple[str, str, str]]:
+    """A search comparison's SARIF results: the later search as junit.xml has
+    it, then each finding and lost call but the fixed ones at its rule's
+    level, with the line the command lines print for it."""
+    name = change["name"]
+    reasons = "; ".join(change["reasons"])
+    entries: list[tuple[str, str, str]] = []
+    if change["after"]["control"] == "violation":
+        entries.append(("violation", "error", f"{name}: {reasons}"))
+    elif reasons:
+        entries.append(("incomplete", "warning", f"{name}: {reasons}"))
+    levels = {rule: level for rule, level, _, _ in _SARIF_RULES}
+    entries += [
+        (kind, levels[kind], f"{name}: {text}")
+        for kind, text in _search_entries(change)
+        if kind != "fixed"
+    ]
+    return entries
 
 
 def _obligation(c: Check, number: int, row: Trial, design: Experiment) -> str:
@@ -2889,13 +3141,17 @@ def exit_code(run: Run | Exploration) -> int:
 
 
 # Files a writer removes when its own set lacks them, so a folder reused for
-# another kind of output keeps no stale comparison.
+# another kind of output, or without --sarif, keeps no stale comparison or
+# SARIF log.
 _DERIVED = (
     "comparison.json",
     "pool.json",
     "changes.json",
     "changes.xml",
     "changes.html",
+    "report.sarif",
+    "explore.sarif",
+    "changes.sarif",
 )
 
 
@@ -3061,14 +3317,21 @@ def _finding(plan: Experiment, number: int) -> str:
     return compact
 
 
-def report_exploration(exploration: Exploration, directory: Path) -> None:
+def report_exploration(
+    exploration: Exploration,
+    directory: Path,
+    *,
+    sarif: str | os.PathLike[str] | None = None,
+) -> None:
     """Write explore.json, a standalone explore.html, junit.xml, a JUnit report
     in which each finding fails, and finding-N.json, one minimal definition
     that reproduces each finding. Each file is replaced whole and finding files
     of an earlier exploration are removed. A folder that holds a run record, a
     pool or a semantic search is refused rather than mixed, and a finding that
     ``run`` could not read is refused before anything is written. A
-    perturb.dev/v3alpha1 explore.json is compact (#62)."""
+    perturb.dev/v3alpha1 explore.json is compact (#62). With ``sarif``, the
+    path of the definition, explore.sarif holds the junit.xml cases as SARIF
+    2.1.0 results located there (ADR 0082)."""
     claim(directory, "exploration")
     template = files("perturb").joinpath("explore.html").read_text(encoding="utf-8")
     if template.count("__PERTURB_DATA__") != 1:
@@ -3084,6 +3347,8 @@ def report_exploration(exploration: Exploration, directory: Path) -> None:
         "__PERTURB_DATA__", compact.replace("<", r"\u003c")
     )
     outputs["junit.xml"] = _exploration_junit(exploration)
+    if sarif is not None:
+        outputs["explore.sarif"] = _sarif(_exploration_sarif(exploration), sarif)
     outputs["explore.json"] = (
         compact
         if exploration.design.api_version == V3
@@ -3099,12 +3364,18 @@ def report_exploration(exploration: Exploration, directory: Path) -> None:
 
 
 def report_search_comparison(
-    before: Exploration, after: Exploration, directory: Path
+    before: Exploration,
+    after: Exploration,
+    directory: Path,
+    *,
+    sarif: str | os.PathLike[str] | None = None,
 ) -> SearchComparison:
     """Write changes.json, the :func:`compare_searches` document, changes.xml,
     a JUnit report in which a new finding fails, and changes.html, a standalone
     page that states what the command lines print. A folder that holds a run
-    record, a pool or an exploration is refused rather than mixed."""
+    record, a pool or an exploration is refused rather than mixed. With
+    ``sarif``, the path of the later exploration, changes.sarif holds the
+    comparison as SARIF 2.1.0 results located there (ADR 0082)."""
     change = compare_searches(before, after)
     claim(directory, "comparison")
     template = files("perturb").joinpath("changes.html").read_text(encoding="utf-8")
@@ -3112,24 +3383,32 @@ def report_search_comparison(
         raise ValueError("Report template is incomplete; reinstall Perturb")
     directory.mkdir(parents=True, exist_ok=True)
     compact = json.dumps(change, separators=(",", ":"))
-    _publish(
-        directory,
-        {
-            "changes.json": json.dumps(change, indent=2),
-            "changes.xml": _search_junit(change),
-            "changes.html": template.replace(
-                "__PERTURB_DATA__", compact.replace("<", r"\u003c")
-            ),
-        },
-    )
+    outputs = {
+        "changes.json": json.dumps(change, indent=2),
+        "changes.xml": _search_junit(change),
+        "changes.html": template.replace(
+            "__PERTURB_DATA__", compact.replace("<", r"\u003c")
+        ),
+    }
+    if sarif is not None:
+        outputs["changes.sarif"] = _sarif(_search_sarif(change), sarif)
+    _publish(directory, outputs)
     return change
 
 
-def report(after: Run, directory: Path, before: Run | None = None) -> None:
+def report(
+    after: Run,
+    directory: Path,
+    before: Run | None = None,
+    *,
+    sarif: str | os.PathLike[str] | None = None,
+) -> None:
     """Write report.html, junit.xml, run.json, stats.json and, with ``before``,
     comparison.json. Each file is replaced whole; a stale comparison or pool is
     removed. A folder that holds an exploration or a semantic run is refused
-    rather than mixed."""
+    rather than mixed. With ``sarif``, the path of the definition or record
+    the run came from, report.sarif holds the junit.xml cases as SARIF 2.1.0
+    results located there (ADR 0082)."""
     change = comparison(before, after) if before else None
     claim(directory, "report")
     directory.mkdir(parents=True, exist_ok=True)
@@ -3185,6 +3464,8 @@ def report(after: Run, directory: Path, before: Run | None = None) -> None:
     outputs["stats.json"] = json.dumps(statistics(after), indent=2)
     if change is not None:
         outputs["comparison.json"] = json.dumps(change, indent=2)
+    if sarif is not None:
+        outputs["report.sarif"] = _sarif(_run_sarif(after), sarif)
     # The record goes last: it is the evidence the other files are derived from.
     # It is compact, as the .NET SDK writes it, so that the largest record a run
     # can produce stays within its version's limit.

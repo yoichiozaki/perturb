@@ -308,22 +308,41 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
             $"{Masked.Count} masked, {Unsearched.Count} unsearched, {Fixed.Count} fixed, {Unresolved.Count} " +
             $"unresolved, {Lost.Count} lost"
         };
-        lines.AddRange(New.Select(c =>
-            $"  new finding-{c.Finding}: {Trigger(c.Faults)} (before: {c.Before}): {string.Join(' ', c.Issues)}"));
-        lines.AddRange(Persisting.Select(c =>
-            $"  persisting finding-{c.Finding}: {Trigger(c.Faults)}: {string.Join(' ', c.Issues)}"));
-        lines.AddRange(Masked.Select(c => $"  masked finding-{c.Finding}: {Trigger(c.Faults)} (by {By(c)} before): " +
-            string.Join(' ', c.Issues)));
-        lines.AddRange(Unsearched.Select(c =>
-            $"  unsearched finding-{c.Finding}: {Trigger(c.Faults)} (before: {c.Before}): {string.Join(' ', c.Issues)}"));
-        lines.AddRange(Fixed.Select(c => $"  fixed: {Trigger(c.Faults)} (finding-{c.Finding} before)"));
-        lines.AddRange(Unresolved.Select(c => $"  unresolved: {Trigger(c.Faults)} (after: {c.After})"));
-        lines.AddRange(Lost.Select(call =>
-            $"  lost: {Place(call)} (made in only {Plural(call.Trials, "later trial", "later trials")})"));
+        lines.AddRange(Entries().Select(e => $"  {e.Text}"));
         lines.AddRange(Reasons.Select(reason => $"  {reason}"));
         lines.AddRange(Registered.Lines());
         lines.AddRange(Manifest.Select(m => $"  manifest {m.Entry}: {m.Before ?? "(none)"} to {m.After ?? "(none)"}"));
         return lines.AsReadOnly();
+    }
+
+    // Each finding and lost call: its class and the line the command lines print for it, in their order.
+    private IEnumerable<(string Kind, string Text)> Entries() =>
+        New.Select(c => ("new",
+                $"new finding-{c.Finding}: {Trigger(c.Faults)} (before: {c.Before}): {string.Join(' ', c.Issues)}"))
+            .Concat(Persisting.Select(c => ("persisting",
+                $"persisting finding-{c.Finding}: {Trigger(c.Faults)}: {string.Join(' ', c.Issues)}")))
+            .Concat(Masked.Select(c => ("masked",
+                $"masked finding-{c.Finding}: {Trigger(c.Faults)} (by {By(c)} before): {string.Join(' ', c.Issues)}")))
+            .Concat(Unsearched.Select(c => ("unsearched",
+                $"unsearched finding-{c.Finding}: {Trigger(c.Faults)} (before: {c.Before}): {string.Join(' ', c.Issues)}")))
+            .Concat(Fixed.Select(c => ("fixed", $"fixed: {Trigger(c.Faults)} (finding-{c.Finding} before)")))
+            .Concat(Unresolved.Select(c => ("unresolved", $"unresolved: {Trigger(c.Faults)} (after: {c.After})")))
+            .Concat(Lost.Select(call => ("lost",
+                $"lost: {Place(call)} (made in only {Plural(call.Trials, "later trial", "later trials")})")));
+
+    /// <summary>
+    /// The comparison's SARIF results (ADR 0082): the later search as <see cref="JUnit"/> has it, then each finding
+    /// and lost call but the fixed ones at its rule's level, with the line the command lines print for it.
+    /// </summary>
+    internal List<(string Rule, string Level, string Text)> SarifEntries()
+    {
+        string reasons = string.Join("; ", Reasons);
+        var entries = new List<(string Rule, string Level, string Text)>();
+        if (After.Control == "violation") entries.Add(("violation", "error", $"{Name}: {reasons}"));
+        else if (reasons.Length > 0) entries.Add(("incomplete", "warning", $"{Name}: {reasons}"));
+        entries.AddRange(Entries().Where(e => e.Kind != "fixed")
+            .Select(e => (e.Kind, Sarif.Level(e.Kind), $"{Name}: {e.Text}")));
+        return entries;
     }
 
     private static string By(SearchChange c) => string.Join(", ", (c.By ?? []).Select(n => $"finding-{n}"));
@@ -397,6 +416,21 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
         cases.AddRange(e.Candidates.Where(c => c.Verdict == "violation").Select((c, i) => (Trigger(c.Faults),
             ((string, string, string)?)("failure", $"finding-{i + 1}.json", string.Join(' ', c.Issues)))));
         return Suite(e.Design.Name, e.Design.Target, cases);
+    }
+
+    /// <summary>
+    /// An exploration's SARIF results (ADR 0082): the search as an error when its control violated a check and as a
+    /// warning when it cannot vouch for what it did not find, and an error for each finding, as its junit.xml has them.
+    /// </summary>
+    internal static List<(string Rule, string Level, string Text)> ExplorationSarif(Exploration e)
+    {
+        string name = e.Design.Name, reasons = string.Join("; ", ExplorationReasons(e));
+        var entries = new List<(string Rule, string Level, string Text)>();
+        if (e.Control == "violation") entries.Add(("violation", "error", $"{name}: {reasons}"));
+        else if (reasons.Length > 0) entries.Add(("incomplete", "warning", $"{name}: {reasons}"));
+        entries.AddRange(e.Candidates.Where(c => c.Verdict == "violation").Select((c, i) => ("finding", "error",
+            $"{name}: finding-{i + 1}.json: {Trigger(c.Faults)}: {string.Join(' ', c.Issues)}")));
+        return entries;
     }
 
     // A JUnit suite of named testcases, each passed or with its tag, message and text.

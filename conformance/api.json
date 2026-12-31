@@ -509,10 +509,13 @@
     "Perturb.Reports.Perturb.Pool WritePool(System.Collections.Generic.IReadOnlyList`1[Perturb.Run], System.String, System.Collections.Generic.IReadOnlyList`1[Perturb.Run]) after,directory,before=",
     "Perturb.Reports.Perturb.Pool WritePool(System.Collections.Generic.IReadOnlyList`1[Perturb.Run], System.String, System.Collections.Generic.IReadOnlyList`1[Perturb.Run], Int32, Int32) after,directory,before,bound,confidence=9500",
     "Perturb.Reports.Perturb.SearchComparison WriteSearchComparison(Perturb.Exploration, Perturb.Exploration, System.String) before,after,directory",
+    "Perturb.Reports.Perturb.SearchComparison WriteSearchComparison(Perturb.Exploration, Perturb.Exploration, System.String, System.String) before,after,directory,sarif",
     "Perturb.Reports.System.String Explain(Perturb.Result, Perturb.Run) row,run",
     "Perturb.Reports.Void Claim(System.String, System.String) directory,output",
     "Perturb.Reports.Void Write(Perturb.Run, System.String, Perturb.Run) after,directory,before=",
+    "Perturb.Reports.Void Write(Perturb.Run, System.String, Perturb.Run, System.String) after,directory,before,sarif",
     "Perturb.Reports.Void WriteExploration(Perturb.Exploration, System.String) exploration,directory",
+    "Perturb.Reports.Void WriteExploration(Perturb.Exploration, System.String, System.String) exploration,directory,sarif",
     "Perturb.Reports: System.Object ",
     "Perturb.Result.Int32 Trial read:True write:True",
     "Perturb.Result.System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.Int32] Metrics read:True write:True",
@@ -1271,10 +1274,10 @@
     "reporting.pool": "def pool(runs: Sequence[Run], *, bound: int | None=None, confidence: int=9500) -> Pool",
     "reporting.read_exploration": "def read_exploration(path: Path) -> Exploration",
     "reporting.read_record": "def read_record(path: Path) -> Run",
-    "reporting.report": "def report(after: Run, directory: Path, before: Run | None=None) -> None",
-    "reporting.report_exploration": "def report_exploration(exploration: Exploration, directory: Path) -> None",
+    "reporting.report": "def report(after: Run, directory: Path, before: Run | None=None, *, sarif: str | os.PathLike[str] | None=None) -> None",
+    "reporting.report_exploration": "def report_exploration(exploration: Exploration, directory: Path, *, sarif: str | os.PathLike[str] | None=None) -> None",
     "reporting.report_pool": "def report_pool(after: Sequence[Run], directory: Path, before: Sequence[Run] | None=None, *, bound: int | None=None, confidence: int=9500) -> Pool",
-    "reporting.report_search_comparison": "def report_search_comparison(before: Exploration, after: Exploration, directory: Path) -> SearchComparison",
+    "reporting.report_search_comparison": "def report_search_comparison(before: Exploration, after: Exploration, directory: Path, *, sarif: str | os.PathLike[str] | None=None) -> SearchComparison",
     "reporting.search_lines": "def search_lines(change: SearchComparison) -> list[str]",
     "reporting.statistics": "def statistics(run: Run) -> Statistics",
     "run": "async def run(plan: Experiment, scenario: Scenario, *, target: str, operations: Mapping[str, Capability], variant: str='custom', stop: Callable[[], bool]=lambda: False, evaluators: Mapping[str, Evaluator] | None=None, interventions: Mapping[str, Intervention] | None=None, manifest: Mapping[str, str] | None=None) -> Run",
@@ -1498,6 +1501,9 @@
     "Sampling": [
       "export type Sampling = \"scripted\" | \"independent\";"
     ],
+    "SarifOptions": [
+      "export interface SarifOptions { readonly sarif?: string; }"
+    ],
     "Scenario": [
       "export type Scenario = (session: Session) => Promise<MetricsLike> | MetricsLike;"
     ],
@@ -1697,16 +1703,16 @@
       "export declare function readRecord(path: string): Run;"
     ],
     "report": [
-      "export declare function report(after: Run, directory: string, before?: Run | null): void;"
+      "export declare function report(after: Run, directory: string, before?: Run | null, options?: SarifOptions): void;"
     ],
     "reportExploration": [
-      "export declare function reportExploration(exploration: Exploration, directory: string): void;"
+      "export declare function reportExploration(exploration: Exploration, directory: string, options?: SarifOptions): void;"
     ],
     "reportPool": [
       "export declare function reportPool(after: readonly Run[], directory: string, before?: readonly Run[] | null, options?: PoolOptions): Pool;"
     ],
     "reportSearchComparison": [
-      "export declare function reportSearchComparison(before: Exploration, after: Exploration, directory: string): SearchComparison;"
+      "export declare function reportSearchComparison(before: Exploration, after: Exploration, directory: string, options?: SarifOptions): SearchComparison;"
     ],
     "run": [
       "export declare function run(plan: Experiment, scenario: Scenario, options: RunOptions): Promise<Run>;"
