@@ -323,6 +323,11 @@ def _caught(verify, caught):
 def check():
     cases = [
         (
+            "adapters/sync.py",
+            "result = await asyncio.to_thread(fn, session)",
+            "result = fn(session)",
+        ),
+        (
             "semantic_search.py",
             'json.dumps(r, separators=(",", ":")).encode()',
             "json.dumps(r).encode()",

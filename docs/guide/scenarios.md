@@ -6,6 +6,20 @@ A scenario is one isolated run of your agent ([the guide](../api.md) explains th
 
 Install the wheel with the extras you need: `perturb-agents[agent-framework]` adds Microsoft Agent Framework, and `perturb-agents[http]` adds `httpx2` for the HTTP adapter. The core has no runtime dependencies. The public API is in `perturb`; adapters are in `perturb.adapters`, and record files are handled by `perturb.reporting`.
 
+A synchronous scenario can be passed as `perturb.adapters.sync.scenario(fn)`.
+It runs `fn(session)` in a worker via `asyncio.to_thread`, copying the current
+context; it must return the metrics dictionary, not an awaitable. This adapter
+does not make the session's asynchronous operations synchronous: those still
+need an asynchronous caller on the owning event loop. The plain-tool and HTTP
+adapters still require asynchronous tools and clients, and `attach` still
+expects an awaitable `send`.
+
+A deadline or caller cancellation abandons the worker, not the underlying
+thread. Isolate its external state per arm: the worker can still produce
+external effects after the arm ends, while later requests to the ended session
+are refused. Shutting down the default executor, including `asyncio.run` at
+process exit, may wait for the worker to finish.
+
 ### Run an experiment
 
 ```python
