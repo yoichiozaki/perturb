@@ -116,6 +116,26 @@ public sealed class ParallelTests
         return definition.ToJsonString();
     }
 
+    // A gather whose member never finishes hangs its run, and every later test of this class behind it. A run gets 30 s;
+    // once one has not finished in time the gather is broken, and the others get half a second, so the class fails in
+    // seconds instead of hanging the suite past the mutation runner's limit.
+    private static int expired;
+
+    private static async Task<T> Bounded<T>(Task<T> work)
+    {
+        try
+        {
+            return await work.WaitAsync(Volatile.Read(ref expired) == 0
+                ? TimeSpan.FromSeconds(30)
+                : TimeSpan.FromMilliseconds(500));
+        }
+        catch (TimeoutException)
+        {
+            Interlocked.Exchange(ref expired, 1);
+            throw;
+        }
+    }
+
     private static Runner Registered(string target, IScenario scenario, IReadOnlyDictionary<string, OperationKind> operations)
     {
         var registry = new ScenarioRegistry();
@@ -134,7 +154,7 @@ public sealed class ParallelTests
             _ => OperationKind.Call,
         });
         var plan = Experiment.Parse(Definition(c["changes"]));
-        return Registered(plan.Target, new Host(answers), operations).RunAsync(plan, "any");
+        return Bounded(Registered(plan.Target, new Host(answers), operations).RunAsync(plan, "any"));
     })).Value;
 
     [Theory]
@@ -157,7 +177,7 @@ public sealed class ParallelTests
     {
         foreach (var (variant, outcome, held, @short) in new[] { ("broken", "Failed", 2, 1), ("fixed", "Passed", 1, 0) })
         {
-            var run = await new Runner(ScenarioRegistry.BuiltIns()).RunAsync(Experiment.Parse(Hold().ToJsonString()), variant);
+            var run = await Bounded(new Runner(ScenarioRegistry.BuiltIns()).RunAsync(Experiment.Parse(Hold().ToJsonString()), variant));
             var (control, treatment) = (run.Results[0], run.Results[1]);
             Assert.Equal("Passed", control.Outcome);
             Assert.All(control.Events.Where(e => e.Kind == "call"), e => Assert.True(e.Gather));
@@ -174,10 +194,10 @@ public sealed class ParallelTests
     public async Task ASearchFindsTheDeferredHoldOnlyInTheBrokenLedger()
     {
         var runner = new Runner(ScenarioRegistry.BuiltIns());
-        var broken = await runner.ExploreAsync(runner.Parse(Hold().ToJsonString()), "broken", 1);
+        var broken = await Bounded(runner.ExploreAsync(runner.Parse(Hold().ToJsonString()), "broken", 1));
         var found = Assert.Single(Violations(broken));
         Assert.Equal([("defer", "hold", (int?)1)], found);
-        var fixedSearch = await runner.ExploreAsync(runner.Parse(Hold().ToJsonString()), "fixed", 1);
+        var fixedSearch = await Bounded(runner.ExploreAsync(runner.Parse(Hold().ToJsonString()), "fixed", 1));
         Assert.Equal("passed", fixedSearch.Verdict);
     }
 
@@ -229,7 +249,7 @@ public sealed class ParallelTests
         Task<Exploration> Explore(Func<Port, Func<CancellationToken, Task>[], Task> answer)
         {
             var runner = Registered("parallel", Ledger(answer), operations);
-            return runner.ExploreAsync(runner.Parse(Hold().ToJsonString()), "broken", 1);
+            return Bounded(runner.ExploreAsync(runner.Parse(Hold().ToJsonString()), "broken", 1));
         }
 
         var serial = await Explore(async (port, calls) =>
@@ -255,7 +275,7 @@ public sealed class ParallelTests
              "checks": [{"kind": "max", "metric": "calls", "limit": 64}]}
             """);
         var operations = new Dictionary<string, OperationKind> { ["a"] = OperationKind.Call, ["never"] = OperationKind.Call };
-        return Registered("member", new Body(body), operations).RunAsync(plan, "any");
+        return Bounded(Registered("member", new Body(body), operations).RunAsync(plan, "any"));
     }
 
     [Theory]
