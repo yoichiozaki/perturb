@@ -24,6 +24,33 @@ public sealed class EncodingTests
     private static JsonDocument Vectors() =>
         JsonDocument.Parse(File.ReadAllBytes(Path.Combine(Root, "conformance", "encoding.json")));
 
+    private static Experiment OversizedUnreachableV1Finding(int size)
+    {
+        var plan = Experiment.Create("probe", "probe", "test",
+            [new Fault("tell", "fail")], [new Check("max", "count", 0)]);
+        typeof(Experiment).GetField("<Hypothesis>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(plan, new string('x', size));
+        return plan;
+    }
+
+    [Fact]
+    public void OversizedUnreachableV1FindingIsCompactOrRefused()
+    {
+        var finding = typeof(Reports).GetMethod("Finding", BindingFlags.Static | BindingFlags.NonPublic)!
+            .CreateDelegate<Func<Experiment, int, string>>();
+        var indented = typeof(Reports).GetMethod("Indented", BindingFlags.Static | BindingFlags.NonPublic)!
+            .CreateDelegate<Func<JsonElement, string>>();
+        int overhead = Encoding.UTF8.GetByteCount(OversizedUnreachableV1Finding(0).Definition().GetRawText());
+        var plan = OversizedUnreachableV1Finding(65536 - overhead - 10);
+        string compact = plan.Definition().GetRawText();
+        Assert.True(Encoding.UTF8.GetByteCount(compact) <= 65536);
+        Assert.True(Encoding.UTF8.GetByteCount(indented(plan.Definition())) > 65536);
+        Assert.Equal(Encoding.UTF8.GetBytes(compact), Encoding.UTF8.GetBytes(finding(plan, 1)));
+        var tooLarge = OversizedUnreachableV1Finding(65536);
+        Assert.True(Encoding.UTF8.GetByteCount(tooLarge.Definition().GetRawText()) > 65536);
+        Assert.Contains("even compact", Assert.Throws<ArgumentException>(() => finding(tooLarge, 1)).Message);
+    }
+
     public static TheoryData<string> Cases()
     {
         using var vectors = Vectors();

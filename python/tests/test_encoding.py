@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from perturb import Experiment, run
 from perturb._encoding import canonical_json
-from perturb.reporting import _finding, report, report_pool, statistics
+from perturb.reporting import _finding, _ordered, report, report_pool, statistics
 from perturb.scenarios import builtin
 
 VECTORS = json.loads(
@@ -75,6 +75,30 @@ def test_v1_finding_layout_unchanged():
     plan = Experiment.load(root / "experiments/refund.json")
     assert "\n" in _finding(plan, 1)
     assert ".0" in json.dumps([1.0], separators=(",", ":"))
+
+
+def _oversized_unreachable_v1_finding(size):
+    root = Path(__file__).resolve().parents[2]
+    return replace(
+        Experiment.load(root / "experiments/refund.json"), hypothesis="x" * size
+    )
+
+
+def test_oversized_unreachable_v1_finding_is_compact_or_refused():
+    base = _oversized_unreachable_v1_finding(0)
+    overhead = len(json.dumps(_ordered(base.definition()), separators=(",", ":")))
+    plan = _oversized_unreachable_v1_finding(65536 - overhead - 10)
+    definition = _ordered(plan.definition())
+    compact = json.dumps(definition, separators=(",", ":"))
+    assert len(compact.encode("ascii")) <= 65536
+    assert len(json.dumps(definition, indent=2).encode("ascii")) > 65536
+    written = _finding(plan, 1).encode("ascii")
+    assert len(written) == len(compact)
+    assert written == compact.encode("ascii")
+    too_large = _oversized_unreachable_v1_finding(65536)
+    assert len(json.dumps(too_large.definition(), separators=(",", ":"))) > 65536
+    with pytest.raises(ValueError, match="even compact"):
+        _finding(too_large, 1)
 
 
 def test_integer_literals_are_not_rounded():

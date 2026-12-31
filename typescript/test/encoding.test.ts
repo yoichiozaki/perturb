@@ -9,7 +9,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { suite, test } from "node:test";
 
-import { explore } from "../src/exploration.js";
+import { Exploration, explore, orderedDefinition } from "../src/exploration.js";
 import { builtin, run } from "../src/index.js";
 import { Experiment, Float, JsonFloat, V3, canonicalJson, decode, evidenceJson, pythonJson } from "../src/model.js";
 import { readExploration, readRecord } from "../src/reader.js";
@@ -37,6 +37,35 @@ async function inFolder(body: (directory: string) => Promise<void>): Promise<voi
 }
 
 const read = (...parts: string[]): string => readFileSync(join(...parts), "utf8");
+
+function oversizedUnreachableV1Finding(size: number): Experiment {
+  const plan = Experiment.load(join(ROOT, "experiments/refund.json"));
+  return new Experiment(
+    plan.name, plan.target, "x".repeat(size), plan.faults, plan.checks, plan.trials, plan.seed,
+    plan.maxCalls, plan.deadlineMs, plan.apiVersion,
+  );
+}
+
+test("oversized unreachable v1 finding is compact or refused", async () => {
+  const base = oversizedUnreachableV1Finding(0);
+  const overhead = Buffer.byteLength(pythonJson(orderedDefinition(base.definition()), "compact"));
+  const plan = oversizedUnreachableV1Finding(65536 - overhead - 10);
+  const definition = orderedDefinition(plan.definition());
+  const compact = pythonJson(definition, "compact");
+  assert.ok(Buffer.byteLength(compact) <= 65536);
+  assert.ok(Buffer.byteLength(pythonJson(definition, "indented")) > 65536);
+  const exploration = new Exploration(plan, "test", 1, 1, "passed", [], true);
+  Object.defineProperty(exploration, "findings", { value: [plan] });
+  await inFolder(async (directory) => {
+    reportExploration(exploration, directory);
+    assert.deepEqual(readFileSync(join(directory, "finding-1.json")), Buffer.from(compact));
+    const tooLarge = oversizedUnreachableV1Finding(65536);
+    assert.ok(Buffer.byteLength(pythonJson(orderedDefinition(tooLarge.definition()), "compact")) > 65536);
+    const refused = new Exploration(tooLarge, "test", 1, 1, "passed", [], true);
+    Object.defineProperty(refused, "findings", { value: [tooLarge] });
+    assert.throws(() => reportExploration(refused, join(directory, "refused")), /even compact/);
+  });
+});
 
 suite("encoding", () => {
   test("the vectors are not empty", () => assert.ok(VECTORS.cases.length > 0));
