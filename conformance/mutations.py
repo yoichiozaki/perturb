@@ -9450,8 +9450,8 @@ TYPESCRIPT = [
     ("mcp.ts", "      if (session !== null) this.lost.add(session);\n", ""),
     (
         "mcp.ts",
-        "carrying(calling, () => this.dispatch(",
-        "carrying(new Calling(name), () => this.dispatch(",
+        "carrying(calling, () =>\n        this.dispatch(",
+        "carrying(new Calling(name), () =>\n        this.dispatch(",
     ),
     (
         "mcp.ts",
