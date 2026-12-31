@@ -79,6 +79,7 @@ from perturb.adapters.mcp import WireTransport, operations
 from perturb.adapters.tools import instrument
 from perturb.adapters.transport import INTERVENTIONS, FaultTransport
 from perturb.reporting import exit_code, report, report_exploration, statistics
+from perturb.model import check_manifest
 from starlette.applications import Starlette
 
 OPERATIONS: dict[str, Capability] = {
@@ -957,6 +958,10 @@ async def main() -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--commit", help="source commit to record in the manifest")
     parser.add_argument(
+        "--manifest", action="append", default=[], metavar="KEY=VALUE",
+        help="add a validated provenance entry",
+    )
+    parser.add_argument(
         "--explore",
         action="store_true",
         help="search the faults the definition allows instead of running it",
@@ -964,6 +969,16 @@ async def main() -> int:
     parser.add_argument("--depth", type=int, default=2, metavar="N")
     parser.add_argument("--budget", type=int, default=256, metavar="N")
     args = parser.parse_args()
+    additions = {}
+    for item in args.manifest:
+        key, separator, value = item.partition("=")
+        if not separator or not key or key in additions:
+            parser.error("--manifest needs unique KEY=VALUE entries")
+        additions[key] = value
+    try:
+        additions = check_manifest(additions)
+    except ValueError as error:
+        parser.error(str(error))
     if args.instrument == "server" and args.tools != "mcp":
         parser.error("--instrument server needs --tools mcp")
     if args.transport == "http" and args.tools != "mcp":
@@ -1026,6 +1041,42 @@ async def main() -> int:
         )
         return exit_code(found)
     tools = json.dumps(sorted(served.items()))
+    manifest = {
+        "model": args.model,
+        "api": args.api,
+        "prompt": fingerprint(PROMPTS[args.variant]),
+        "tools": fingerprint(tools),
+        "framework": f"agent-framework-core {metadata.version('agent-framework-core')}",
+        "client": f"openai {metadata.version('openai')}",
+        **(
+            {"mcp": f"mcp {metadata.version('mcp')}"} if args.tools == "mcp" else {}
+        ),
+        **(
+            {
+                "a2a": f"a2a-sdk {metadata.version('a2a-sdk')}",
+                "a2a.client": "agent-framework-a2a "
+                + metadata.version("agent-framework-a2a"),
+            }
+            if args.tools == "a2a"
+            else {}
+        ),
+        **({"instrument": args.instrument} if args.instrument != "client" else {}),
+        **(
+            {
+                "transport": "streamable-http sessions"
+                if args.sessions
+                else "streamable-http",
+                "mcp.server": f"mcp {metadata.version('mcp')}",
+            }
+            if args.transport == "http"
+            else {}
+        ),
+        "retries": str(RETRIES),
+        **({"commit": args.commit} if args.commit else {}),
+    }
+    if manifest.keys() & additions.keys():
+        parser.error("--manifest cannot replace a host provenance entry")
+    manifest.update(additions)
     result = await run(
         plan,
         arm,
@@ -1033,39 +1084,7 @@ async def main() -> int:
         operations=served,
         variant=args.variant,
         interventions=KINDS,
-        manifest={
-            "model": args.model,
-            "api": args.api,
-            "prompt": fingerprint(PROMPTS[args.variant]),
-            "tools": fingerprint(tools),
-            "framework": f"agent-framework-core {metadata.version('agent-framework-core')}",
-            "client": f"openai {metadata.version('openai')}",
-            **(
-                {"mcp": f"mcp {metadata.version('mcp')}"} if args.tools == "mcp" else {}
-            ),
-            **(
-                {
-                    "a2a": f"a2a-sdk {metadata.version('a2a-sdk')}",
-                    "a2a.client": "agent-framework-a2a "
-                    + metadata.version("agent-framework-a2a"),
-                }
-                if args.tools == "a2a"
-                else {}
-            ),
-            **({"instrument": args.instrument} if args.instrument != "client" else {}),
-            **(
-                {
-                    "transport": "streamable-http sessions"
-                    if args.sessions
-                    else "streamable-http",
-                    "mcp.server": f"mcp {metadata.version('mcp')}",
-                }
-                if args.transport == "http"
-                else {}
-            ),
-            "retries": str(RETRIES),
-            **({"commit": args.commit} if args.commit else {}),
-        },
+        manifest=manifest,
     )
     report(result, args.out)
     if args.transcript is not None:

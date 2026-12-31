@@ -63,7 +63,31 @@ perturb verify-campaign plan.json run/run.json --out campaign
 The resulting `campaign.json` accounts for every declared cell and gives
 explicit reasons when the result cannot pass. A missing record is not an
 exclusion. The host must actually run each declared task and supply its aliases;
-the plan does not establish that the samples are independent. See
-[the campaign contract](../../spec/contract.md#predeclared-campaigns).
-The existing manifest limit is 128 characters, so `dataset` and `version`
-must together fit in 127 characters for the `dataset=id@version` entry.
+the plan does not establish that the samples are independent. Dataset `id` and
+`version` are each limited to 63 characters so `id@version` fits the manifest
+limit. See [the campaign contract](../../spec/contract.md#predeclared-campaigns).
+
+Compare two verified campaigns only when their task/replicate/trial populations
+match. Seeds are provenance, not identity:
+
+```sh
+perturb compare-campaign before/campaign.json after/campaign.json --out changes
+```
+
+The comparison refuses different campaign names or cell keys instead of
+silently dropping work. It uses the same paired Newcombe interval and exact
+McNemar test as ordinary paired comparison; non-evaluable cells count as
+attrition.
+
+The agent host can execute only the plan's declared cells and write their
+campaign aliases into each record. This offline invocation uses the scripted
+model and makes no endpoint request:
+
+```sh
+python integrations/agents/live.py --campaign agent-plan.json \
+  --model scripted:chat --language python --variant fixed
+```
+
+The driver resolves the committed `agent-refund` definition by its campaign
+name and digest. Verify the resulting `run.json` files with `verify-campaign`;
+`table.py` only renders existing results and does not establish completeness.

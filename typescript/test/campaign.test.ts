@@ -82,9 +82,13 @@ test("planning expands aliases in input order, canonicalizes the design and refu
   assert.throws(() => planCampaign(outage.withSeed(1000000), ["a"], 2, system, dataset), ValidationError);
   assert.throws(() => planCampaign(outage, ["a", "b"], 1000, system, dataset), ValidationError);
   assert.throws(() => plan(Experiment.load(join(ROOT, "experiments", "refund.json"))), ValidationError);
-  const alias = "x".repeat(64);
+  const alias = "x".repeat(63);
   const large = planCampaign(outage.derive({ trials: 1 }), ["a", "b"], 1000, system, { id: alias, version: alias });
   assert.equal(large.cells.length, 2000);
+  assert.throws(
+    () => planCampaign(outage, ["a"], 1, system, { id: "x".repeat(64), version: "1" }),
+    ValidationError,
+  );
 });
 
 test("the outage ledger fails four broken treatments and needs 59 clean treatments to pass", async () => {
@@ -122,6 +126,30 @@ test("dropping the unfavourable run fools the ordinary pool but not the planned 
   const selected = verifyCampaign(path, [clean]);
   assert.equal(selected.verdict, "incomplete");
   assert.deepEqual(selected.reasons, ["absent"]);
+});
+
+test("campaign comparison pairs task cells rather than seeds", async () => {
+  const beforeDesign = outage.withSeed(1);
+  const afterDesign = outage.withSeed(2);
+  const beforePlan = save(planCampaign(beforeDesign, ["refund"], 1, system, dataset));
+  const afterPlan = save(planCampaign(afterDesign, ["refund"], 1, system, dataset));
+  const beforeRecord = await record(beforeDesign, {}, { variant: "broken" });
+  const afterRecord = await record(afterDesign, {}, { variant: "fixed" });
+  const before = save(verifyCampaign(beforePlan, [beforeRecord]));
+  const after = save(verifyCampaign(afterPlan, [afterRecord]));
+  const output = join(folder, "campaign-comparison");
+  cli(0, "compare-campaign", before, after, "--out", output);
+  const paired = JSON.parse(readFileSync(join(output, "comparison.json"), "utf8")).paired as
+    { pairs: number; before_only: number; after_only: number; mcnemar_p: number };
+  assert.equal(paired.pairs, 59);
+  assert.equal(paired.before_only, 4);
+  assert.equal(paired.after_only, 0);
+  assert.equal(paired.mcnemar_p, 0.125);
+
+  const changed = JSON.parse(readFileSync(after, "utf8")) as { cells: { task: string }[] };
+  (changed.cells[0] as { task: string }).task = "other";
+  writeFileSync(after, JSON.stringify(changed));
+  cli(2, "compare-campaign", before, after, "--out", output);
 });
 
 test("a planned cohort rejects omission, duplication and drift", async () => {

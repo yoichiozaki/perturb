@@ -45,7 +45,7 @@
           "name": "campaign",
           "definition": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
           "system": {"id": "system", "revision": "v1"},
-          "dataset": {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "version": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+          "dataset": {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "version": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
           "sampling": "independent",
           "tolerance": 500,
           "confidence": 9500,
@@ -56,6 +56,14 @@
       }
   ],
   "invalid": [
+    {
+      "name": "dataset-id-too-long",
+      "plan": {"apiVersion":"perturb.dev/campaign/v1alpha1","name":"campaign","definition":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","system":{"id":"system","revision":"v1"},"dataset":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","version":"v1"},"sampling":"independent","tolerance":500,"confidence":9500,"stopping":"fixed","exclusions":"none","cells":[{"task":"task","replicate":1,"seed":0,"trial":1}]}
+    },
+    {
+      "name": "dataset-version-too-long",
+      "plan": {"apiVersion":"perturb.dev/campaign/v1alpha1","name":"campaign","definition":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","system":{"id":"system","revision":"v1"},"dataset":{"id":"dataset","version":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"sampling":"independent","tolerance":500,"confidence":9500,"stopping":"fixed","exclusions":"none","cells":[{"task":"task","replicate":1,"seed":0,"trial":1}]}
+    },
     {
       "name": "label-trailing-newline",
       "plan": {"apiVersion":"perturb.dev/campaign/v1alpha1","name":"campaign\n","definition":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","system":{"id":"system","revision":"v1"},"dataset":{"id":"dataset","version":"v1"},"sampling":"independent","tolerance":500,"confidence":9500,"stopping":"fixed","exclusions":"none","cells":[{"task":"task","replicate":1,"seed":0,"trial":1}]}

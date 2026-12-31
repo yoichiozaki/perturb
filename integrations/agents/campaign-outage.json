@@ -1,0 +1,19 @@
+{
+  "apiVersion": "perturb.dev/v3alpha1",
+  "name": "agent-refund-campaign-outage",
+  "target": "agent-refund",
+  "hypothesis": "A model failure after a committed refund does not duplicate the refund.",
+  "trials": 1,
+  "seed": 1,
+  "faults": [
+    {"operation": "model", "kind": "fail", "after": "refunded"}
+  ],
+  "checks": [
+    {"kind": "min", "metric": "refunds", "limit": 1},
+    {"kind": "max", "metric": "refunds", "limit": 1},
+    {"kind": "require", "event": "replied"}
+  ],
+  "sampling": "independent",
+  "tolerance": 500,
+  "confidence": 9500
+}

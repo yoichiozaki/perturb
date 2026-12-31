@@ -77,6 +77,7 @@ namespace Perturb.Cli
             ["verify-search"] = [],
             ["report"] = ["--out"],
             ["compare"] = ["--out"],
+            ["compare-campaign"] = ["--out"],
             ["compare-search"] = ["--out"],
             ["pool"] = ["--before", "--out", "--bound", "--confidence"],
             ["plan-campaign"] = ["--task", "--replicates", "--system", "--revision", "--dataset", "--version", "--out"],
@@ -246,7 +247,7 @@ namespace Perturb.Cli
             else
             {
                 string[] names = command is "init" or "host capabilities" or "host explore" or "host accept" or "host gate"
-                    ? [] : command is "compare" or "compare-search" ? ["before", "path"]
+                    ? [] : command is "compare" or "compare-search" or "compare-campaign" ? ["before", "path"]
                     : command == "plan-campaign" ? ["DEFINITION"] : ["path"];
                 var all = groups.SelectMany(Strip).ToList();
                 // argparse names the missing positional arguments, then the required options, in one message.

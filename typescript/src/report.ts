@@ -448,9 +448,12 @@ function keyed(runs: readonly Run[]): Map<string, boolean> {
  * Pair each evaluable treatment with the one of the same seed and trial. With
  * attrition an improvement is insufficient, as in the unpaired comparison.
  */
-function paired(before: readonly Run[], after: readonly Run[], method: string | null, attrition: boolean): Paired {
-  const b = keyed(before);
-  const a = keyed(after);
+function pairedTables(
+  b: ReadonlyMap<string, boolean>,
+  a: ReadonlyMap<string, boolean>,
+  method: string | null,
+  attrition: boolean,
+): Paired {
   let n = 0;
   let both = 0;
   let beforeOnly = 0;
@@ -498,6 +501,44 @@ function paired(before: readonly Run[], after: readonly Run[], method: string | 
           ? "improved"
           : "no_detectable_change";
   return { ...counts, difference: diff, newcombe95: [low, high], mcnemar_p: mcnemar(afterOnly, beforeOnly), verdict };
+}
+
+function paired(before: readonly Run[], after: readonly Run[], method: string | null, attrition: boolean): Paired {
+  return pairedTables(keyed(before), keyed(after), method, attrition);
+}
+
+/** @internal The campaign comparison file, paired by the caller's task-cell keys. */
+export function campaignComparisonJson(
+  name: string,
+  beforePlan: string,
+  beforeVerdict: string,
+  afterPlan: string,
+  afterVerdict: string,
+  before: ReadonlyMap<string, boolean>,
+  after: ReadonlyMap<string, boolean>,
+  attrition: boolean,
+): string {
+  const p = pairedTables(before, after, "newcombe", attrition);
+  return pythonJson(
+    {
+      apiVersion: "perturb.dev/campaign-comparison/v1alpha1",
+      name,
+      before: { plan: beforePlan, verdict: beforeVerdict },
+      after: { plan: afterPlan, verdict: afterVerdict },
+      paired: {
+        pairs: p.pairs,
+        both: p.both,
+        before_only: p.before_only,
+        after_only: p.after_only,
+        neither: p.neither,
+        difference: float(p.difference),
+        newcombe95: p.newcombe95?.map((x) => new Float(x)) ?? null,
+        mcnemar_p: float(p.mcnemar_p),
+        verdict: p.verdict,
+      },
+    },
+    "indented",
+  );
 }
 
 const DIFFERENT = "Compare records made with the same executable experiment definition";
@@ -993,6 +1034,12 @@ export function reportCampaign(directory: string, result: JsonObject, inputs: re
   mkdirSync(directory, { recursive: true });
   claimCampaign(directory, inputs);
   publish(directory, outputs);
+}
+
+/** @internal Publish a standalone campaign comparison after its output has been claimed. */
+export function reportCampaignComparison(directory: string, content: string): void {
+  mkdirSync(directory, { recursive: true });
+  publish(directory, new Map([["comparison.json", content]]));
 }
 
 /**

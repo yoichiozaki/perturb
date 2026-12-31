@@ -906,6 +906,9 @@ export function readCampaign(document: unknown) {
   const data = fields(obj["dataset"], "id version");
   const system = { id: alias(source["id"]), revision: alias(source["revision"]) };
   const dataset = { id: alias(data["id"]), version: alias(data["version"]) };
+  if (dataset.id.length > 63 || dataset.version.length > 63) {
+    refuse("Dataset aliases must fit the manifest value limit");
+  }
   const tolerance = integer(obj["tolerance"], 10, 9999);
   const confidence = integer(obj["confidence"], 5000, 9999);
   const seen = new Set<string>();
@@ -956,6 +959,119 @@ export function planCampaign(
     sampling: design.sampling, tolerance: design.tolerance, confidence: design.confidence,
     stopping: "fixed", exclusions: "none", cells,
   });
+}
+
+/** @internal A verified campaign result, keyed by task, replicate and trial. */
+export function readCampaignResult(document: unknown) {
+  const result = fields(
+    document,
+    "apiVersion name plan cells counts assurance verdict reasons",
+  );
+  const plan = result["plan"];
+  const verdict = result["verdict"];
+  if (
+    result["apiVersion"] !== "perturb.dev/campaign-result/v1alpha1" ||
+    typeof plan !== "string" ||
+    !/^sha256:[0-9a-f]{64}(?![\s\S])/.test(plan) ||
+    (verdict !== "passed" && verdict !== "violation" && verdict !== "incomplete")
+  ) {
+    refuse("Expected a verified campaign result");
+  }
+  const name = alias(result["name"]);
+  if (!/^[A-Za-z]/.test(name)) refuse("A campaign name must start with an ASCII letter");
+  const cells = items(result["cells"], MAX_CELLS);
+  if (cells.length === 0) refuse("Campaign result must contain at least one cell");
+  const keys = new Set<string>();
+  const outcomes = new Map<string, boolean>();
+  for (const raw of cells) {
+    const cell = fields(raw, "task replicate seed trial outcome");
+    const task = alias(cell["task"]);
+    const replicate = integer(cell["replicate"], 1, 1000);
+    integer(cell["seed"], 0, 1000000);
+    const trial = integer(cell["trial"], 1, 100);
+    const outcome = cell["outcome"];
+    if (
+      !["Passed", "Failed", "Aborted", "Infrastructure Error", "Not Exercised", "Inconclusive", "absent", "duplicated"]
+        .includes(String(outcome))
+    ) {
+      refuse("Invalid campaign cell outcome");
+    }
+    const key = JSON.stringify([task, replicate, trial]);
+    if (keys.has(key)) refuse("Duplicate campaign comparison cell");
+    keys.add(key);
+    if (outcome === "Passed" || outcome === "Failed") outcomes.set(key, outcome === "Failed");
+  }
+  const counts = fields(result["counts"], "planned evaluated failed");
+  if (
+    integer(counts["planned"], 1, MAX_CELLS) !== cells.length ||
+    integer(counts["evaluated"], 0, MAX_CELLS) !== outcomes.size ||
+    integer(counts["failed"], 0, MAX_CELLS) !== [...outcomes.values()].filter(Boolean).length
+  ) {
+    refuse("Campaign result counts do not match its cells");
+  }
+  const assuranceResult = result["assurance"];
+  const assuranceFields = ["bound", "confidence", "evaluated", "failed", "required", "verdict", "reason"];
+  if (
+    !isObject(assuranceResult) ||
+    Object.keys(assuranceResult).length !== assuranceFields.length ||
+    assuranceFields.some((key) => !has(assuranceResult, key))
+  ) {
+    refuse("Invalid campaign assurance");
+  }
+  const bound = integer(assuranceResult["bound"], 10, 9999);
+  const confidence = integer(assuranceResult["confidence"], 5000, 9999);
+  const assuranceEvaluated = integer(assuranceResult["evaluated"], 0, MAX_CELLS);
+  const assuranceFailed = integer(assuranceResult["failed"], 0, MAX_CELLS);
+  integer(assuranceResult["required"], 1, Number.MAX_SAFE_INTEGER);
+  if (
+    assuranceEvaluated !== outcomes.size ||
+    assuranceFailed !== [...outcomes.values()].filter(Boolean).length ||
+    assuranceResult["verdict"] !== verdict ||
+    !(
+      assuranceResult["reason"] === null ||
+      ["failure", "attrition", "repeated_seed", "too_few"].includes(String(assuranceResult["reason"]))
+    ) ||
+    (verdict === "passed" ? assuranceResult["reason"] !== null : assuranceResult["reason"] === null) ||
+    (verdict === "violation" && assuranceResult["reason"] !== "failure") ||
+    (verdict === "incomplete" && assuranceResult["reason"] === "failure")
+  ) {
+    refuse("Campaign assurance does not match its cells");
+  }
+  const reasons = result["reasons"];
+  const allowedReasons = [
+    "absent", "duplicated", "revision", "system", "dataset", "definition", "control",
+    "exposure", "excluded", "task", "failure", "attrition", "repeated_seed", "too_few",
+  ];
+  if (
+    !Array.isArray(reasons) ||
+    reasons.length > 32 ||
+    reasons.some((reason) => !allowedReasons.includes(String(reason))) ||
+    new Set(reasons).size !== reasons.length
+  ) {
+    refuse("Invalid campaign reasons");
+  }
+  const failed = [...outcomes.values()].filter(Boolean).length;
+  const expectedAssurance = assurance(
+    bound,
+    confidence,
+    cells.length,
+    outcomes.size,
+    failed,
+    null,
+    verdict,
+    reasons.includes("repeated_seed"),
+  );
+  if (!same(assuranceResult, expectedAssurance)) {
+    refuse("Campaign assurance does not match its cells");
+  }
+  return {
+    name,
+    plan,
+    verdict,
+    keys,
+    outcomes,
+    planned: cells.length,
+  };
 }
 
 const REASONS = ["absent", "duplicated", "revision", "system", "dataset", "definition", "control", "exposure", "excluded", "task"];

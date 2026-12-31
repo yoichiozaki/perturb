@@ -6,6 +6,8 @@ import asyncio
 import contextlib
 import json
 import os
+import subprocess
+import sys
 import time
 from dataclasses import replace
 from decimal import Decimal
@@ -34,6 +36,7 @@ from perturb import (
     run,
     run_semantic,
 )
+from perturb._campaign import compare_campaign, plan_campaign, verify_campaign
 from perturb.adapters.a2a import INTERVENTIONS as A2A
 from perturb.adapters.a2a import WireTransport as A2AWireTransport
 from perturb.adapters.agent_framework import PerturbMiddleware
@@ -73,6 +76,79 @@ PLAN = Experiment(
 REPLIES = json.loads((FIXTURES / "refund-replies.json").read_bytes())
 PROPOSALS = json.loads((FIXTURES / "semantic-proposal.json").read_bytes())
 SWAP = SemanticPlan(PROPOSALS["profile"], PROPOSALS["case"])
+
+
+def test_live_campaign_runs_only_declared_cells_offline(tmp_path):
+    agents = Path(__file__).resolve().parent
+    definition = agents / "campaign-outage.json"
+    design = Experiment.load(definition)
+    plan = tmp_path / "plan.json"
+    plan_campaign(
+        design, ["offline"], 1, "refund-service", "scripted-v1", "fixture", "v1", plan
+    )
+    records = {}
+    for language in ("python", "dotnet"):
+        for variant in ("broken", "fixed"):
+            output = tmp_path / f"{language}-{variant}"
+            process = subprocess.run(
+                [
+                    sys.executable,
+                    str(agents / "live.py"),
+                    "--campaign",
+                    str(plan),
+                    "--model",
+                    "scripted:chat",
+                    "--language",
+                    language,
+                    "--variant",
+                    variant,
+                    "--out",
+                    str(output),
+                ],
+                cwd=agents.parents[1],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert process.returncode == 0, process.stdout + process.stderr
+            record_path = (
+                output
+                / language
+                / "scripted"
+                / design.name
+                / "offline"
+                / "replicate-1"
+                / "seed-1"
+                / variant
+                / "run.json"
+            )
+            result = read_record(record_path)
+            records[language, variant] = (record_path, result)
+            assert {
+                "campaign": design.name,
+                "task": "offline",
+                "replicate": "1",
+                "system": "refund-service",
+                "revision": "scripted-v1",
+                "dataset": "fixture@v1",
+            }.items() <= result.manifest.items()
+            treatment = next(row for row in result.results if row.arm == "treatment")
+            assert any(event.kind == "inject" for event in treatment.events)
+            assert treatment.metrics["refunds"] == (2 if variant == "broken" else 1)
+
+    for language in ("python", "dotnet"):
+        reports = []
+        for variant in ("broken", "fixed"):
+            record_path, _ = records[language, variant]
+            report_path = tmp_path / f"{language}-{variant}-verified"
+            verify_campaign(plan, [record_path], report_path)
+            reports.append(report_path / "campaign.json")
+        comparison, _, _ = compare_campaign(
+            reports[0], reports[1], tmp_path / f"{language}-comparison"
+        )
+        assert comparison["paired"]["pairs"] == 1
+        assert comparison["paired"]["before_only"] == 1
+        assert comparison["paired"]["after_only"] == 0
 
 
 def thirds(text):

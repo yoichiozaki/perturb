@@ -11,7 +11,14 @@ from typing import NamedTuple
 from .engine import Assurance, Run, _assurance, _evaluable
 from .exploration import _exposed
 from .model import V3, Experiment, _fields, decode, integer, label
-from .reporting import RECORD_LIMIT, _host, _publish, claim, read_record
+from .reporting import (
+    RECORD_LIMIT,
+    _host,
+    _paired_tables,
+    _publish,
+    claim,
+    read_record,
+)
 
 _VERSION = "perturb.dev/campaign/v1alpha1"
 _LIMIT = 16 * 1024 * 1024
@@ -88,11 +95,15 @@ def _parse(document: object) -> _Campaign:
         raise ValueError("Expected a SHA-256 definition digest")
     system = _fields(plan["system"], "id revision")
     dataset = _fields(plan["dataset"], "id version")
+    dataset_id = _alias(dataset["id"])
+    dataset_version = _alias(dataset["version"])
+    if len(dataset_id) > 63 or len(dataset_version) > 63:
+        raise ValueError("Dataset aliases must fit the manifest value limit")
     manifest = {
         "campaign": label(plan["name"]),
         "system": _alias(system["id"]),
         "revision": _alias(system["revision"]),
-        "dataset": _alias(dataset["id"]) + "@" + _alias(dataset["version"]),
+        "dataset": dataset_id + "@" + dataset_version,
     }
     raw = plan["cells"]
     if not isinstance(raw, list) or not 1 <= len(raw) <= 100000:
@@ -317,3 +328,151 @@ def verify_campaign(
     directory.mkdir(parents=True, exist_ok=True)
     _publish(directory, {"campaign.json": json.dumps(result, separators=(",", ":"))})
     return assurance, ordered
+
+
+def _campaign_result(
+    path: Path,
+) -> tuple[str, str, str, dict[object, bool], set[object], int]:
+    with path.open("rb") as stream:
+        data = stream.read(_LIMIT + 1)
+    if len(data) > _LIMIT:
+        raise ValueError("Use a campaign result up to 16 MiB")
+    document = decode(data.decode("utf-8"))
+    result = _fields(
+        document, "apiVersion name plan cells counts assurance verdict reasons"
+    )
+    if (
+        result["apiVersion"] != "perturb.dev/campaign-result/v1alpha1"
+        or not isinstance(result["plan"], str)
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", result["plan"])
+        or result["verdict"] not in ("passed", "violation", "incomplete")
+    ):
+        raise ValueError("Expected a verified campaign result")
+    name = label(result["name"])
+    plan_digest = result["plan"]
+    verdict = result["verdict"]
+    cells = result["cells"]
+    if not isinstance(cells, list) or not 1 <= len(cells) <= 100000:
+        raise ValueError("Campaign result must contain 1 to 100000 cells")
+    table: dict[object, bool] = {}
+    keys: set[object] = set()
+    evaluated = failed = 0
+    for item in cells:
+        fields = _fields(item, "task replicate seed trial outcome")
+        task = _alias(fields["task"])
+        replicate = integer(fields["replicate"], 1, 1000)
+        integer(fields["seed"], 0, 1000000)
+        trial = integer(fields["trial"], 1, 100)
+        outcome = fields["outcome"]
+        if outcome not in (
+            "Passed",
+            "Failed",
+            "Aborted",
+            "Infrastructure Error",
+            "Not Exercised",
+            "Inconclusive",
+            "absent",
+            "duplicated",
+        ):
+            raise ValueError("Invalid campaign cell outcome")
+        key = (task, replicate, trial)
+        if key in keys:
+            raise ValueError("Duplicate campaign comparison cell")
+        keys.add(key)
+        if outcome in ("Passed", "Failed"):
+            table[key] = outcome == "Failed"
+            evaluated += 1
+            failed += outcome == "Failed"
+    counts = _fields(result["counts"], "planned evaluated failed")
+    if (
+        integer(counts["planned"], 1, 100000) != len(cells)
+        or integer(counts["evaluated"], 0, 100000) != evaluated
+        or integer(counts["failed"], 0, 100000) != failed
+    ):
+        raise ValueError("Campaign result counts do not match its cells")
+    assurance = result["assurance"]
+    if not isinstance(assurance, dict) or assurance.keys() != {
+        "bound",
+        "confidence",
+        "evaluated",
+        "failed",
+        "required",
+        "verdict",
+        "reason",
+    }:
+        raise ValueError("Invalid campaign assurance")
+    reasons = result["reasons"]
+    allowed_reasons = {
+        *_REASONS,
+        "failure",
+        "attrition",
+        "repeated_seed",
+        "too_few",
+    }
+    if (
+        not isinstance(reasons, list)
+        or len(reasons) > 32
+        or any(not isinstance(reason, str) or reason not in allowed_reasons for reason in reasons)
+        or len(set(reasons)) != len(reasons)
+    ):
+        raise ValueError("Invalid campaign reasons")
+    expected_assurance = _assurance(
+        integer(assurance["bound"], 10, 9999),
+        integer(assurance["confidence"], 5000, 9999),
+        len(cells),
+        evaluated,
+        failed,
+        None,
+        verdict,
+        repeated="repeated_seed" in reasons,
+    )
+    if assurance != expected_assurance:
+        raise ValueError("Campaign assurance does not match its cells")
+    return name, plan_digest, verdict, table, keys, len(cells)
+
+
+def compare_campaign(
+    before: Path, after: Path, directory: Path
+) -> tuple[dict[str, object], str, str]:
+    claim(directory, "comparison")
+    destination = directory / "comparison.json"
+    if destination.exists() and any(
+        destination.samefile(source) for source in (before, after)
+    ):
+        raise ValueError("comparison.json would replace a campaign input")
+    (
+        first_name,
+        first_plan,
+        first_verdict,
+        left,
+        first_keys,
+        first_planned,
+    ) = _campaign_result(before)
+    (
+        second_name,
+        second_plan,
+        second_verdict,
+        right,
+        second_keys,
+        second_planned,
+    ) = _campaign_result(after)
+    if first_name != second_name:
+        raise ValueError("Compare campaign results with the same name")
+    if first_keys != second_keys:
+        raise ValueError("Campaign results must contain the same task, replicate and trial cells")
+    paired = _paired_tables(
+        left,
+        right,
+        "newcombe",
+        len(left) < first_planned or len(right) < second_planned,
+    )
+    result = {
+        "apiVersion": "perturb.dev/campaign-comparison/v1alpha1",
+        "name": first_name,
+        "before": {"plan": first_plan, "verdict": first_verdict},
+        "after": {"plan": second_plan, "verdict": second_verdict},
+        "paired": paired,
+    }
+    directory.mkdir(parents=True, exist_ok=True)
+    _publish(directory, {"comparison.json": json.dumps(result, indent=2)})
+    return result, str(paired["verdict"]), second_verdict

@@ -9,7 +9,7 @@
 
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { EOL } from "node:os";
-import { dirname, join, parse as parsePath, sep } from "node:path";
+import { dirname, join, parse as parsePath, resolve, sep } from "node:path";
 
 import { assurance, assuranceText, phaseOf, required, run, type Intervention, type Run } from "./engine.js";
 import {
@@ -38,9 +38,10 @@ import {
   type Phase,
 } from "./model.js";
 import { DECIDED } from "./obligations.js";
-import { planCampaign, readExploration, readRecord, verifyCampaign } from "./reader.js";
+import { planCampaign, readCampaignResult, readExploration, readRecord, verifyCampaign } from "./reader.js";
 import {
   MAX_POOL,
+  campaignComparisonJson,
   claim,
   claimCampaign,
   comparison,
@@ -52,6 +53,7 @@ import {
   pythonJson,
   report,
   reportCampaign,
+  reportCampaignComparison,
   reportExploration,
   reportPool,
   reportSearchComparison,
@@ -62,7 +64,7 @@ import {
 } from "./report.js";
 import { builtin, kinds } from "./targets.js";
 
-const USAGE = `usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,pool,explore,verify-search,compare-search,plan-campaign,verify-campaign} ...
+const USAGE = `usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,compare-campaign,pool,explore,verify-search,compare-search,plan-campaign,verify-campaign} ...
 
 Run Perturb experiments on the built-in simulations and read records. Options
 go before or after the paths, as --name value or --name=value; -h or --help
@@ -82,6 +84,8 @@ after any command prints this text, and --version prints the version.
                          write HTML, JUnit and statistics for a record
   compare BEFORE PATH [--out DIR]
                          compare two records of the same definition
+  compare-campaign BEFORE AFTER [--out DIR]
+                         pair predeclared campaign results by task, replicate and trial
   pool RECORD [RECORD ...] [--before RECORD [RECORD ...]] [--out DIR]
       [--bound BP] [--confidence BP]
                          pool records of one definition, optionally against a
@@ -113,6 +117,7 @@ const COMMANDS = [
   "replay",
   "report",
   "compare",
+  "compare-campaign",
   "pool",
   "explore",
   "verify-search",
@@ -180,6 +185,7 @@ function parse(command: string, args: readonly string[]): Options {
     "verify-search": [],
     report: ["--out"],
     compare: ["--out"],
+    "compare-campaign": ["--out"],
     "compare-search": ["--out"],
     "plan-campaign": ["--task", "--replicates", "--system", "--revision", "--dataset", "--version", "--out"],
     "verify-campaign": ["--out"],
@@ -298,7 +304,7 @@ function parse(command: string, args: readonly string[]): Options {
     positional = records.map(([, arg]) => arg);
   } else {
     const names =
-      command === "init" ? [] : command === "compare" || command === "compare-search" ? ["before", "path"]
+      command === "init" ? []       : command === "compare" || command === "compare-search" || command === "compare-campaign" ? ["before", "path"]
         : command === "plan-campaign" ? ["DEFINITION"] : ["path"];
     const all = groups.flatMap(strip);
     required(names, all.length);
@@ -768,6 +774,37 @@ async function main(argv: readonly string[]): Promise<number> {
       if (result.reasons.length > 0) print(`Reasons: ${result.reasons.join(", ")}`);
       print(child(out, "campaign.json"));
       return exitCode(result);
+    }
+    if (command === "compare-campaign") {
+      const out = args.out ?? "perturb-campaign-comparison";
+      claim(out, "comparison");
+      const output = join(out, "comparison.json");
+      if (resolve(output) === resolve(args.positional[0]!) || resolve(output) === resolve(args.path)) {
+        throw new ValidationError("comparison.json would replace a campaign input");
+      }
+      const before = readCampaignResult(
+        decode(utf8(boundedRead(args.positional[0]!, 16 * 1024 * 1024, "Campaign result"))),
+      );
+      const after = readCampaignResult(decode(utf8(boundedRead(args.path, 16 * 1024 * 1024, "Campaign result"))));
+      if (before.name !== after.name) throw new ValidationError("Compare campaign results with the same name");
+      if (before.keys.size !== after.keys.size || [...before.keys].some((key) => !after.keys.has(key))) {
+        throw new ValidationError("Campaign results must contain the same task, replicate and trial cells");
+      }
+      const text = campaignComparisonJson(
+        before.name,
+        before.plan,
+        before.verdict,
+        after.plan,
+        after.verdict,
+        before.outcomes,
+        after.outcomes,
+        before.outcomes.size < before.planned || after.outcomes.size < after.planned,
+      );
+      reportCampaignComparison(out, text);
+      const paired = (JSON.parse(text) as { paired: { verdict: string } }).paired;
+      print(`${before.name} campaign comparison ${paired.verdict}`);
+      print(output);
+      return after.verdict === "passed" ? 0 : after.verdict === "violation" ? 1 : 3;
     }
     if (command === "pool") {
       const records = args.positional;

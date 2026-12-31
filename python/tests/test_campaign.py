@@ -253,6 +253,36 @@ def test_a_duplicate_cannot_hide_a_failure(monkeypatch, tmp_path):
     assert summary["verdict"] == "violation"
 
 
+def test_campaign_comparison_pairs_task_cells_not_seeds(monkeypatch, tmp_path):
+    results = []
+    for seed, variant in ((1, "broken"), (2, "fixed")):
+        folder = tmp_path / str(seed)
+        folder.mkdir()
+        design = replace(Experiment.load(OUTAGE), seed=seed)
+        code, path = _plan(monkeypatch, folder, design, "retail")
+        assert code == 0
+        run = _run(design, variant)
+        assert _verify(monkeypatch, path, run) == (1 if variant == "broken" else 0)
+        results.append(path.parent / "output/campaign.json")
+
+    output = tmp_path / "comparison"
+    assert _cli(
+        monkeypatch, "compare-campaign", *results, "--out", output
+    ) == 0
+    paired = json.loads((output / "comparison.json").read_bytes())["paired"]
+    assert paired["pairs"] == 59
+    assert paired["before_only"] == 4
+    assert paired["after_only"] == 0
+    assert paired["mcnemar_p"] == 0.125
+
+    after = json.loads(results[1].read_bytes())
+    after["cells"][0]["task"] = "other"
+    results[1].write_text(json.dumps(after), encoding="utf-8")
+    assert _cli(
+        monkeypatch, "compare-campaign", *results, "--out", output
+    ) == 2
+
+
 def test_invalid_input_leaves_the_previous_report_untouched(monkeypatch, tmp_path):
     design = replace(Experiment.load(OUTAGE), trials=1)
     code, path = _plan(monkeypatch, tmp_path, design, "retail")

@@ -2704,6 +2704,11 @@ def check():
         ("_campaign.py", 'if row.outcome != "Passed":', "if False:"),
         ("_campaign.py", "if not _evaluable(row, run):", "if False:"),
         ("_campaign.py", "run.design.seed % 10000", "run.design.seed"),
+        (
+            "_campaign.py",
+            "key = (task, replicate, trial)",
+            'key = (integer(fields["seed"], 0, 1000000), replicate, trial)',
+        ),
         ("_campaign.py", 'violation |= row.outcome == "Failed"', "pass"),
         ("_campaign.py", 'observed[cell] == "Failed"', "False"),
         (
@@ -7591,6 +7596,11 @@ def check_dotnet():
         ("Campaign.cs", 'if (outcome == "Failed") failed++;', ""),
         (
             "Campaign.cs",
+            'FormattableString.Invariant($"{cell.Task}\\0{cell.Replicate}\\0{cell.Trial}")',
+            'FormattableString.Invariant($"{cell.Seed}\\0{cell.Replicate}\\0{cell.Trial}")',
+        ),
+        (
+            "Campaign.cs",
             "observations.Add(new(cell.Task",
             "observations.Insert(0, new(cell.Task",
         ),
@@ -12033,6 +12043,11 @@ TYPESCRIPT = [
     ("reader.ts", "residues.add(design.seed % 10000)", "residues.add(design.seed)"),
     ("reader.ts", 'if (row.outcome === "Failed") violation = true;', ""),
     ("reader.ts", 'observed.get(key) === "Failed"', 'observed.get(key) === "Passed"'),
+    (
+        "reader.ts",
+        'const key = JSON.stringify([task, replicate, trial]);',
+        'const key = JSON.stringify([integer(cell["seed"], 0, 1000000), replicate, trial]);',
+    ),
     (
         "reader.ts",
         "cells: plan.cells.map((cell)",

@@ -20,8 +20,18 @@ internal sealed partial record Campaign(string ApiVersion, string Name, string D
     {
         internal string ToJson() => JsonSerializer.Serialize(this, Run.Json.Contract<Report>());
     }
+    internal sealed record ComparisonSide(
+        [property: System.Text.Json.Serialization.JsonPropertyName("plan")] string Plan,
+        [property: System.Text.Json.Serialization.JsonPropertyName("verdict")] string Verdict);
+    internal sealed record Change(string ApiVersion, string Name, ComparisonSide Before, ComparisonSide After,
+        Paired Paired)
+    {
+        internal string ToJson() => JsonSerializer.Serialize(this, Run.Json.Contract<Change>());
+    }
 
     private const string Version = "perturb.dev/campaign/v1alpha1";
+    private const string ResultVersion = "perturb.dev/campaign-result/v1alpha1";
+    private const string ComparisonVersion = "perturb.dev/campaign-comparison/v1alpha1";
     internal const int ByteLimit = 16 * 1024 * 1024;
     private const int MaxCells = 100_000;
 
@@ -55,6 +65,66 @@ internal sealed partial record Campaign(string ApiVersion, string Name, string D
             ?? throw new FormatException("Expected a campaign plan.");
     }
 
+    internal static Report ParseReport(ReadOnlySpan<byte> data)
+    {
+        if (data.Length > ByteLimit) throw new FormatException("Campaign result is too large.");
+        var result = JsonSerializer.Deserialize(data, Run.Json.Contract<Report>())
+            ?? throw new FormatException("Expected a campaign result.");
+        if (result.Counts is null || result.Assurance is null || result.Cells is null || result.Reasons is null
+            || result.ApiVersion != ResultVersion || !Alias().IsMatch(result.Name)
+            || !Fingerprint().IsMatch(result.Plan) || result.Verdict is not ("passed" or "violation" or "incomplete")
+            || result.Assurance.Verdict != result.Verdict || result.Cells.Count is < 1 or > MaxCells
+            || result.Counts.Planned != result.Cells.Count)
+            throw new FormatException("Invalid campaign result.");
+        string[] allowedReasons =
+            ["absent", "duplicated", "revision", "system", "dataset", "definition", "control", "exposure",
+                "excluded", "task", "failure", "attrition", "repeated_seed", "too_few"];
+        if (result.Reasons.Count > 32 || result.Reasons.Distinct(StringComparer.Ordinal).Count() != result.Reasons.Count
+            || result.Reasons.Any(reason => !allowedReasons.Contains(reason, StringComparer.Ordinal)))
+            throw new FormatException("Invalid campaign reasons.");
+        HashSet<string> keys = [];
+        Dictionary<string, bool> outcomes = [];
+        foreach (var cell in result.Cells)
+        {
+            if (cell is null || !Alias().IsMatch(cell.Task) || cell.Replicate is < 1 or > 1000
+                || cell.Seed is < 0 or > 1_000_000 || cell.Trial is < 1 or > 100
+                || cell.Outcome is not ("Passed" or "Failed" or "Aborted" or "Infrastructure Error"
+                    or "Not Exercised" or "Inconclusive" or "absent" or "duplicated")
+                || !keys.Add(ComparisonKey(cell)))
+                throw new FormatException("Invalid campaign comparison cell.");
+            if (cell.Outcome is "Passed" or "Failed")
+                outcomes[ComparisonKey(cell)] = cell.Outcome == "Failed";
+        }
+        if (result.Counts.Evaluated != outcomes.Count
+            || result.Counts.Failed != outcomes.Count(pair => pair.Value))
+            throw new FormatException("Campaign result counts do not match its cells.");
+        if (result.Assurance.Bound is not int bound || result.Assurance.Confidence is not int confidence
+            || Assurance.Evaluate(bound, confidence, result.Counts.Planned, result.Counts.Evaluated,
+                result.Counts.Failed, null, result.Verdict, result.Reasons.Contains("repeated_seed"))
+                != result.Assurance)
+            throw new FormatException("Campaign assurance does not match its cells.");
+        return result;
+    }
+
+    internal static Change Compare(Report before, Report after)
+    {
+        if (before.Name != after.Name) throw new FormatException("Compare campaign results with the same name.");
+        var leftKeys = before.Cells.Select(ComparisonKey).ToHashSet(StringComparer.Ordinal);
+        var rightKeys = after.Cells.Select(ComparisonKey).ToHashSet(StringComparer.Ordinal);
+        if (!leftKeys.SetEquals(rightKeys))
+            throw new FormatException("Campaign results must contain the same task, replicate and trial cells.");
+        var left = before.Cells.Where(c => c.Outcome is "Passed" or "Failed")
+            .ToDictionary(ComparisonKey, c => c.Outcome == "Failed", StringComparer.Ordinal);
+        var right = after.Cells.Where(c => c.Outcome is "Passed" or "Failed")
+            .ToDictionary(ComparisonKey, c => c.Outcome == "Failed", StringComparer.Ordinal);
+        bool attrition = left.Count < before.Cells.Count || right.Count < after.Cells.Count;
+        var paired = Paired.ComputeTables(left, right, "newcombe", attrition);
+        return new(ComparisonVersion, before.Name, new(before.Plan, before.Verdict), new(after.Plan, after.Verdict), paired);
+    }
+
+    private static string ComparisonKey(ObservedCell cell) =>
+        FormattableString.Invariant($"{cell.Task}\0{cell.Replicate}\0{cell.Trial}");
+
     [GeneratedRegex(@"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z")]
     private static partial Regex Alias();
 
@@ -66,7 +136,8 @@ internal sealed partial record Campaign(string ApiVersion, string Name, string D
         Experiment.ValidateLabel(Name);
         if (ApiVersion != Version || !Fingerprint().IsMatch(Definition)
             || !Alias().IsMatch(System.Id) || !Alias().IsMatch(System.Revision)
-            || !Alias().IsMatch(Dataset.Id) || !Alias().IsMatch(Dataset.Version)
+            || !Alias().IsMatch(Dataset.Id) || Dataset.Id.Length > 63
+            || !Alias().IsMatch(Dataset.Version) || Dataset.Version.Length > 63
             || Sampling != "independent" || Tolerance is < 10 or > 9999 || Confidence is < 5000 or > 9999
             || Stopping != "fixed" || Exclusions != "none" || Cells.Count is < 1 or > MaxCells)
             throw new FormatException("Invalid campaign plan.");

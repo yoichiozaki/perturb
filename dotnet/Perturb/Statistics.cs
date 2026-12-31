@@ -336,8 +336,12 @@ public sealed record Paired(
     internal static Paired Compute(IReadOnlyList<Run> before, IReadOnlyList<Run> after, string? method,
         bool attrition = false)
     {
-        var b = Keyed(before);
-        var a = Keyed(after);
+        return ComputeTables(Keyed(before), Keyed(after), method, attrition);
+    }
+
+    internal static Paired ComputeTables<TKey>(IReadOnlyDictionary<TKey, bool> b,
+        IReadOnlyDictionary<TKey, bool> a, string? method, bool attrition = false) where TKey : notnull
+    {
         int n = 0, both = 0, beforeOnly = 0, afterOnly = 0;
         foreach (var (key, failedBefore) in b)
         {

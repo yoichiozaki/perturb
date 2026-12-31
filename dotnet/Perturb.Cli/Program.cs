@@ -30,7 +30,7 @@ namespace Perturb.Cli
     {
         // The usage of the Python command line's parsers, as the TypeScript command line prints it (ADR 0046).
         private const string Usage = """
-            usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,pool,explore,verify-search,compare-search,plan-campaign,verify-campaign} ...
+            usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,compare-campaign,pool,explore,verify-search,compare-search,plan-campaign,verify-campaign} ...
 
             Run Perturb experiments on the built-in simulations and read records. Options
             go before or after the paths, as --name value or --name=value; -h or --help
@@ -53,6 +53,8 @@ namespace Perturb.Cli
                                      write HTML, JUnit and statistics for a record
               compare BEFORE PATH [--out DIR]
                                      compare two records of the same definition
+              compare-campaign BEFORE AFTER [--out DIR]
+                                     pair predeclared campaign results by task, replicate and trial
               pool RECORD [RECORD ...] [--before RECORD [RECORD ...]] [--out DIR]
                   [--bound BP] [--confidence BP]
                                      pool records of one definition, optionally against a
@@ -78,7 +80,7 @@ namespace Perturb.Cli
             """;
 
         private static readonly string[] Names =
-            ["semantic", "init", "validate", "run", "replay", "report", "compare", "pool", "explore", "verify-search",
+            ["semantic", "init", "validate", "run", "replay", "report", "compare", "compare-campaign", "pool", "explore", "verify-search",
                 "compare-search", "plan-campaign", "verify-campaign"];
 
         /// <param name="stopRequested">Checked before each operation, as the CLI's first Ctrl+C.</param>
@@ -163,6 +165,7 @@ namespace Perturb.Cli
                     case "pool": return PoolRecords(options);
                     case "plan-campaign": return PlanCampaign(options, token);
                     case "verify-campaign": return VerifyCampaign(options, token);
+                    case "compare-campaign": return CompareCampaign(options);
                     case "explore": return await ExploreAsync(options, token, stopRequested);
                     default: return await GenerateAsync(command, options, token, stopRequested);
                 }
@@ -514,6 +517,26 @@ namespace Perturb.Cli
             if (report.Reasons.Count > 0) Console.WriteLine($"Reasons: {string.Join(", ", report.Reasons)}");
             Console.WriteLine(Path.Combine(directory, "campaign.json"));
             return report.Assurance.ExitCode;
+        }
+
+        private static int CompareCampaign(Options options)
+        {
+            string directory = options.Out ?? "perturb-campaign-comparison";
+            Reports.Claim(directory, "comparison");
+            string output = Path.Combine(directory, "comparison.json");
+            string beforePath = Path.GetFullPath(options.Positional[0]);
+            string afterPath = Path.GetFullPath(options.Path);
+            if (Path.GetFullPath(output) == beforePath || Path.GetFullPath(output) == afterPath)
+                throw new ArgumentException("comparison.json would replace a campaign input.");
+            var before = Campaign.ParseReport(Read(options.Positional[0], Campaign.ByteLimit));
+            var after = Campaign.ParseReport(Read(options.Path, Campaign.ByteLimit));
+            var change = Campaign.Compare(before, after);
+            Reports.Publish(directory,
+                [("comparison.json", PythonJson.Write(change.ToJson(), PythonJson.Layout.Indented)
+                    .Replace("\n", Environment.NewLine, StringComparison.Ordinal))]);
+            Console.WriteLine($"{change.Name} campaign comparison {change.Paired.Verdict}");
+            Console.WriteLine(output);
+            return after.Assurance.ExitCode;
         }
 
         private static int PoolRecords(Options options)

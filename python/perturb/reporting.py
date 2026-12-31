@@ -2039,7 +2039,16 @@ def _paired(
                     table[(seed, k, row.trial)] = row.outcome == "Failed"
         return table
 
-    b, a = keyed(before), keyed(after)
+    return _paired_tables(keyed(before), keyed(after), method, attrition)
+
+
+def _paired_tables(
+    b: dict[object, bool],
+    a: dict[object, bool],
+    method: str | None,
+    attrition: bool = False,
+) -> dict[str, object]:
+    """Apply the paired arithmetic to already keyed treatment outcomes."""
     common = [k for k in b if k in a]
     both = sum(b[k] and a[k] for k in common)
     before_only = sum(b[k] and not a[k] for k in common)

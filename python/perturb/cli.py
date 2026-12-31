@@ -12,7 +12,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any, TypeVar
 
-from ._campaign import plan_campaign, verify_campaign
+from ._campaign import compare_campaign, plan_campaign, verify_campaign
 from .engine import Intervention, _assurance, _assurance_text, _required, phase_of, run
 from .exploration import Exploration, _exact, explore
 from .model import (
@@ -263,6 +263,16 @@ def main() -> int:
             child.add_argument(
                 "--out", action=_Once, type=Path, default=Path("perturb-out")
             )
+    comparing_campaigns = commands.add_parser(
+        "compare-campaign",
+        allow_abbrev=False,
+        help="pair campaign results by task, replicate and trial",
+    )
+    comparing_campaigns.add_argument("before", type=Path, metavar="BEFORE")
+    comparing_campaigns.add_argument("path", type=Path, metavar="AFTER")
+    comparing_campaigns.add_argument(
+        "--out", action=_Once, type=Path, default=Path("perturb-campaign-comparison")
+    )
     pooling = commands.add_parser(
         "pool",
         allow_abbrev=False,
@@ -410,6 +420,13 @@ def main() -> int:
                 print("Reasons: " + ", ".join(reasons))
             print(args.out / "campaign.json")
             return EXIT[gate["verdict"]]
+        if args.command == "compare-campaign":
+            result, paired_verdict, after_verdict = compare_campaign(
+                args.before, args.path, args.out
+            )
+            print(f"{result['name']} campaign comparison {paired_verdict}")
+            print(args.out / "comparison.json")
+            return EXIT[after_verdict]
         if args.command == "explore":
             manifest = check_manifest(dict(_pair(item) for item in args.manifest))
             claim(args.out, "exploration")

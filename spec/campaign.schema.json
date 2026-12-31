@@ -18,7 +18,10 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "version"],
-      "properties": {"id": {"$ref": "#/$defs/alias"}, "version": {"$ref": "#/$defs/alias"}}
+      "properties": {
+        "id": {"$ref": "#/$defs/alias", "maxLength": 63},
+        "version": {"$ref": "#/$defs/alias", "maxLength": 63}
+      }
     },
     "sampling": {"const": "independent"},
     "tolerance": {"type": "integer", "minimum": 10, "maximum": 9999},

@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Perturb campaign comparison",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "name", "before", "after", "paired"],
+  "properties": {
+    "apiVersion": {"const": "perturb.dev/campaign-comparison/v1alpha1"},
+    "name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,63}(?![\\s\\S])"},
+    "before": {"$ref": "#/$defs/side"},
+    "after": {"$ref": "#/$defs/side"},
+    "paired": {"$ref": "#/$defs/paired"}
+  },
+  "$defs": {
+    "side": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["plan", "verdict"],
+      "properties": {
+        "plan": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}(?![\\s\\S])"},
+        "verdict": {"enum": ["passed", "violation", "incomplete"]}
+      }
+    },
+    "paired": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pairs", "both", "before_only", "after_only", "neither", "difference", "newcombe95", "mcnemar_p", "verdict"],
+      "properties": {
+        "pairs": {"type": "integer", "minimum": 0, "maximum": 100000},
+        "both": {"type": "integer", "minimum": 0, "maximum": 100000},
+        "before_only": {"type": "integer", "minimum": 0, "maximum": 100000},
+        "after_only": {"type": "integer", "minimum": 0, "maximum": 100000},
+        "neither": {"type": "integer", "minimum": 0, "maximum": 100000},
+        "difference": {"type": ["number", "null"], "minimum": -1, "maximum": 1},
+        "newcombe95": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": {"type": "number", "minimum": -1, "maximum": 1}
+            }
+          ]
+        },
+        "mcnemar_p": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+        "verdict": {"enum": ["regressed", "improved", "unchanged", "no_detectable_change", "insufficient"]}
+      }
+    }
+  }
+}

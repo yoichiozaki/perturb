@@ -773,6 +773,114 @@ def verify_campaigns():
     print("Campaign verification: synthetic outage receipts agree in all three CLIs")
 
 
+def verify_campaign_comparison():
+    """Campaign comparisons bind task cells, not their campaign seeds."""
+    schema = json.loads(
+        Path("spec/campaign-comparison.schema.json").read_bytes()
+    )
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema)
+    cells = [
+        ("retail", 1, 1),
+        ("retail", 1, 2),
+        ("business", 2, 1),
+        ("business", 2, 2),
+    ]
+
+    def result(seed_start, outcomes):
+        failures = sum(outcome == "Failed" for outcome in outcomes)
+        verdict = "violation" if failures else "passed"
+        return {
+            "apiVersion": "perturb.dev/campaign-result/v1alpha1",
+            "name": "paired-campaign",
+            "plan": "sha256:" + f"{seed_start:064x}",
+            "cells": [
+                {
+                    "task": task,
+                    "replicate": replicate,
+                    "seed": seed_start + index // 2,
+                    "trial": trial,
+                    "outcome": outcome,
+                }
+                for index, ((task, replicate, trial), outcome) in enumerate(
+                    zip(cells, outcomes, strict=True)
+                )
+            ],
+            "counts": {
+                "planned": len(cells),
+                "evaluated": len(cells),
+                "failed": failures,
+            },
+            "assurance": {
+                "bound": 500,
+                "confidence": 9500,
+                "evaluated": len(cells),
+                "failed": failures,
+                "required": 59,
+                "verdict": verdict,
+                "reason": "failure" if failures else None,
+            },
+            "verdict": verdict,
+            "reasons": ["failure"] if failures else [],
+        }
+
+    before = result(10, ["Failed", "Passed", "Failed", "Passed"])
+    after = result(30, ["Passed", "Passed", "Passed", "Passed"])
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        before_path = root / "before.json"
+        after_path = root / "after.json"
+        before_path.write_text(json.dumps(before), encoding="utf-8")
+        after_path.write_text(json.dumps(after), encoding="utf-8")
+        documents, printed = [], []
+        for name, cli in THREE:
+            output = root / name
+            lines = invoke(
+                cli, "compare-campaign", before_path, after_path, "--out", output
+            )
+            value = json.loads((output / "comparison.json").read_bytes())
+            validator.validate(value)
+            documents.append(value)
+            printed.append(lines[:-1])
+        assert all(value == documents[0] for value in documents[1:]), documents
+        assert printed[0] == printed[1] == printed[2], printed
+        same_files(
+            *(root / name for name, _ in THREE), names=("comparison.json",)
+        )
+        paired = documents[0]["paired"]
+        assert (
+            paired["pairs"],
+            paired["both"],
+            paired["before_only"],
+            paired["after_only"],
+            paired["neither"],
+            paired["difference"],
+            paired["mcnemar_p"],
+        ) == (4, 0, 2, 0, 2, -0.5, 0.5), paired
+
+        mismatched = deepcopy(after)
+        mismatched["cells"][0]["task"] = "different"
+        invalid = root / "different-cells.json"
+        invalid.write_text(json.dumps(mismatched), encoding="utf-8")
+        assert validator.is_valid(mismatched)
+        for name, cli in THREE:
+            output = root / f"different-{name}"
+            invoke(
+                cli,
+                "compare-campaign",
+                before_path,
+                invalid,
+                "--out",
+                output,
+                expected=2,
+            )
+            assert not (output / "comparison.json").exists()
+    print(
+        "Campaign comparison: four cells paired by task/replicate/trial despite "
+        "different seeds; mismatched keys refused in all three CLIs"
+    )
+
+
 def verify_bounds():
     """The three CLIs state the same assurance for a bound and exit by its verdict."""
     live = Path("integrations/agents/results")
@@ -3384,6 +3492,7 @@ def main():
     verify_pools()
     verify_campaign_plan()
     verify_campaigns()
+    verify_campaign_comparison()
     verify_bounds()
     verify_explorations()
     verify_attempt_exploration()

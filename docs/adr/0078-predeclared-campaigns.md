@@ -14,6 +14,8 @@ Seed and trial alone also do not identify the task on which a fix was measured.
 - A versioned plan fixes the definition digest, system and dataset revisions,
   independent sampling, tolerance, confidence, stopping rule, exclusion policy
   and ordered task/replicate/seed/trial cells. Identifiers are aliases.
+  Dataset `id` and `version` are each at most 63 characters so `id@version`
+  fits the manifest's 128-character value limit.
 - Each group produced by `plan-campaign` uses a successive seed. The digest
   binds the redacted canonical definition without its seed or trial count.
 - `verify-campaign` binds validated v3 records to the declared cells and
@@ -23,13 +25,21 @@ Seed and trial alone also do not identify the task on which a fix was measured.
 - The result lists outcomes in plan order and names the plan by digest. Neither
   planning nor verification invokes a remote service or stores private task
   payloads.
+- `compare-campaign` requires the same campaign name and complete
+  `(task, replicate, trial)` key set on both sides. It pairs evaluable outcomes
+  by that key, never by seed; differing seeds and plan digests are provenance,
+  not task identity. It reuses the existing Newcombe/McNemar paired arithmetic,
+  and non-evaluable cells make an apparent improvement insufficient.
+- `integrations/agents/live.py --campaign PLAN` runs only the declared
+  task/replicate/seed groups. Each host record carries the campaign, task,
+  replicate, system, revision and dataset aliases; the table renderer remains
+  a renderer and does not establish campaign completeness.
 
 ## Consequences
 
 Existing definitions, run records and `pool` retain their meaning. A campaign
 does not prove the host's independence declaration or task aliases are truthful.
-Task-aware comparison and authorized live campaign execution require separate
-implementation; rendering existing live tables is not a completeness gate.
-The existing run manifest limits each value to 128 characters. Two 64-character
-dataset aliases plus `@` produce 129 characters: that valid plan cannot be
-bound to a valid record until the manifest contract is extended.
+Campaign comparison refuses different cell populations rather than silently
+discarding unpaired work. Scripted campaign executions exercise the same host
+and ledger paths without contacting a model endpoint; live evidence still
+requires the owner's authorized run.

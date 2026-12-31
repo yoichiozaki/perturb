@@ -125,6 +125,36 @@ public sealed class CampaignTests : IDisposable
     }
 
     [Fact]
+    public async Task CampaignComparisonPairsTaskCellsRatherThanSeeds()
+    {
+        Assert.Equal(0, await PlanAsync(Outage(seed: 1)));
+        Assert.Equal(1, await VerifyAsync(await ReceiptAsync(Outage(seed: 1), "broken")));
+        string before = Path.Combine(root, "before.json");
+        File.Copy(Path.Combine(Output, "campaign.json"), before);
+
+        File.Delete(Plan);
+        Assert.Equal(0, await PlanAsync(Outage(seed: 2)));
+        Assert.Equal(0, await VerifyAsync(await ReceiptAsync(Outage(seed: 2), "fixed")));
+        string after = Path.Combine(root, "after.json");
+        File.Copy(Path.Combine(Output, "campaign.json"), after);
+        string comparison = Path.Combine(root, "comparison");
+
+        Assert.Equal(0, await Commands.ExecuteAsync(
+            ["compare-campaign", before, after, "--out", comparison]));
+        var paired = JsonNode.Parse(File.ReadAllBytes(Path.Combine(comparison, "comparison.json")))!["paired"]!;
+        Assert.Equal(59, paired["pairs"]!.GetValue<int>());
+        Assert.Equal(4, paired["before_only"]!.GetValue<int>());
+        Assert.Equal(0, paired["after_only"]!.GetValue<int>());
+        Assert.Equal(0.125, paired["mcnemar_p"]!.GetValue<double>());
+
+        var changed = JsonNode.Parse(File.ReadAllBytes(after))!;
+        changed["cells"]![0]!["task"] = "other";
+        File.WriteAllText(after, changed.ToJsonString());
+        Assert.Equal(2, await Commands.ExecuteAsync(
+            ["compare-campaign", before, after, "--out", comparison]));
+    }
+
+    [Fact]
     public async Task ExactlyOneReceiptPerPlannedPairInAnyRecordOrder()
     {
         Assert.Equal(0, await PlanAsync(Outage(), 1, "retail", "business"));
