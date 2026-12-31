@@ -63,15 +63,55 @@ def evidence(record):
 MANIFEST = re.compile(rb'"manifest":\{[^{}]*\}')
 
 
+def v3_evidence(raw):
+    """Return the raw evidence prefix and host manifest of a compact v3 record."""
+    assert raw.startswith(b'{"apiVersion":"perturb.dev/v3alpha1",')
+    assert raw.endswith(b"}")
+    marker = b',"manifest":'
+    depth = 0
+    quoted = escaped = False
+    for position, byte in enumerate(raw):
+        if quoted:
+            if escaped:
+                escaped = False
+            elif byte == 92:
+                escaped = True
+            elif byte == 34:
+                quoted = False
+        elif byte == 34:
+            quoted = True
+        elif byte in (123, 91):
+            depth += 1
+        elif byte in (125, 93):
+            depth -= 1
+        elif depth == 1 and raw.startswith(marker, position):
+            try:
+                manifest = json.loads(raw[position + len(marker) : -1])
+            except (ValueError, UnicodeDecodeError) as error:
+                raise AssertionError("Invalid or non-final manifest") from error
+            assert isinstance(manifest, dict)
+            assert all(isinstance(value, str) for value in manifest.values())
+            return raw[:position], {
+                key: value
+                for key, value in manifest.items()
+                if not key.startswith("perturb.")
+            }
+    raise AssertionError("Missing final manifest")
+
+
 def same_files(*sides, names=("run.json", "stats.json", "junit.xml", "report.html")):
     """The .NET and TypeScript writers copy Python's bytes, line endings
     included (ADR 0038, ADR 0046): the same files from each command line on
     each platform, apart from the manifest."""
     assert len(sides) > 1, sides
     for name in names:
-        ours, *theirs = (
-            MANIFEST.sub(b"", (side / name).read_bytes()) for side in sides
-        )
+        files = [(side / name).read_bytes() for side in sides]
+        if name.endswith(".json") and any(
+            data.startswith(b'{"apiVersion":"perturb.dev/v3alpha1",') for data in files
+        ):
+            ours, *theirs = (v3_evidence(data) for data in files)
+        else:
+            ours, *theirs = (MANIFEST.sub(b"", data) for data in files)
         for side, other in zip(sides[1:], theirs, strict=True):
             assert other == ours, (name, sides[0], side)
 
