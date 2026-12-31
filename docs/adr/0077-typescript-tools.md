@@ -17,7 +17,16 @@ distinction, such tools are refused, not reported as observed.
 An options object with an exposed `execute` can instead be instrumented
 before the host constructs the OpenAI Agents SDK tool.
 
-This adapter cannot detect calls through definitions that were never passed to
-it. Automatic discovery and the harness's unwired-tool guarantee remain for
-the TypeScript harness slice. SDK-specific tests are offline and do not claim
-live service interoperability.
+`assertWiredTools` checks a host-supplied complete map, refusing raw, renamed,
+replaced or cross-session definitions as infrastructure errors even when the
+host catches the exception. It returns a frozen map snapshot; definitions
+themselves remain mutable and must not be changed after checking. The host must
+pass that snapshot to the agent, or check OpenAI options before constructing
+the SDK tools.
+
+The engine cannot observe an arbitrary JavaScript call through an original
+function: such a call never enters the session or adapter. The check cannot
+detect tools omitted from the supplied map, alternative entry points, captured
+originals, or changes made after checking. Automatic discovery and an owned
+construction boundary remain for the TypeScript harness slice. SDK-specific
+tests are offline and do not claim live service interoperability.

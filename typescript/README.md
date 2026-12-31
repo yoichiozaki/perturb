@@ -353,14 +353,29 @@ use the returned definitions in the agent. Unregistered definitions and
 missing probes are refused as infrastructure errors, even if the agent catches
 the exception.
 
+Before handing the complete tool map to an agent, use the returned snapshot:
+
+```ts
+const checked = assertWiredTools(session, instrumentTools(session, definitions, {
+  commits: { refund: () => ledger.version },
+}));
+```
+
+Import both functions from `perturb-agents/tools`. The check refuses raw,
+replaced, renamed or cross-session definitions as infrastructure errors. The
+returned map is frozen, but its definitions are not: do not modify them after
+checking. For OpenAI, check the options before constructing SDK tools.
+
 This slice supports Vercel AI SDK tool definitions and the tested LangChain
 `DynamicStructuredTool` invocation path. A constructed OpenAI Agents SDK tool
 exposes `invoke`, not its `execute` function, and may consume execution errors
 before returning; it is refused rather than reporting an unobserved write.
 For that SDK, instrument the options object before passing it to `tool(...)`,
 then pass the resulting SDK tool to the agent.
+The host must supply the entire map and actually use the checked snapshot.
 TypeScript's attach harness and automatic discovery are not available yet:
-calls made through original, unwired objects are outside this adapter.
+calls through other objects, alternative entry points or captured originals
+are invisible to this adapter.
 
 ## Model faults over fetch
 

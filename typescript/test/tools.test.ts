@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { test } from "node:test";
 
 import { Experiment, Injected, run } from "../src/index.js";
-import { instrumentTools } from "../src/tools.js";
+import { assertWiredTools, instrumentTools } from "../src/tools.js";
 
 const require = createRequire(import.meta.url);
 const { tool: aiTool, jsonSchema } = require("ai") as {
@@ -63,6 +63,63 @@ test("an unregistered tool is refused and cannot change state", async () => {
   }, { target: "tools", operations: { refund: "write" } });
   assert.equal(ledger, 0);
   assert.deepEqual(result.results.map((row) => row.outcome), ["Infrastructure Error"]);
+});
+
+test("a registry containing a registered but unwired tool is refused before it runs", async () => {
+  let effects = 0;
+  const result = await run(experiment, async (session) => {
+    const raw = { refund: { execute: async () => ++effects } };
+    const wired = instrumentTools(session, raw, { commits: { refund: () => effects } });
+    try {
+      assertWiredTools(session, { ...wired, refund: raw.refund });
+      await raw.refund.execute();
+    } catch { /* the agent may swallow the refusal */ }
+    return { done: 1, writes: effects };
+  }, { target: "tools", operations: { refund: "write" } });
+  assert.equal(effects, 0);
+  assert.equal(result.results[0]?.outcome, "Infrastructure Error");
+});
+
+test("registry validation accepts current wrappers and rejects replaced execution", async () => {
+  const result = await run(experiment, async (session) => {
+    let ledger = 0;
+    const wired = instrumentTools(session, { refund: { execute: async () => ++ledger } }, {
+      commits: { refund: () => ledger },
+    });
+    const checked = assertWiredTools(session, wired);
+    assert.ok(Object.isFrozen(checked));
+    try { await checked.refund.execute(); } catch (error) { assert.ok(error instanceof Injected); }
+    return { done: 1, writes: ledger };
+  }, { target: "tools", operations: { refund: "write" } });
+  assert.deepEqual(result.results.map((row) => row.outcome), ["Passed", "Passed"]);
+  assert.ok(result.results[1]?.events.some((event) => event.kind === "inject"));
+  const tampered = await run(experiment, async (session) => {
+    const wired = instrumentTools(session, { refund: { execute: async () => 1 } }, { commits: { refund: () => 0 } });
+    wired.refund.execute = async () => 2;
+    try { assertWiredTools(session, wired); } catch { /* consumed */ }
+    return { done: 1, writes: 0 };
+  }, { target: "tools", operations: { refund: "write" } });
+  assert.equal(tampered.results[0]?.outcome, "Infrastructure Error");
+});
+
+test("registry validation rejects a wrapper from a different arm or under another name", async () => {
+  let saved: { execute: () => Promise<number> } | undefined;
+  const result = await run(experiment, async (session) => {
+    const wired = instrumentTools(session, { refund: { execute: async () => 1 } }, { commits: { refund: () => 0 } });
+    if (saved === undefined) {
+      saved = wired.refund;
+      try { assertWiredTools(session, { other: wired.refund }); } catch { /* consumed */ }
+    } else {
+      try { assertWiredTools(session, { refund: saved }); } catch { /* consumed */ }
+    }
+    return { done: 1, writes: 0 };
+  }, { target: "tools", operations: { refund: "write" } });
+  assert.deepEqual(result.results.map((row) => row.outcome), ["Infrastructure Error"]);
+  const again = await run(experiment, async (session) => {
+    try { assertWiredTools(session, { refund: saved! }); } catch { /* consumed */ }
+    return { done: 1, writes: 0 };
+  }, { target: "tools", operations: { refund: "write" } });
+  assert.equal(again.results[0]?.outcome, "Infrastructure Error");
 });
 
 test("real SDK definitions retain their invocation path without a network", async () => {

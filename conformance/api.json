@@ -1729,6 +1729,9 @@
     "tools.ToolOptions": [
       "export interface ToolOptions { readonly commits?: Readonly<Record<string, Probe>>; readonly fixtures?: Readonly<Record<string, Fixture>>; readonly agent?: string; }"
     ],
+    "tools.assertWiredTools": [
+      "export declare function assertWiredTools<T extends Record<string, object>>(session: Session, definitions: T): Readonly<T>;"
+    ],
     "tools.instrumentTools": [
       "export declare function instrumentTools<T extends Record<string, object>>(session: Session, definitions: T, options?: ToolOptions): T;"
     ]

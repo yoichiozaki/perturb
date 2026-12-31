@@ -13,6 +13,38 @@ export interface ToolOptions {
   readonly agent?: string;
 }
 
+const wired = new WeakMap<object, { session: Session; name: string; method: string; execute: unknown }>();
+
+/**
+ * Refuse a final tool map containing anything not instrumented for this arm.
+ * Pass the returned map, not the original, to the agent.
+ */
+export function assertWiredTools<T extends Record<string, object>>(session: Session, definitions: T): Readonly<T> {
+  const port = new Port(session);
+  try {
+    const prototype = Object.getPrototypeOf(definitions);
+    if (prototype !== Object.prototype && prototype !== null) throw new TypeError("Pass a map of tool definitions");
+    const checked = Object.create(prototype) as T;
+    for (const key of Reflect.ownKeys(definitions)) {
+      if (typeof key !== "string") throw new TypeError("Tool names must be strings");
+      const property = Object.getOwnPropertyDescriptor(definitions, key);
+      if (property === undefined || !("value" in property)) throw new TypeError("Tool definitions must be values");
+      const definition: unknown = property.value;
+      const proof = typeof definition === "object" && definition !== null ? wired.get(definition) : undefined;
+      const execution = proof === undefined ? undefined : Object.getOwnPropertyDescriptor(definition as object, proof.method);
+      if (proof === undefined || proof.session !== session || proof.name !== key ||
+          execution === undefined || execution.value !== proof.execute) {
+        throw new ValidationError(`Tool '${key}' is not wired for this arm`);
+      }
+      Object.defineProperty(checked, key, { value: definition, enumerable: property.enumerable ?? false });
+    }
+    return Object.freeze(checked);
+  } catch (error) {
+    if (error instanceof ExperimentStopped) throw error;
+    throw port.defect(error);
+  }
+}
+
 /**
  * Copy tool definitions and instrument their execute or StructuredTool _call
  * methods. Operation names are the keys of definitions.
@@ -145,6 +177,7 @@ function copyTools<T extends Record<string, object>>(
         }, dispatch);
       },
     });
+    wired.set(copy, { session, name, method, execute: Object.getOwnPropertyDescriptor(copy, method)?.value });
     Object.defineProperty(copies, name, {
       value: copy,
       enumerable: Object.getOwnPropertyDescriptor(definitions, name)?.enumerable ?? false,

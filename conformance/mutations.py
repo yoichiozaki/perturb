@@ -7553,8 +7553,13 @@ def check_dotnet():
 TYPESCRIPT = [
     (
         "tools.ts",
-        "for (const key of Reflect.ownKeys(definitions))",
-        "for (const key of Object.keys(definitions))",
+        "  for (const key of Reflect.ownKeys(definitions)) {\n    if (typeof key",
+        "  for (const key of Object.keys(definitions)) {\n    if (typeof key",
+    ),
+    (
+        "tools.ts",
+        "throw new ValidationError(`Tool '${key}' is not wired for this arm`);",
+        "void new ValidationError(`Tool '${key}' is not wired for this arm`);",
     ),
     (
         "tools.ts",
