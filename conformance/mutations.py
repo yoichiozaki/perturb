@@ -2810,6 +2810,7 @@ def check():
             "outage",
             "profiles",
             "statistics",
+            "oracle",
             "harness",
             "compare_search",
             "registered",
@@ -2848,6 +2849,10 @@ def check():
                 ignore=shutil.ignore_patterns("__pycache__"),
             )
             shutil.copy(ROOT / "conformance/loopback.py", scratch)
+            # test_oracle.py checks the scripts against the reference interpreter,
+            # which it imports as conformance.oracle from the working folder.
+            (Path(scratch) / "conformance").mkdir()
+            shutil.copy(ROOT / "conformance/oracle.py", Path(scratch) / "conformance")
 
             def verify(*options):
                 return subprocess.run(
@@ -12743,8 +12748,11 @@ def check_common_mode():
     top = {".git", ".hypothesis", "artifacts", "dist", "site"}
 
     def ignore(folder, names):
+        # bin and obj are a .NET project's build output, but a package under
+        # node_modules keeps its commands in bin (typescript/bin/tsc).
+        built = () if "node_modules" in Path(folder).parts else ("bin", "obj")
         skip = shutil.ignore_patterns(
-            ".venv*", "*_cache", "bin", "obj", "TestResults", "__pycache__"
+            ".venv*", "*_cache", *built, "TestResults", "__pycache__"
         )(folder, names)
         return skip | (top & set(names) if Path(folder) == ROOT else set())
 
@@ -12767,8 +12775,9 @@ def check_common_mode():
             capture_output=True,
         )
         assert dotnet.returncode == 0, (dotnet.stdout, dotnet.stderr)
+        npm = shutil.which("npm") or "npm"
         typescript = subprocess.run(
-            ["npm", "run", "build"], cwd=root / "typescript", capture_output=True
+            [npm, "run", "build"], cwd=root / "typescript", capture_output=True
         )
         assert typescript.returncode == 0, (
             typescript.stdout[-4000:],
