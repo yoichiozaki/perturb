@@ -564,6 +564,13 @@ The three command lines gain `perturb migrate PATH [--check] [--out PATH]` ([ADR
 - **Records.** Migrate refuses a record. Keep old records as they are; `replay`, `report` and `compare` read them under their own contract.
 - **Usage.** The usage text and the choice list of an unknown command name `migrate`, in the three command lines.
 
+### Reproducible NuGet packages (1.21.0)
+
+One commit packs to the same `.nupkg` bytes in any git checkout with the same .NET SDK ([#41](https://github.com/yoichiozaki/perturb/issues/41)). The packages hold the same files and APIs as before.
+
+- **Times.** Every file in a package carries 2000-01-01T00:00:00Z instead of its file's time. Set `DeterministicTimestamp` (seconds since 1970) or `SOURCE_DATE_EPOCH` to choose another, or `DeterministicTimestamp=false` for the files' own.
+- **Paths.** A Release build in a git checkout sets `ContinuousIntegrationBuild`, so the assemblies and their symbols name source files under `/_/` instead of the checkout's path, as do stack traces of a Release build of the repository. A Debug build, and a copy without `.git`, keep the real paths.
+
 ## Migrating from 0.1.0
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.
 2. To move a definition to v1, change `apiVersion` to `perturb.dev/v1`. Add `deadline_ms` if an arm can take more than five minutes.
@@ -603,6 +610,6 @@ The packages are MIT-licensed ([ADR 0004](adr/0004-license.md)).
 3. the SHA-256 checksums of those packages, which CI runs print, recorded in [development status](development-status.md);
 4. an entry in [CHANGELOG.md](../CHANGELOG.md).
 
-The wheel is reproducible: because every text file is checked out with LF line endings, the same commit gives a byte-identical wheel on Windows and Linux. NuGet packages record their pack time, so their checksums differ from build to build.
+The wheel is reproducible: because every text file is checked out with LF line endings, the same commit gives a byte-identical wheel on Windows and Linux. The NuGet packages are reproducible with the same .NET SDK on one system: their files carry a fixed time, which `DeterministicTimestamp` or `SOURCE_DATE_EPOCH` can change, and a Release build in a git checkout maps the checkout's path to `/_/`; `conformance/reproducible.py` checks it from a second checkout ([#41](https://github.com/yoichiozaki/perturb/issues/41)).
 
 Signing, provenance attestation and publication to PyPI or nuget.org are not set up yet. They need registry accounts and are listed in the [roadmap](../ROADMAP.md); [releasing](releasing.md) describes the plan.
