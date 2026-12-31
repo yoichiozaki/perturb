@@ -1,7 +1,7 @@
 /** Framework-neutral instrumentation of tool definitions. */
 import { isDeepStrictEqual } from "node:util";
 
-import { ExperimentStopped, Port, Receipt, Session } from "./engine.js";
+import { ExperimentStopped, Injected, Port, Receipt, Session } from "./engine.js";
 import { ValidationError, label } from "./model.js";
 
 export type Probe = () => unknown;
@@ -13,7 +13,73 @@ export interface ToolOptions {
   readonly agent?: string;
 }
 
+type AsyncToolMethod<Method> = Method extends (...args: infer Args) => infer Result
+  ? (...args: Args) => Promise<Awaited<Result>>
+  : Method;
+
+type InstrumentedDefinition<Definition> = Definition extends { execute: infer Method }
+  ? Omit<Definition, "execute"> & { execute: AsyncToolMethod<Method> }
+  : Definition extends { _call: infer Method }
+    ? Omit<Definition, "_call"> & { _call: AsyncToolMethod<Method> }
+    : Definition;
+
+export type InstrumentedTools<T extends Record<string, object>> = {
+  [Name in keyof T]: InstrumentedDefinition<T[Name]>;
+};
+
 const wired = new WeakMap<object, { session: Session; name: string; method: string; execute: unknown }>();
+
+function optionEntries(value: unknown, name: string): Map<string, unknown> {
+  if (value === undefined) return new Map();
+  if (typeof value !== "object" || value === null) {
+    throw new TypeError(`Tool ${name} must be a plain object`);
+  }
+  const container = value as object;
+  const prototype = Object.getPrototypeOf(container);
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw new TypeError(`Tool ${name} must be a plain object`);
+  }
+  const entries = new Map<string, unknown>();
+  for (const key of Reflect.ownKeys(container)) {
+    if (typeof key !== "string") throw new TypeError(`Tool ${name} keys must be strings`);
+    const descriptor = Object.getOwnPropertyDescriptor(container, key) as PropertyDescriptor;
+    if (descriptor === undefined || !("value" in descriptor)) {
+      throw new TypeError(`Tool ${name} entries must be values`);
+    }
+    entries.set(key as string, descriptor.value);
+  }
+  return entries;
+}
+
+function functionKind(fn: Function): string | undefined {
+  const prototype = Object.getPrototypeOf(fn) as { constructor?: { name?: unknown } } | null;
+  const constructor = prototype?.constructor;
+  return typeof constructor?.name === "string" ? constructor.name : undefined;
+}
+
+function withArmSignal(args: unknown[], method: string, signal: AbortSignal): unknown[] {
+  const replace = (value: unknown, key: string): object => {
+    const descriptors: PropertyDescriptorMap = typeof value === "object" && value !== null
+      ? Object.getOwnPropertyDescriptors(value)
+      : {};
+    descriptors[key] = { value: signal, writable: true, enumerable: true, configurable: true };
+    return Object.create(
+      typeof value === "object" && value !== null ? Object.getPrototypeOf(value) : Object.prototype,
+      descriptors,
+    ) as object;
+  };
+  const result = [...args];
+  if (method === "_call") {
+    result[2] = replace(args[2], "signal");
+  } else {
+    result[1] = replace(args[1], "abortSignal");
+    const details = args[2];
+    if (typeof details === "object" && details !== null && "signal" in details) {
+      result[2] = replace(details, "signal");
+    }
+  }
+  return result;
+}
 
 /**
  * Refuse a final tool map containing anything not instrumented for this arm.
@@ -53,10 +119,10 @@ export function instrumentTools<T extends Record<string, object>>(
   session: Session,
   definitions: T,
   options: ToolOptions = {},
-): T {
+): InstrumentedTools<T> {
   const port = new Port(session);
   try {
-    return copyTools(session, definitions, options, port);
+    return copyTools(session, definitions, options, port) as InstrumentedTools<T>;
   } catch (error) {
     if (error instanceof ExperimentStopped || (error instanceof Error && error.name === "AbortError")) throw error;
     throw port.defect(error);
@@ -69,8 +135,8 @@ function copyTools<T extends Record<string, object>>(
   options: ToolOptions,
   port: Port,
 ): T {
-  const commits = new Map(Object.entries(options.commits ?? {}));
-  const fixtures = new Map(Object.entries(options.fixtures ?? {}));
+  const commits = optionEntries(options.commits, "commits");
+  const fixtures = optionEntries(options.fixtures, "fixtures");
   const refuse = (error: Error): never => { throw port.defect(error); };
   let agent: string;
   try {
@@ -97,13 +163,16 @@ function copyTools<T extends Record<string, object>>(
     const definition = definitions[name] as object;
     const kind = session.operations.get(name);
     if (kind === undefined) refuse(new ValidationError(`Register tool '${name}' with the Perturb scenario`));
+    if (wired.has(definition)) refuse(new ValidationError(`Tool '${name}' is already instrumented`));
     const candidate = definition as Record<string, unknown>;
     const method = typeof candidate["execute"] === "function" ? "execute" : "_call";
     const original = candidate[method];
     if (typeof original !== "function") refuse(new TypeError(`Tool '${name}' needs an execute or _call function`));
+    const type = functionKind(original as Function);
+    if (type === "AsyncGeneratorFunction") refuse(new TypeError(`Tool '${name}' must not stream`));
     const probe = commits.get(name);
     if (kind === "write" && probe === undefined) refuse(new ValidationError(`Provide a commit probe for ${name}`));
-    const fixture = fixtures.get(name);
+    const fixture = fixtures.get(name) as Fixture | undefined;
     const descriptors = Object.getOwnPropertyDescriptors(definition);
     delete descriptors[method];
     const copy = Object.create(Object.getPrototypeOf(definition), descriptors) as Record<string, unknown>;
@@ -111,7 +180,19 @@ function copyTools<T extends Record<string, object>>(
       configurable: true,
       writable: true,
       value: async (...args: unknown[]): Promise<unknown> => {
-        const invoke = async (): Promise<unknown> => Reflect.apply(original as (...args: unknown[]) => unknown, copy, args);
+        let held = false;
+        const invoke = async (heldWrite = false): Promise<unknown> => {
+          const result = await Reflect.apply(
+            original as (...args: unknown[]) => unknown,
+            definition,
+            heldWrite ? withArmSignal(args, method, session.signal) : args,
+          );
+          if (result !== null && (typeof result === "object" || typeof result === "function") &&
+              typeof (result as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === "function") {
+            throw port.defect(new TypeError(`Tool '${name}' must not return an async iterable`));
+          }
+          return result;
+        };
         const config = args[method === "_call" ? 2 : 1];
         let signal: unknown;
         try {
@@ -128,6 +209,8 @@ function copyTools<T extends Record<string, object>>(
         const dispatch = signal instanceof AbortSignal ? { agent, signal } : { agent };
         const cancelled = (error: unknown): boolean =>
           error instanceof ExperimentStopped ||
+          (session.signal.aborted &&
+            (error === session.signal.reason || (error instanceof Error && error.name === "AbortError"))) ||
           (signal instanceof AbortSignal && signal.aborted &&
             (error === signal.reason || (error instanceof Error && error.name === "AbortError")));
         if (kind === "call") return port.call(name, invoke, dispatch);
@@ -151,11 +234,13 @@ function copyTools<T extends Record<string, object>>(
             throw port.defect(error);
           }
         };
-        return port.write(name, async () => {
+        const action = async (): Promise<Receipt<unknown>> => {
           const before = await observe();
+          session.signal.throwIfAborted();
+          if (!held && signal instanceof AbortSignal) signal.throwIfAborted();
           let result: unknown;
           try {
-            result = await invoke();
+            result = await invoke(held);
           } catch (error) {
             if (cancelled(error)) throw error;
             if (!(error instanceof Error)) throw port.defect(error);
@@ -174,7 +259,13 @@ function copyTools<T extends Record<string, object>>(
             if (cancelled(error)) throw error;
             throw port.defect(error);
           }
-        }, dispatch);
+        };
+        try {
+          return await port.write(name, action, dispatch);
+        } catch (error) {
+          if (error instanceof Injected && error.kind === "timeout") held = true;
+          throw error;
+        }
       },
     });
     wired.set(copy, { session, name, method, execute: Object.getOwnPropertyDescriptor(copy, method)?.value });

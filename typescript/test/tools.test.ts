@@ -28,6 +28,10 @@ const experiment = Experiment.parse({
   checks: [{ kind: "min", metric: "done", limit: 1 }, { kind: "max", metric: "writes", limit: 1 }],
 });
 
+function assertResponseLoss(error: unknown): void {
+  assert.ok(error instanceof Injected && error.kind === "response_loss");
+}
+
 test("a lost acknowledgement is observed against the ledger", async () => {
   const ledgers: number[] = [];
   const result = await run(experiment, async (session) => {
@@ -63,6 +67,85 @@ test("an unregistered tool is refused and cannot change state", async () => {
   }, { target: "tools", operations: { refund: "write" } });
   assert.equal(ledger, 0);
   assert.deepEqual(result.results.map((row) => row.outcome), ["Infrastructure Error"]);
+});
+
+test("async generator definitions are refused without starting their body", async () => {
+  let started = false;
+  const result = await run(experiment, async (session) => {
+    try {
+      instrumentTools(session, {
+        refund: { async *execute() { started = true; yield "paid"; } },
+      }, { commits: { refund: () => 0 } });
+    } catch { /* consumed */ }
+    return { done: 1, writes: Number(started) };
+  }, { target: "tools", operations: { refund: "write" } });
+  assert.equal(started, false);
+  assert.deepEqual(result.results.map((row) => row.outcome), ["Infrastructure Error"]);
+});
+
+test("async iterable results are refused before the generator is iterated", async () => {
+  let started = false;
+  const result = await run(experiment, async (session) => {
+    const tools = instrumentTools(session, {
+      refund: {
+        execute: async () => (async function* () { started = true; yield "paid"; })(),
+      },
+    }, { commits: { refund: () => 0 } });
+    try { await tools.refund.execute(); } catch { /* consumed */ }
+    return { done: 1, writes: Number(started) };
+  }, { target: "tools", operations: { refund: "write" } });
+  assert.equal(started, false);
+  assert.deepEqual(result.results.map((row) => row.outcome), ["Infrastructure Error"]);
+});
+
+test("synchronous execution methods expose their asynchronous wrapper type", async () => {
+  const plan = Experiment.parse({
+    apiVersion: "perturb.dev/v1",
+    name: "tools",
+    target: "tools",
+    hypothesis: "A sync method is wrapped with an honest async return type.",
+    trials: 1,
+    seed: 0,
+    faults: [{ operation: "refund", kind: "delay", ms: 1 }],
+    checks: [{ kind: "min", metric: "done", limit: 1 }],
+  });
+  const result = await run(plan, async (session) => {
+    const tools = instrumentTools(session, { refund: { execute: () => false } }, {
+      commits: { refund: () => 0 },
+    });
+    const answer: Promise<boolean> = tools.refund.execute();
+    assert.ok(answer instanceof Promise);
+    assert.equal(await answer, false);
+    return { done: 1 };
+  }, { target: "tools", operations: { refund: "write" } });
+  assert.deepEqual(result.results.map((row) => row.outcome), ["Passed", "Passed"]);
+});
+
+test("already instrumented definitions are refused on a later arm", async () => {
+  const plan = Experiment.parse({
+    apiVersion: "perturb.dev/v1",
+    name: "tools",
+    target: "tools",
+    hypothesis: "A tool wrapper belongs to only one arm.",
+    trials: 1,
+    seed: 0,
+    faults: [{ operation: "refund", kind: "delay", ms: 1 }],
+    checks: [{ kind: "min", metric: "done", limit: 1 }],
+  });
+  let shared: ReturnType<typeof instrumentTools<{ refund: { execute: () => Promise<number> } }>> | undefined;
+  const result = await run(plan, async (session) => {
+    if (shared === undefined) {
+      shared = instrumentTools(session, { refund: { execute: async () => 1 } }, {
+        commits: { refund: () => 0 },
+      });
+    } else {
+      try {
+        instrumentTools(session, shared, { commits: { refund: () => 0 } });
+      } catch { /* consumed */ }
+    }
+    return { done: 1 };
+  }, { target: "tools", operations: { refund: "write" } });
+  assert.deepEqual(result.results.map((row) => row.outcome), ["Passed", "Infrastructure Error"]);
 });
 
 test("a registry containing a registered but unwired tool is refused before it runs", async () => {
@@ -124,6 +207,7 @@ test("registry validation rejects a wrapper from a different arm or under anothe
 
 test("real SDK definitions retain their invocation path without a network", async () => {
   for (const sdk of ["ai", "langchain"] as const) {
+    const outputs: unknown[] = [];
     const result = await run(experiment, async (session) => {
       let ledger = 0;
       const schema = { type: "object" as const, properties: {}, additionalProperties: false };
@@ -131,23 +215,24 @@ test("real SDK definitions retain their invocation path without a network", asyn
         const ai = aiTool({ inputSchema: jsonSchema(schema), execute: async () => ++ledger });
         const wired = instrumentTools(session, { refund: ai }, { commits: { refund: () => ledger } });
         try {
-          await wired.refund.execute({}, { toolCallId: "one", messages: [] });
+          outputs.push(await wired.refund.execute({}, { toolCallId: "one", messages: [] }));
         } catch (error) {
-          assert.ok(error instanceof Injected);
+          assertResponseLoss(error);
         }
       } else {
         const lang = langTool(async () => String(++ledger), { name: "refund", description: "refund", schema });
         const wired = instrumentTools(session, { refund: lang }, { commits: { refund: () => ledger } });
         try {
-          await wired.refund.invoke({});
+          outputs.push(await wired.refund.invoke({}));
         } catch (error) {
-          assert.ok(error instanceof Injected);
+          assertResponseLoss(error);
         }
       }
       assert.equal(ledger, 1);
       return { done: 1, writes: ledger };
     }, { target: "tools", operations: { refund: "write" } });
     assert.deepEqual(result.results.map((row) => row.outcome), ["Passed", "Passed"]);
+    assert.deepEqual(outputs, sdk === "ai" ? [1] : ["1"]);
     assert.ok(result.results[1]?.events.some((event) => event.kind === "inject"));
     assert.ok(result.results[1]?.events.some((event) => event.kind === "commit"));
   }
@@ -174,20 +259,25 @@ test("an SDK tool whose execution cannot be intercepted is refused", async () =>
 });
 
 test("OpenAI Agents executes instrumented options constructed before its tool", async () => {
+  const outputs: unknown[] = [];
   const result = await run(experiment, async (session) => {
     let ledger = 0;
     const options = {
       name: "refund",
       description: "refund",
       parameters: { type: "object", properties: {}, additionalProperties: false, required: [] },
-      execute: async () => ++ledger,
+      execute: async () => {
+        ledger++;
+        return { ok: true };
+      },
     };
     const wired = instrumentTools(session, { refund: options }, { commits: { refund: () => ledger } });
     const tool = agentTool(wired.refund);
-    await tool.invoke(new RunContext(), "{}");
+    outputs.push(await tool.invoke(new RunContext(), "{}"));
     return { done: 1, writes: ledger };
   }, { target: "tools", operations: { refund: "write" } });
   assert.deepEqual(result.results.map((row) => row.outcome), ["Passed", "Passed"]);
+  assert.deepEqual(outputs, [{ ok: true }, "An error occurred while running the tool."]);
   assert.ok(result.results[1]?.events.some((event) => event.kind === "inject"));
   assert.ok(result.results[1]?.events.some((event) => event.kind === "commit"));
 });
@@ -216,6 +306,179 @@ test("a read replacement receives the arguments and skips the real read", async 
   assert.equal(reads, 1);
   assert.deepEqual(result.results.map((row) => row.outcome), ["Passed", "Passed"]);
   assert.ok(result.results[1]?.events.some((event) => event.kind === "inject"));
+});
+
+test("fixtures include non-enumerable own string keys", async () => {
+  const plan = Experiment.parse({
+    apiVersion: "perturb.dev/v1",
+    name: "tools",
+    target: "tools",
+    hypothesis: "A stale fixture is not silently dropped.",
+    trials: 1,
+    seed: 0,
+    faults: [{ operation: "status", kind: "replace", value: "stale" }],
+    checks: [{ kind: "min", metric: "done", limit: 1 }],
+  });
+  const seen: unknown[] = [];
+  const result = await run(plan, async (session) => {
+    const fixtures = {};
+    Object.defineProperty(fixtures, "status", {
+      value: (value: string, args: unknown) => ({ value, args }),
+    });
+    const tools = instrumentTools(session, {
+      status: { execute: async (_args: object) => "fresh" },
+    }, { fixtures });
+    seen.push(await tools.status.execute({ id: "order" }));
+    return { done: 1 };
+  }, { target: "tools", operations: { status: "read" } });
+  assert.deepEqual(seen, ["fresh", { value: "stale", args: { id: "order" } }]);
+  assert.deepEqual(result.results.map((row) => row.outcome), ["Passed", "Passed"]);
+});
+
+test("commits and fixtures reject Map containers", async () => {
+  for (const container of ["commits", "fixtures"] as const) {
+    const plan = Experiment.parse({
+      apiVersion: "perturb.dev/v1",
+      name: "tools",
+      target: "tools",
+      hypothesis: "Tool options are plain records.",
+      trials: 1,
+      seed: 0,
+      faults: [{ operation: container === "commits" ? "refund" : "status", kind: "delay", ms: 1 }],
+      checks: [{ kind: "min", metric: "done", limit: 1 }],
+    });
+    let errorName: string | undefined;
+    const result = await run(plan, async (session) => {
+      try {
+        if (container === "commits") {
+          instrumentTools(session, { refund: { execute: async () => 1 } }, {
+            commits: new Map([["refund", () => 0]]) as unknown as Record<string, () => unknown>,
+          });
+        } else {
+          instrumentTools(session, { status: { execute: async () => "fresh" } }, {
+            fixtures: new Map([["status", () => "stale"]]) as unknown as Record<string, (label: string) => unknown>,
+          });
+        }
+      } catch (error) {
+        errorName = error instanceof Error ? error.name : undefined;
+      }
+      return { done: 1 };
+    }, {
+      target: "tools",
+      operations: container === "commits" ? { refund: "write" } : { status: "read" },
+    });
+    assert.equal(errorName, "TypeError");
+    assert.equal(result.results[0]?.outcome, "Infrastructure Error");
+  }
+});
+
+test("explicit null option containers are refused", async () => {
+  const plan = Experiment.parse({
+    apiVersion: "perturb.dev/v1",
+    name: "tools",
+    target: "tools",
+    hypothesis: "Provided option containers are plain objects.",
+    trials: 1,
+    seed: 0,
+    faults: [{ operation: "refund", kind: "delay", ms: 1 }],
+    checks: [{ kind: "min", metric: "done", limit: 1 }],
+  });
+  let errorMessage: string | undefined;
+  const result = await run(plan, async (session) => {
+    try {
+      instrumentTools(session, { refund: { execute: async () => 1 } }, {
+        commits: null as unknown as Record<string, () => unknown>,
+      });
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : undefined;
+    }
+    return { done: 1 };
+  }, { target: "tools", operations: { refund: "write" } });
+  assert.equal(errorMessage, "Tool commits must be a plain object");
+  assert.equal(result.results[0]?.outcome, "Infrastructure Error");
+});
+
+test("accessor option entries are refused without invoking the getter", async () => {
+  const plan = Experiment.parse({
+    apiVersion: "perturb.dev/v1",
+    name: "tools",
+    target: "tools",
+    hypothesis: "Option entries are values rather than getters.",
+    trials: 1,
+    seed: 0,
+    faults: [{ operation: "status", kind: "delay", ms: 1 }],
+    checks: [{ kind: "min", metric: "done", limit: 1 }],
+  });
+  let getterCalls = 0;
+  let errorMessage: string | undefined;
+  const result = await run(plan, async (session) => {
+    const fixtures = Object.defineProperty({}, "status", {
+      get() { getterCalls++; return () => "stale"; },
+    });
+    try {
+      instrumentTools(session, { status: { execute: async () => "fresh" } }, { fixtures });
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : undefined;
+    }
+    return { done: 1 };
+  }, { target: "tools", operations: { status: "read" } });
+  assert.equal(getterCalls, 0);
+  assert.equal(errorMessage, "Tool fixtures entries must be values");
+  assert.equal(result.results[0]?.outcome, "Infrastructure Error");
+});
+
+test("symbol option keys are refused", async () => {
+  const plan = Experiment.parse({
+    apiVersion: "perturb.dev/v1",
+    name: "tools",
+    target: "tools",
+    hypothesis: "Option keys are names.",
+    trials: 1,
+    seed: 0,
+    faults: [{ operation: "status", kind: "delay", ms: 1 }],
+    checks: [{ kind: "min", metric: "done", limit: 1 }],
+  });
+  let errorMessage: string | undefined;
+  const result = await run(plan, async (session) => {
+    const fixtures = { [Symbol("status")]: () => "stale" };
+    try {
+      instrumentTools(session, { status: { execute: async () => "fresh" } }, {
+        fixtures: fixtures as unknown as Record<string, (label: string) => unknown>,
+      });
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : undefined;
+    }
+    return { done: 1 };
+  }, { target: "tools", operations: { status: "read" } });
+  assert.equal(errorMessage, "Tool fixtures keys must be strings");
+  assert.equal(result.results[0]?.outcome, "Infrastructure Error");
+});
+
+test("class tools retain their private-field receiver", async () => {
+  class PrivateLedger {
+    #state: { value: number };
+
+    constructor(state: { value: number }) {
+      this.#state = state;
+    }
+
+    async execute(): Promise<number> {
+      this.#state.value++;
+      return this.#state.value;
+    }
+  }
+  const values: number[] = [];
+  const result = await run(experiment, async (session) => {
+    const state = { value: 0 };
+    const tools = instrumentTools(session, { refund: new PrivateLedger(state) }, {
+      commits: { refund: () => state.value },
+    });
+    try { await tools.refund.execute(); } catch (error) { assert.ok(error instanceof Injected); }
+    values.push(state.value);
+    return { done: 1, writes: state.value };
+  }, { target: "tools", operations: { refund: "write" } });
+  assert.deepEqual(values, [1, 1]);
+  assert.deepEqual(result.results.map((row) => row.outcome), ["Passed", "Passed"]);
 });
 
 test("call tools use the session and fail before executing", async () => {
@@ -397,6 +660,75 @@ test("an AbortError without an aborted signal still probes a failed write", asyn
   assert.deepEqual(result.results.map((row) => row.outcome), ["Passed", "Passed"]);
   assert.ok(result.results.every((row) => row.events.some((event) => event.kind === "commit")));
   assert.ok(result.results[1]?.events.some((event) => event.kind === "inject"));
+});
+
+test("a held write receives the arm signal after its request signal expires", async () => {
+  const plan = Experiment.parse({
+    apiVersion: "perturb.dev/v3alpha1",
+    name: "tools",
+    target: "tools",
+    hypothesis: "A timed-out write still completes under the arm lifetime.",
+    trials: 1,
+    seed: 0,
+    faults: [{ operation: "refund", kind: "late", calls: 2 }],
+    checks: [{ kind: "min", metric: "writes", limit: 1 }],
+  });
+  const writes: number[] = [];
+  const result = await run(plan, async (session) => {
+    let ledger = 0;
+    const controller = new AbortController();
+    const tools = instrumentTools(session, {
+      refund: {
+        execute: async (_args: object, options: { abortSignal: AbortSignal }) => {
+          options.abortSignal.throwIfAborted();
+          return ++ledger;
+        },
+      },
+    }, { commits: { refund: () => ledger } });
+    try {
+      await tools.refund.execute({}, { abortSignal: controller.signal });
+    } catch (error) {
+      assert.ok(error instanceof Injected);
+      controller.abort();
+    }
+    await session.settle();
+    writes.push(ledger);
+    return { writes: ledger };
+  }, { target: "tools", operations: { refund: "write" } });
+  assert.deepEqual(writes, [1, 1]);
+  assert.deepEqual(result.results.map((row) => row.outcome), ["Passed", "Passed"]);
+  assert.ok(result.results[1]?.events.some((event) => event.kind === "complete"));
+  assert.ok(result.results[1]?.events.some((event) => event.kind === "commit"));
+});
+
+test("a cancelled request cannot start a write after its async probe resolves", async () => {
+  let ledger = 0;
+  const result = await run(experiment, async (session) => {
+    let releaseProbe!: () => void;
+    let probeStarted!: () => void;
+    const probeGate = new Promise<void>((resolve) => { releaseProbe = resolve; });
+    const started = new Promise<void>((resolve) => { probeStarted = resolve; });
+    const tools = instrumentTools(session, {
+      refund: { execute: async (_args: object, _options: { abortSignal: AbortSignal }) => ++ledger },
+    }, {
+      commits: {
+        refund: async () => {
+          probeStarted();
+          await probeGate;
+          return ledger;
+        },
+      },
+    });
+    const controller = new AbortController();
+    const pending = tools.refund.execute({}, { abortSignal: controller.signal });
+    await started;
+    controller.abort();
+    releaseProbe();
+    try { await pending; } catch { /* cancelled request */ }
+    return { done: 1, writes: ledger };
+  }, { target: "tools", operations: { refund: "write" } });
+  assert.equal(ledger, 0);
+  assert.ok(result.results.every((row) => row.outcome !== "Infrastructure Error"));
 });
 
 test("a late write is observed when the host settles", async () => {

@@ -352,6 +352,9 @@ Fixtures must return synchronously. The original definitions are not rewired;
 use the returned definitions in the agent. Unregistered definitions and
 missing probes are refused as infrastructure errors, even if the agent catches
 the exception.
+Async generator definitions and asynchronous iterable results are refused.
+Execution methods are always asynchronous after instrumentation; the exported
+`InstrumentedTools` type maps their return values to `Promise<Awaited<T>>`.
 
 Before handing the complete tool map to an agent, use the returned snapshot:
 

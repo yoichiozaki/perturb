@@ -7553,6 +7553,84 @@ def check_dotnet():
 TYPESCRIPT = [
     (
         "tools.ts",
+        'if (typeof value !== "object" || value === null) {',
+        'if (false && (typeof value !== "object" || value === null)) {',
+    ),
+    (
+        "tools.ts",
+        'if (descriptor === undefined || !("value" in descriptor)) {',
+        'if (false && (descriptor === undefined || !("value" in descriptor))) {',
+    ),
+    (
+        "tools.ts",
+        'if (type === "AsyncGeneratorFunction") refuse(',
+        'if (type === "AsyncGeneratorFunction" && false) refuse(',
+    ),
+    (
+        "tools.ts",
+        'typeof (result as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === "function")',
+        'typeof (result as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === "function" && false)',
+    ),
+    (
+        "tools.ts",
+        "heldWrite ? withArmSignal(args, method, session.signal) : args,",
+        "heldWrite && false ? withArmSignal(args, method, session.signal) : args,",
+    ),
+    (
+        "tools.ts",
+        "if (!held && signal instanceof AbortSignal) signal.throwIfAborted();",
+        "if (!held && signal instanceof AbortSignal) void signal.aborted;",
+    ),
+    (
+        "tools.ts",
+        "if (wired.has(definition)) refuse(",
+        "if (wired.has(definition) && false) refuse(",
+    ),
+    (
+        "tools.ts",
+        "if (prototype !== Object.prototype && prototype !== null) {\n"
+        "    throw new TypeError(`Tool ${name} must be a plain object`);",
+        "if (false && (prototype !== Object.prototype && prototype !== null)) {\n"
+        "    throw new TypeError(`Tool ${name} must be a plain object`);",
+    ),
+    (
+        "tools.ts",
+        "for (const key of Reflect.ownKeys(container)) {\n"
+        '    if (typeof key !== "string") throw new TypeError(`Tool ${name} keys must be strings`);',
+        "for (const key of Object.keys(container)) {\n"
+        '    if (typeof key !== "string") throw new TypeError(`Tool ${name} keys must be strings`);',
+    ),
+    (
+        "tools.ts",
+        'if (typeof key !== "string") throw new TypeError(`Tool ${name} keys must be strings`);',
+        'if (typeof key !== "string" && false) throw new TypeError(`Tool ${name} keys must be strings`);',
+    ),
+    (
+        "tools.ts",
+        "original as (...args: unknown[]) => unknown,\n"
+        "            definition,\n"
+        "            heldWrite ? withArmSignal",
+        "original as (...args: unknown[]) => unknown,\n"
+        "            copy,\n"
+        "            heldWrite ? withArmSignal",
+    ),
+    (
+        "engine.ts",
+        'throw this.raise("response_loss");',
+        'throw this.raise("timeout");',
+    ),
+    (
+        "engine.ts",
+        'throw this.raise("response_loss");',
+        "void this.schedule;",
+    ),
+    (
+        "engine.ts",
+        "        return result;\n      } finally {\n        this.running.delete(call);",
+        "        return (void result, undefined as unknown as T);\n      } finally {\n        this.running.delete(call);",
+    ),
+    (
+        "tools.ts",
         "  for (const key of Reflect.ownKeys(definitions)) {\n    if (typeof key",
         "  for (const key of Object.keys(definitions)) {\n    if (typeof key",
     ),
@@ -7603,8 +7681,22 @@ TYPESCRIPT = [
     ),
     (
         "tools.ts",
-        "            throw port.defect(error);\n          }\n        };",
-        "            throw error;\n          }\n        };",
+        "        const observe = async (): Promise<unknown> => {\n"
+        "          try {\n"
+        "            return await (probe as Probe)();\n"
+        "          } catch (error) {\n"
+        "            if (cancelled(error)) throw error;\n"
+        "            throw port.defect(error);\n"
+        "          }\n"
+        "        };",
+        "        const observe = async (): Promise<unknown> => {\n"
+        "          try {\n"
+        "            return await (probe as Probe)();\n"
+        "          } catch (error) {\n"
+        "            if (cancelled(error)) throw error;\n"
+        "            throw error;\n"
+        "          }\n"
+        "        };",
     ),
     (
         "tools.ts",
