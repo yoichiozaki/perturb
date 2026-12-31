@@ -421,10 +421,10 @@ def main() -> int:
             print(args.out / "campaign.json")
             return EXIT[gate["verdict"]]
         if args.command == "compare-campaign":
-            result, paired_verdict, after_verdict = compare_campaign(
+            comparison_result, paired_verdict, after_verdict = compare_campaign(
                 args.before, args.path, args.out
             )
-            print(f"{result['name']} campaign comparison {paired_verdict}")
+            print(f"{comparison_result['name']} campaign comparison {paired_verdict}")
             print(args.out / "comparison.json")
             return EXIT[after_verdict]
         if args.command == "explore":

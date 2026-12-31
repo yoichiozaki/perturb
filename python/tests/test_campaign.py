@@ -266,9 +266,7 @@ def test_campaign_comparison_pairs_task_cells_not_seeds(monkeypatch, tmp_path):
         results.append(path.parent / "output/campaign.json")
 
     output = tmp_path / "comparison"
-    assert _cli(
-        monkeypatch, "compare-campaign", *results, "--out", output
-    ) == 0
+    assert _cli(monkeypatch, "compare-campaign", *results, "--out", output) == 0
     paired = json.loads((output / "comparison.json").read_bytes())["paired"]
     assert paired["pairs"] == 59
     assert paired["before_only"] == 4
@@ -278,9 +276,7 @@ def test_campaign_comparison_pairs_task_cells_not_seeds(monkeypatch, tmp_path):
     after = json.loads(results[1].read_bytes())
     after["cells"][0]["task"] = "other"
     results[1].write_text(json.dumps(after), encoding="utf-8")
-    assert _cli(
-        monkeypatch, "compare-campaign", *results, "--out", output
-    ) == 2
+    assert _cli(monkeypatch, "compare-campaign", *results, "--out", output) == 2
 
 
 def test_invalid_input_leaves_the_previous_report_untouched(monkeypatch, tmp_path):

@@ -89,13 +89,19 @@ def campaign_definition_path(root: Path, campaign: _Campaign) -> Path:
     return matches[0]
 
 
-def campaign_groups(campaign: _Campaign, design: Experiment) -> list[tuple[str, int, int]]:
+def campaign_groups(
+    campaign: _Campaign, design: Experiment
+) -> list[tuple[str, int, int]]:
     grouped: dict[tuple[str, int, int], list[int]] = {}
     for cell in campaign.cells:
-        grouped.setdefault((cell.task, cell.replicate, cell.seed), []).append(cell.trial)
+        grouped.setdefault((cell.task, cell.replicate, cell.seed), []).append(
+            cell.trial
+        )
     expected = list(range(1, design.trials + 1))
     if not grouped or any(sorted(trials) != expected for trials in grouped.values()):
-        raise ValueError("each task/replicate/seed group must contain every definition trial")
+        raise ValueError(
+            "each task/replicate/seed group must contain every definition trial"
+        )
     return list(grouped)
 
 
@@ -121,7 +127,9 @@ def main() -> int:
     parser.add_argument("--out", type=Path, default=HERE / "results")
     parser.add_argument("--experiment", choices=sorted({name for name, _ in BATCH}))
     parser.add_argument("--campaign", type=Path, metavar="PLAN")
-    parser.add_argument("--variant", choices=("broken", "guarded", "fixed"), default="fixed")
+    parser.add_argument(
+        "--variant", choices=("broken", "guarded", "fixed"), default="fixed"
+    )
     parser.add_argument(
         "--foundry-versions",
         nargs=3,
@@ -136,7 +144,9 @@ def main() -> int:
     ):
         parser.error("--model needs DEPLOYMENT:chat or DEPLOYMENT:responses")
     if args.campaign and (args.experiment or args.foundry_versions):
-        parser.error("--campaign cannot be combined with --experiment or --foundry-versions")
+        parser.error(
+            "--campaign cannot be combined with --experiment or --foundry-versions"
+        )
     if deployment == "scripted" and not args.campaign:
         parser.error("scripted runs are not live evidence")
     campaign = None
@@ -170,7 +180,9 @@ def main() -> int:
             or endpoint.query
             or endpoint.fragment
         ):
-            parser.error(f"set {variable} to the HTTPS test endpoint without credentials")
+            parser.error(
+                f"set {variable} to the HTTPS test endpoint without credentials"
+            )
     elif args.foundry_versions:
         parser.error("scripted campaigns cannot use Foundry")
     if args.language == "python":
@@ -195,17 +207,29 @@ def main() -> int:
         campaign_output(root, campaign, group, args.variant).exists()
         for group in groups or ()
     ):
-        parser.error("a selected campaign cell already exists; use a fresh --out folder")
+        parser.error(
+            "a selected campaign cell already exists; use a fresh --out folder"
+        )
     if deployment != "scripted":
         az = shutil.which("az")
         if not az:
             parser.error("install Azure CLI and run az login first")
         if subprocess.run(
-            [az, "account", "get-access-token", "--resource", resource, "--output", "none"],
+            [
+                az,
+                "account",
+                "get-access-token",
+                "--resource",
+                resource,
+                "--output",
+                "none",
+            ],
             stdout=subprocess.DEVNULL,
             check=False,
         ).returncode:
-            parser.error("Azure CLI authentication failed; check az login and the tenant")
+            parser.error(
+                "Azure CLI authentication failed; check az login and the tenant"
+            )
     with tempfile.TemporaryDirectory() as scratch:
         tree = Path(scratch) / "src"
         git("worktree", "add", "--detach", str(tree), commit)
@@ -213,8 +237,15 @@ def main() -> int:
             if campaign is not None:
                 assert definition_relative is not None and groups is not None
                 return campaign_batch(
-                    args, tree, commit, deployment, api, root, campaign,
-                    definition_relative, groups,
+                    args,
+                    tree,
+                    commit,
+                    deployment,
+                    api,
+                    root,
+                    campaign,
+                    definition_relative,
+                    groups,
                 )
             return batch(args, tree, commit, deployment, api, root, cells)
         finally:
@@ -261,7 +292,9 @@ def campaign_batch(
             document = dict(base)
             document["seed"] = seed
             source = scratch / f"definition-{index}.json"
-            source.write_text(json.dumps(document, separators=(",", ":")), encoding="utf-8")
+            source.write_text(
+                json.dumps(document, separators=(",", ":")), encoding="utf-8"
+            )
             requested = Experiment.load(source, custom=custom)
             manifest = {
                 **campaign.manifest,
@@ -311,7 +344,10 @@ def campaign_batch(
                 or not expected.items() <= result.manifest.items()
                 or len(result.results) != 2 * requested.trials
             ):
-                print(f"{task}/{replicate}/{seed}: mismatched run evidence", file=sys.stderr)
+                print(
+                    f"{task}/{replicate}/{seed}: mismatched run evidence",
+                    file=sys.stderr,
+                )
                 return 2
             shutil.copytree(out, destination)
             line = {
@@ -331,7 +367,10 @@ def campaign_batch(
                 row.outcome in ("Aborted", "Infrastructure Error")
                 for row in result.results
             ) or not any(row.arm == "treatment" for row in result.results):
-                print(f"{task}/{replicate}/{seed}: incomplete campaign cell", file=sys.stderr)
+                print(
+                    f"{task}/{replicate}/{seed}: incomplete campaign cell",
+                    file=sys.stderr,
+                )
                 status = 3
     return status
 

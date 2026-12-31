@@ -11,7 +11,7 @@ from fractions import Fraction
 from importlib.resources import files
 from math import comb, sqrt
 from pathlib import Path
-from typing import Literal, NotRequired, TypedDict, cast
+from typing import Literal, NotRequired, TypedDict, TypeVar, cast
 from xml.etree import ElementTree as ET
 
 from .engine import (
@@ -2042,9 +2042,12 @@ def _paired(
     return _paired_tables(keyed(before), keyed(after), method, attrition)
 
 
+_PairKey = TypeVar("_PairKey")
+
+
 def _paired_tables(
-    b: dict[object, bool],
-    a: dict[object, bool],
+    b: dict[_PairKey, bool],
+    a: dict[_PairKey, bool],
     method: str | None,
     attrition: bool = False,
 ) -> dict[str, object]:

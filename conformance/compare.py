@@ -775,11 +775,23 @@ def verify_campaigns():
 
 def verify_campaign_comparison():
     """Campaign comparisons bind task cells, not their campaign seeds."""
-    schema = json.loads(
-        Path("spec/campaign-comparison.schema.json").read_bytes()
-    )
+    schema = json.loads(Path("spec/campaign-comparison.schema.json").read_bytes())
     Draft202012Validator.check_schema(schema)
     validator = Draft202012Validator(schema)
+    result_schema = json.loads(Path("spec/campaign-result.schema.json").read_bytes())
+    Draft202012Validator.check_schema(result_schema)
+    result_registry = Registry()
+    for schema_name in ("campaign.schema.json", "experiment.schema.json"):
+        result_registry = result_registry.with_resource(
+            schema_name,
+            Resource.from_contents(
+                json.loads((Path("spec") / schema_name).read_bytes())
+            ),
+        )
+    result_validator = Draft202012Validator(
+        result_schema,
+        registry=result_registry,
+    )
     cells = [
         ("retail", 1, 1),
         ("retail", 1, 2),
@@ -812,11 +824,11 @@ def verify_campaign_comparison():
                 "failed": failures,
             },
             "assurance": {
-                "bound": 500,
-                "confidence": 9500,
+                "bound": 9999,
+                "confidence": 5000,
                 "evaluated": len(cells),
                 "failed": failures,
-                "required": 59,
+                "required": 1,
                 "verdict": verdict,
                 "reason": "failure" if failures else None,
             },
@@ -826,6 +838,8 @@ def verify_campaign_comparison():
 
     before = result(10, ["Failed", "Passed", "Failed", "Passed"])
     after = result(30, ["Passed", "Passed", "Passed", "Passed"])
+    result_validator.validate(before)
+    result_validator.validate(after)
     with TemporaryDirectory() as directory:
         root = Path(directory)
         before_path = root / "before.json"
@@ -844,9 +858,7 @@ def verify_campaign_comparison():
             printed.append(lines[:-1])
         assert all(value == documents[0] for value in documents[1:]), documents
         assert printed[0] == printed[1] == printed[2], printed
-        same_files(
-            *(root / name for name, _ in THREE), names=("comparison.json",)
-        )
+        same_files(*(root / name for name, _ in THREE), names=("comparison.json",))
         paired = documents[0]["paired"]
         assert (
             paired["pairs"],
@@ -862,7 +874,7 @@ def verify_campaign_comparison():
         mismatched["cells"][0]["task"] = "different"
         invalid = root / "different-cells.json"
         invalid.write_text(json.dumps(mismatched), encoding="utf-8")
-        assert validator.is_valid(mismatched)
+        assert result_validator.is_valid(mismatched)
         for name, cli in THREE:
             output = root / f"different-{name}"
             invoke(

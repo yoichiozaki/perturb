@@ -12049,7 +12049,7 @@ TYPESCRIPT = [
     ("reader.ts", 'observed.get(key) === "Failed"', 'observed.get(key) === "Passed"'),
     (
         "reader.ts",
-        'const key = JSON.stringify([task, replicate, trial]);',
+        "const key = JSON.stringify([task, replicate, trial]);",
         'const key = JSON.stringify([integer(cell["seed"], 0, 1000000), replicate, trial]);',
     ),
     (

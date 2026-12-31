@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-from .engine import Assurance, Run, _assurance, _evaluable
+from .engine import Assurance, Run, Verdict, _assurance, _evaluable
 from .exploration import _exposed
 from .model import V3, Experiment, _fields, decode, integer, label
 from .reporting import (
@@ -350,7 +350,7 @@ def _campaign_result(
         raise ValueError("Expected a verified campaign result")
     name = label(result["name"])
     plan_digest = result["plan"]
-    verdict = result["verdict"]
+    verdict: Verdict = result["verdict"]
     cells = result["cells"]
     if not isinstance(cells, list) or not 1 <= len(cells) <= 100000:
         raise ValueError("Campaign result must contain 1 to 100000 cells")
@@ -412,7 +412,10 @@ def _campaign_result(
     if (
         not isinstance(reasons, list)
         or len(reasons) > 32
-        or any(not isinstance(reason, str) or reason not in allowed_reasons for reason in reasons)
+        or any(
+            not isinstance(reason, str) or reason not in allowed_reasons
+            for reason in reasons
+        )
         or len(set(reasons)) != len(reasons)
     ):
         raise ValueError("Invalid campaign reasons")
@@ -459,14 +462,16 @@ def compare_campaign(
     if first_name != second_name:
         raise ValueError("Compare campaign results with the same name")
     if first_keys != second_keys:
-        raise ValueError("Campaign results must contain the same task, replicate and trial cells")
+        raise ValueError(
+            "Campaign results must contain the same task, replicate and trial cells"
+        )
     paired = _paired_tables(
         left,
         right,
         "newcombe",
         len(left) < first_planned or len(right) < second_planned,
     )
-    result = {
+    result: dict[str, object] = {
         "apiVersion": "perturb.dev/campaign-comparison/v1alpha1",
         "name": first_name,
         "before": {"plan": first_plan, "verdict": first_verdict},

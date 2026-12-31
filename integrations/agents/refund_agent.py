@@ -78,8 +78,8 @@ from perturb.adapters.mcp import INTERVENTIONS as WIRE
 from perturb.adapters.mcp import WireTransport, operations
 from perturb.adapters.tools import instrument
 from perturb.adapters.transport import INTERVENTIONS, FaultTransport
-from perturb.reporting import exit_code, report, report_exploration, statistics
 from perturb.model import check_manifest
+from perturb.reporting import exit_code, report, report_exploration, statistics
 from starlette.applications import Starlette
 
 OPERATIONS: dict[str, Capability] = {
@@ -958,7 +958,10 @@ async def main() -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--commit", help="source commit to record in the manifest")
     parser.add_argument(
-        "--manifest", action="append", default=[], metavar="KEY=VALUE",
+        "--manifest",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
         help="add a validated provenance entry",
     )
     parser.add_argument(
@@ -1048,9 +1051,7 @@ async def main() -> int:
         "tools": fingerprint(tools),
         "framework": f"agent-framework-core {metadata.version('agent-framework-core')}",
         "client": f"openai {metadata.version('openai')}",
-        **(
-            {"mcp": f"mcp {metadata.version('mcp')}"} if args.tools == "mcp" else {}
-        ),
+        **({"mcp": f"mcp {metadata.version('mcp')}"} if args.tools == "mcp" else {}),
         **(
             {
                 "a2a": f"a2a-sdk {metadata.version('a2a-sdk')}",
