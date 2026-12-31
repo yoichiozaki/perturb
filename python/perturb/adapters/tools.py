@@ -21,7 +21,7 @@ import inspect
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 
-from ..engine import ExperimentStopped, Port, Receipt, Session
+from ..engine import ExperimentStopped, Port, Receipt, Session, _Pending
 from ..harness import Tool as Offered
 from ..harness import Wiring
 from ..model import label
@@ -72,13 +72,16 @@ def instrument(
 
     An ``async def`` tool gets an async wrapper. A ``def`` tool gets a ``def``
     wrapper that the agent calls from a worker thread, such as that of
-    ``perturb.adapters.sync.scenario`` or of a synchronous ``attach`` send; the
-    body runs in that thread. A call on the event loop's own thread would block
-    the arm and ends it as Infrastructure Error. A thread cannot be cancelled: a
-    deadline abandons a body that is running, and its result is dropped. A
-    request that a ``late`` fault held runs in a thread of its own. A ``def``
-    tool that returns an awaitable or a generator, whose work would run
-    unobserved, ends the arm as Infrastructure Error.
+    ``perturb.adapters.sync.scenario`` or of a ``perturb.adapters.sync.send``;
+    the body, its commit probe and its fixture run in that thread, so they can
+    share what belongs to it, such as a ``sqlite3`` connection; an awaitable that
+    the probe or fixture returns is awaited on the loop. A call on the event loop's
+    own thread would block the arm and ends it as Infrastructure Error. A thread
+    cannot be cancelled: a deadline abandons a body, probe or fixture that is
+    running, and its result is dropped. The body and the probes of a request that
+    a ``late`` fault held each run in a thread of their own. A ``def`` tool that
+    returns an awaitable or a generator, whose work would run unobserved, ends
+    the arm as Infrastructure Error.
 
     A tool's operation is its ``__name__``, and every tool must be registered; an
     unregistered tool is refused here rather than run unobserved. Every registered
@@ -170,6 +173,7 @@ def _wrap(
         invoke: Callable[[], Awaitable[Any]],
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
+        caller: _Caller | None = None,
     ) -> Any:
         if kind == "call":
             return await session.call(name, invoke, agent=agent)
@@ -186,7 +190,10 @@ def _wrap(
                         bad_arguments = True
                         return None
                     bound.apply_defaults()
-                    return fixture(label, dict(bound.arguments))
+                    arguments = dict(bound.arguments)
+                    if caller is None:
+                        return fixture(label, arguments)
+                    return _Pending(_hosted(caller, lambda: fixture(label, arguments)))
 
             result = await session.read(
                 name, invoke, agent=agent, replacement=replacement
@@ -195,14 +202,15 @@ def _wrap(
                 return await invoke()
             return result
         assert probe is not None
+        observed = probe if caller is None else lambda: _hosted(caller, probe)
 
         async def write() -> Receipt[Any]:
-            before = await _observe(port, probe)
+            before = await _observe(port, observed)
             try:
                 result = await invoke()
             except Exception as error:
-                return Receipt.failed(error, await _settled(probe, before))
-            committed = await _changed(port, probe, before)
+                return Receipt.failed(error, await _settled(observed, before))
+            committed = await _changed(port, observed, before)
             return Receipt(result, committed)
 
         return await session.write(name, write, agent=agent)
@@ -227,7 +235,7 @@ def _wrap(
                 return result
 
             return bridge.run(
-                lambda caller: operate(lambda: invoke(caller), args, kwargs)
+                lambda caller: operate(lambda: invoke(caller), args, kwargs, caller)
             )
 
         return wait
@@ -240,6 +248,13 @@ def _wrap(
         return await operate(invoke, args, kwargs)
 
     return call
+
+
+async def _hosted(caller: _Caller, body: Callable[[], object]) -> Any:
+    """Run a probe or fixture of a ``def`` tool where the tool's body runs, and
+    await on the loop what it returns when that is awaitable."""
+    value = await caller.run(body)
+    return await value if inspect.isawaitable(value) else value
 
 
 async def _observe(port: Port, probe: Probe) -> object:

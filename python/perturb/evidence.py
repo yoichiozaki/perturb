@@ -29,17 +29,19 @@ class Tape:
         if self._validate is None:
             self._session.observe(fact)
             return
-        self._session._guard()
+        session = self._session
+        session._guard()
         try:
-            if (
-                type(fact) is not Fact
-                or fact.anchor != 0
-                or fact.call != 0
-                or len(self._items) >= 64
-            ):
+            if type(fact) is not Fact or fact.anchor != 0 or fact.call != 0:
                 raise ValueError("Expected at most 64 unanchored facts per arm")
+            # The caller's validator can wait for a thread that records, so it
+            # runs without the ledger.
             fact._validate(self._validate)
-            self._items.append(replace(fact, anchor=len(self._session._events)))
+            with session._ledger:
+                session._check_active()
+                if len(self._items) >= 64:
+                    raise ValueError("Expected at most 64 unanchored facts per arm")
+                self._items.append(replace(fact, anchor=len(session._events)))
         except ValueError as error:
-            self._session._fail(error)
+            session._fail(error)
             raise

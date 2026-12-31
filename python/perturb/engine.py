@@ -5,14 +5,24 @@ from __future__ import annotations
 import asyncio
 import os
 import platform
+import threading
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Coroutine,
+    Iterable,
+    Iterator,
+    Mapping,
+)
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field, replace
 from functools import wraps
 from types import MappingProxyType
 from typing import (
     Any,
+    Concatenate,
     Generic,
     Literal,
     NamedTuple,
@@ -101,6 +111,14 @@ class Unchanged(Exception):
 
     def __init__(self) -> None:
         super().__init__("The replacement equals the real value")
+
+
+class _Pending:
+    """What an adapter's replacement returns when its answer comes from another
+    thread: the engine awaits ``answer`` as part of the replacement."""
+
+    def __init__(self, answer: Awaitable[Any]) -> None:
+        self.answer = answer
 
 
 class ExperimentStopped(BaseException):
@@ -873,6 +891,19 @@ class Clock:
         await self._session._sleep(ms)
 
 
+def _locked(
+    fn: Callable[Concatenate[Session, P], T],
+) -> Callable[Concatenate[Session, P], T]:
+    """Run a synchronous step of the session under its ledger."""
+
+    @wraps(fn)
+    def step(self: Session, /, *args: P.args, **kwargs: P.kwargs) -> T:
+        with self._ledger:
+            return fn(self, *args, **kwargs)
+
+    return step
+
+
 class Session:
     def __init__(
         self,
@@ -889,6 +920,12 @@ class Session:
         self._schedule = _Schedule(plan, trial, enabled)
         self._stop = stop
         self._interventions = interventions
+        # Guards the record and the state it is decided from: the events, facts,
+        # marks, outages, clock, first defect and end of the arm. A worker thread
+        # can mark, note or observe while the loop records a call. It is held
+        # only for short synchronous steps, never across an await or the host's
+        # stop callback, which could wait for a thread that records.
+        self._ledger = threading.RLock()
         self._events: list[Event] = []
         self._closed = False
         self._aborted = False
@@ -897,6 +934,11 @@ class Session:
         # A cancelled request left its call owing an injection (#48).
         self._interrupted = False
         self._failure: BaseException | None = None
+        # When the arm's deadline passes, on the monotonic clock. A worker that
+        # waits for the loop reads it, for a blocked loop cannot act on it.
+        self._deadline: float | None = None
+        # Such a worker found the loop blocked, so the deadline could not act.
+        self._stalled = False
         self._lock = asyncio.Lock()
         self._executing: ContextVar[int] = ContextVar("dispatch", default=0)
         self._member: ContextVar[tuple[_Group, int] | None] = ContextVar(
@@ -1034,9 +1076,17 @@ class Session:
         raise ExperimentStopped
 
     def _halt(self) -> None:
-        self._aborted = True
+        with self._ledger:
+            self._aborted = True
         for child in (*self._children, *self._members):
-            child.cancel()
+            loop = child.get_loop()
+            if asyncio._get_running_loop() is loop:
+                child.cancel()
+            else:
+                # A task may be cancelled only on its loop's thread. A closed
+                # loop has no work left to cancel.
+                with suppress(RuntimeError):
+                    loop.call_soon_threadsafe(child.cancel)
 
     def _fail(self, error: BaseException, *, authored: bool = True) -> BaseException:
         """Latch a host or adapter defect: the arm ends as Infrastructure Error
@@ -1044,8 +1094,9 @@ class Session:
         exception the host raised, whose message a summary must not print."""
         if authored:
             _authored(error)
-        if self._failure is None:
-            self._failure = error
+        with self._ledger:
+            if self._failure is None:
+                self._failure = error
         return error
 
     def _signal(self, kind: str) -> Injected:
@@ -1076,10 +1127,20 @@ class Session:
         runs, so a framework that swallowed the error could let the arm pass."""
         return self._fail(RuntimeError("Session ended; join all work before returning"))
 
+    def _poll(self) -> None:
+        # The stop callback is host code, so it runs without the ledger.
+        if not (self._closed or self._aborted) and (_killed() or self._stop()):
+            self._halt()
+
     def _guard(self) -> None:
+        self._poll()
+        with self._ledger:
+            self._check_active()
+
+    def _check_active(self) -> None:
         if self._closed:
             raise self._ended()
-        if self._aborted or _killed() or self._stop():
+        if self._aborted:
             self._halt()
             raise ExperimentStopped
         if self._interrupted:
@@ -1096,7 +1157,9 @@ class Session:
         cannot show what the call did, so the arm ends as Infrastructure Error
         and records no more work. A cancellation of the arm itself, by its
         stop, deadline or caller or when it ends, is not one."""
-        if not (self._aborted or self._closed):
+        with self._ledger:
+            if self._aborted or self._closed:
+                return
             self._interrupted = True
             self._fail(
                 RuntimeError(
@@ -1105,14 +1168,26 @@ class Session:
                 )
             )
 
+    @contextmanager
+    def _recording(self) -> Iterator[None]:
+        """One step of a host report, from any thread: the arm can neither end
+        nor record anything else between the check and the last event."""
+        self._poll()
+        with self._ledger:
+            # The arm can end while the stop callback runs.
+            self._check_active()
+            yield
+
     def _close(self) -> tuple[Event, ...]:
-        self._closed = True
-        return tuple(self._events)
+        with self._ledger:
+            self._closed = True
+            return tuple(self._events)
 
     async def _expire(self, task: asyncio.Future[Any]) -> None:
         """Deadline: cancel the arm, allow a short grace period, then abandon it."""
-        self._aborted = True
-        self._closed = True
+        with self._ledger:
+            self._aborted = True
+            self._closed = True
         task.cancel()
         managed = [*self._children, *self._members]
         for child in managed:
@@ -1125,7 +1200,8 @@ class Session:
             _retrieve(child)
 
     async def _finish(self, *, unhandled: bool = False) -> tuple[Event, ...]:
-        self._closed = True
+        with self._ledger:
+            self._closed = True
         pending_children = [task for task in self._children if not task.done()]
         pending_members = [task for task in self._members if not task.done()]
         for task in (*pending_children, *pending_members):
@@ -1160,6 +1236,7 @@ class Session:
             raise ExperimentStopped
         return self._close()
 
+    @_locked
     def _emit(
         self,
         kind: str,
@@ -1190,11 +1267,13 @@ class Session:
             )
         )
 
+    @_locked
     def _transitions(self, made: list[tuple[str, int, int]]) -> None:
         """Record the outages that began or ended (ADR 0030)."""
         for kind, idx, _ in made:
             self._emit(kind, str(self._schedule.faults[idx].domain), "perturb", idx + 1)
 
+    @_locked
     def _advance(self, ms: int) -> None:
         """Advance the arm's clock, recording each timed release on the way.
         Past the clock's limit the arm stops. Passing the wake-up of a
@@ -1212,6 +1291,7 @@ class Session:
             )
         self._wake(target)
 
+    @_locked
     def _wake(self, target: int) -> None:
         """Move the clock to ``target``, recording the timed releases it passes
         at their own times."""
@@ -1219,6 +1299,7 @@ class Session:
             self._transitions([self._schedule.lapse(*due)])
         self._schedule.clock = target
 
+    @_locked
     def _wakeup(self, ms: int) -> tuple[int, int]:
         """A wake-up ``ms`` from now and the order it was registered in. One
         past the clock's limit stops the arm at once."""
@@ -1271,6 +1352,7 @@ class Session:
         await asyncio.sleep(0)
         self._guard()
 
+    @_locked
     def _exposed(self, index: int, exposure: str) -> None:
         if self._schedule.at_commit:
             self._events[index] = replace(self._events[index], exposure=exposure)
@@ -1308,16 +1390,18 @@ class Session:
         return True
 
     def mark(self, name: str, *, agent: str = "agent") -> None:
-        """Record a state that rules (``after``) and checks can refer to."""
-        self._guard()
-        self._emit("mark", self._label(name), self._label(agent))
-        self._transitions(self._schedule.marked(name))
+        """Record a state that rules (``after``) and checks can refer to. Like
+        ``note`` and ``observe``, it can be called from any thread until the arm
+        ends; a later call is a host defect."""
+        with self._recording():
+            self._emit("mark", self._label(name), self._label(agent))
+            self._transitions(self._schedule.marked(name))
 
     def note(self, name: str, *, agent: str = "agent") -> None:
         """Record a diagnostic observation. Rules and checks ignore notes, and
         ``within`` windows do not count them, so observing never changes a verdict."""
-        self._guard()
-        self._emit("note", self._label(name), self._label(agent))
+        with self._recording():
+            self._emit("note", self._label(name), self._label(agent))
 
     def observe(self, fact: Fact) -> None:
         """Report a fact of the system of record, such as a posted hold or a
@@ -1330,24 +1414,24 @@ class Session:
         undeclared role, a slot outside its range, a second seal, a fact after
         the seal that closes it, a fact the profile's evaluator refuses, or more
         than 64 in an arm) is a host defect: the arm ends as Infrastructure Error."""
-        self._guard()
-        try:
-            if type(fact) is not Fact or fact.anchor != 0 or fact.call != 0:
-                raise ValueError("Report a Fact without an anchor or a call")
-            fact._validate(lambda _: None)
-            if not self._plan.facts and self._plan.profile is None:
-                return
-            admit(self._plan, self._observed, fact)
-        except ValueError as error:
-            raise self._fail(error) from None
-        call = self._executing.get()
-        self._observed.append(
-            replace(
-                fact,
-                anchor=len(self._events),
-                call=call if call in self._running else 0,
+        with self._recording():
+            try:
+                if type(fact) is not Fact or fact.anchor != 0 or fact.call != 0:
+                    raise ValueError("Report a Fact without an anchor or a call")
+                fact._validate(lambda _: None)
+                if not self._plan.facts and self._plan.profile is None:
+                    return
+                admit(self._plan, self._observed, fact)
+            except ValueError as error:
+                raise self._fail(error) from None
+            call = self._executing.get()
+            self._observed.append(
+                replace(
+                    fact,
+                    anchor=len(self._events),
+                    call=call if call in self._running else 0,
+                )
             )
-        )
 
     @overload
     async def _dispatch(
@@ -1580,20 +1664,21 @@ class Session:
             # The late requests due at this call complete before it, and
             # before the outage transitions of its window.
             await self._due()
+        facts = _Facts(
+            member is not None and len(member[0].state) > 1,
+            frozenset(k for k in offers if k in self._interventions),
+        )
+        # The outage transitions of the call's window, the call, the rules it
+        # selects and the outage that fails it are one step: a mark from another
+        # thread comes before all of them or after.
+        with self._ledger:
             if len(self._events) > 2028:
                 self._capped = True
                 self.stop()
-        self._transitions(self._schedule.entering())
-        call = len(self._events) + 1
-        token = self._executing.set(call)
-        self._running.add(call)
-        try:
-            facts = _Facts(
-                member is not None and len(member[0].state) > 1,
-                frozenset(k for k in offers if k in self._interventions),
-            )
+            self._transitions(self._schedule.entering())
+            call = len(self._events) + 1
             self._emit("call", name, label(agent), gather=facts.concurrent)
-            self._facts[len(self._events)] = facts
+            self._facts[call] = facts
             rules = self._schedule.enter(name, agent)
             # A call into a domain that is down fails before any rule acts.
             down = self._schedule.covering(name)
@@ -1601,6 +1686,10 @@ class Session:
                 self._schedule.hits[down] += 1
                 self._emit("inject", "outage", agent, down + 1, call, True, "applied")
                 self._transitions(self._schedule.struck(down))
+        token = self._executing.set(call)
+        self._running.add(call)
+        try:
+            if down is not None:
                 raise self._signal("outage")
             # A deferral waits after every injection of the call, right before
             # the call ends: its action, its replacement or its injected failure.
@@ -1624,20 +1713,31 @@ class Session:
                     # goes first, a late request until it completes and a
                     # redelivery until the second delivery runs; a custom
                     # effect is unknown until it fails or an adapter reports.
-                    self._emit(
-                        "inject",
-                        f.kind,
-                        agent,
-                        idx + 1,
-                        call,
-                        f.kind not in ("delay", "defer", "redeliver"),
-                        "ineffective"
-                        if f.kind in ("defer", "late", "redeliver")
-                        else "unknown"
-                        if custom
-                        else "applied",
-                    )
-                    injection = len(self._events) - 1
+                    # The gather member that a delay puts to sleep on the clock,
+                    # while the others run (ADR 0065).
+                    sleeper: tuple[_Group, int] | None = None
+                    with self._ledger:
+                        self._emit(
+                            "inject",
+                            f.kind,
+                            agent,
+                            idx + 1,
+                            call,
+                            f.kind not in ("delay", "defer", "redeliver"),
+                            "ineffective"
+                            if f.kind in ("defer", "late", "redeliver")
+                            else "unknown"
+                            if custom
+                            else "applied",
+                        )
+                        injection = len(self._events) - 1
+                        if f.kind == "delay" and f.ms is not None and not custom:
+                            # The releases a delay passes follow its injection
+                            # at once.
+                            if self._plan.timed and facts.concurrent and member:
+                                sleeper = member
+                            else:
+                                self._advance(f.ms)
                     if f.kind == "defer":
                         deferrals.append(injection)
                     elif f.kind == "late":
@@ -1692,12 +1792,9 @@ class Session:
                         self._open[(call, idx + 1)] = injection
                     elif f.ms is not None:
                         owed = later
-                        if self._plan.timed and facts.concurrent and member:
-                            # The call waits on the clock while the other
-                            # members run (ADR 0065).
-                            await self._park(member, held, f.ms)
+                        if sleeper is not None:
+                            await self._park(sleeper, held, f.ms)
                         else:
-                            self._advance(f.ms)
                             await asyncio.sleep(0 if self._plan.timed else f.ms / 1000)
                     elif f.value is not None:
                         owed = True
@@ -1705,7 +1802,10 @@ class Session:
                         if replacement is None:
                             return f.value
                         try:
-                            return replacement(f.value)
+                            value = replacement(f.value)
+                            if isinstance(value, _Pending):
+                                return cast(T, await value.answer)
+                            return value
                         except Unchanged:
                             if self._plan.api_version != V3:
                                 raise self._fail(
@@ -1734,6 +1834,7 @@ class Session:
                     self._interrupt()
                 raise
             result = await action()
+            copy: Receipt[Any] | None = None
             if capability == "write":
                 if (
                     not isinstance(result, Receipt)
@@ -1755,6 +1856,11 @@ class Session:
                     if again is not None
                     else None
                 )
+            if capability != "write" or not isinstance(result, Receipt):
+                return result
+            # What the write did and the loss of its reply are one step: nothing
+            # another thread records comes between them.
+            with self._ledger:
                 if result.committed is None:
                     if self._plan.api_version != V3:
                         raise self._fail(
@@ -2233,6 +2339,24 @@ def _running_arm() -> _Arm | None:
         return None
 
 
+def _deadline(port: Port) -> float | None:
+    """When the arm's deadline passes, on the monotonic clock."""
+    return port._session._deadline
+
+
+def _stall(port: Port, error: BaseException) -> bool:
+    """Latch, from any thread, that the arm's loop was blocked past its deadline:
+    the arm ends as Infrastructure Error and not as Aborted, for the host has to
+    change. False, and no defect, when the arm has ended."""
+    session = port._session
+    with session._ledger:
+        if session._closed:
+            return False
+        session._stalled = True
+        session._fail(error)
+        return True
+
+
 async def _execute(
     scenario: Scenario, session: Session
 ) -> tuple[Mapping[str, int], tuple[Event, ...]]:
@@ -2384,6 +2508,7 @@ async def _run(
             try:
                 session._guard()
                 deadline_at = time.monotonic() + plan.deadline_ms / 1000
+                session._deadline = deadline_at
                 task = asyncio.ensure_future(_execute(scenario, session))
                 try:
                     done, _ = await asyncio.wait(
@@ -2401,8 +2526,15 @@ async def _run(
                         and isinstance(task.exception(), ExperimentStopped)
                     )
                 ):
+                    # Read before the arm is cancelled: what abandoned work
+                    # does later is no defect.
+                    stalled = session._stalled
                     await session._expire(task)
-                    outcome, issues = "Aborted", ("deadline",)
+                    if stalled:
+                        outcome, issues = "Infrastructure Error", ("infrastructure",)
+                        error = session._failure
+                    else:
+                        outcome, issues = "Aborted", ("deadline",)
                 else:
                     try:
                         observed, events = task.result()

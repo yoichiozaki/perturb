@@ -11,9 +11,12 @@ The `perturb-agents` wheel and the `Perturb`, `Perturb.Cli` and `Perturb.Extensi
 `conformance/fitness.py` compares the exported API of both SDKs and all adapters with the snapshot on every build, so an unintended change fails CI. The snapshot covers declarations, not every runtime behavior; the conformance vectors and the [compatibility corpus](#compatibility-corpus) cover behavior.
 
 Python adds `perturb.adapters.sync.scenario` for manually written synchronous
-scenarios ([ADR 0076](adr/0076-synchronous-python-agents.md)). Existing APIs,
-definitions and records are unchanged. Python's `attach` also accepts a plain
-`send` in a worker thread; the plain-tool and HTTP adapters support synchronous
+scenarios and `perturb.adapters.sync.send` for a synchronous `attach` send ([ADR 0076](adr/0076-synchronous-python-agents.md)). Existing APIs,
+definitions and records are unchanged: `attach` still calls an unwrapped `send`
+on the event loop and awaits its result. A `send` that returns
+anything but an awaitable, or raises `HarnessError`, now ends the arm as
+Infrastructure Error; it was recorded as the agent's failure, which could pass with
+`answers=False`. The plain-tool and HTTP adapters support synchronous
 tools and clients.
 
 Each runtime states the same release: the version of the newest released heading of [`CHANGELOG.md`](../CHANGELOG.md), with `-preview` in the TypeScript package until it is supported. Completing a milestone raises the SDK constants and package files of all three together with a new heading, and `conformance/fitness.py` fails when one differs ([ADR 0049](adr/0049-release-hygiene.md)). `perturb.version` in a record's manifest is that version.

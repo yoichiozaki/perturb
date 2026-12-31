@@ -1,11 +1,13 @@
 import asyncio
+import contextlib
 import contextvars
 import inspect
+import sqlite3
 import threading
 
 import http_double as http
 import pytest
-from perturb import Check, Experiment, Fault, Injected, Tool, attach, run
+from perturb import Check, Experiment, Fault, Injected, Tool, Unchanged, attach, run
 from perturb.adapters import sync
 from perturb.adapters._wire import _Bridge
 from perturb.adapters.tools import instrument, wire_tools
@@ -518,7 +520,7 @@ def test_a_deadline_abandons_a_blocked_def_tool(way):
                 environment=Environment,
                 send=send
                 if way == "async attach"
-                else lambda agent_, prompt: agent(agent_.tools),
+                else sync.send(lambda agent_, prompt: agent(agent_.tools)),
                 deadline_ms=500,
             )
             harness.invariant("Nothing changed", lambda env: True)
@@ -732,7 +734,7 @@ def test_tools_and_clients_first_built_in_a_worker_find_their_arm(fault, asynchr
         await asyncio.to_thread(work, agent, prompt)
 
     async def exercise():
-        harness = attached(send if asynchronous else work, deadline_ms=5000)
+        harness = attached(send if asynchronous else sync.send(work), deadline_ms=5000)
         # Two runs at once: each arm keeps its own session and ledger.
         return threading.get_ident(), await asyncio.gather(
             *(harness.run("go", faults=(Fault(*fault),)) for _ in range(2))
@@ -770,7 +772,9 @@ def test_a_worker_without_the_arms_context_ends_the_arm(seam):
 
     swallowed = []
     fault = Fault("model", "server_error") if seam else Fault("pay", "fail")
-    row = asyncio.run(attached(send).run("go", faults=(fault,))).run.results[0]
+    row = asyncio.run(attached(sync.send(send)).run("go", faults=(fault,))).run.results[
+        0
+    ]
     assert row.outcome == "Infrastructure Error"
     assert "found no event loop" in str(row.error)
     assert len(swallowed) == 1
@@ -798,7 +802,7 @@ def test_a_deadline_cancels_a_call_of_a_tool_first_built_in_send():
         return Late(shop, wiring)
 
     async def exercise():
-        harness = attach(build, environment=Shop, send=send, deadline_ms=500)
+        harness = attach(build, environment=Shop, send=sync.send(send), deadline_ms=500)
         harness.invariant("Nothing is paid", lambda shop: len(shop.paid), at_most=0)
         result = await harness.run("go", faults=(Fault("block", "fail"),))
         release.set()
@@ -919,3 +923,237 @@ def test_nested_and_successive_arms_each_name_their_own_loop_and_task():
     # Two loops of nested runs and the one that ran both outer experiments.
     assert len({id(arm.task) for arm in arms}) == len(arms) == 8
     assert len({id(arm.loop) for arm in arms}) == 3
+
+
+@pytest.mark.parametrize("fault", ["replace", "response_loss"])
+def test_a_def_tool_shares_a_sqlite_connection_with_its_probe_and_fixture(fault):
+    faults = {
+        "replace": Fault("lookup", "replace", value="stale"),
+        "response_loss": Fault("pay", "response_loss"),
+    }
+    answers = []
+
+    def scenario(session):
+        # sqlite3 refuses a connection outside the thread that opened it.
+        with contextlib.closing(sqlite3.connect(":memory:")) as db:
+            db.execute("create table payments (order_id text)")
+
+            def count():
+                return db.execute("select count(*) from payments").fetchone()[0]
+
+            def lookup(order_id: str) -> str:
+                return f"{count()} paid"
+
+            def pay(order_id: str) -> str:
+                db.execute("insert into payments values (?)", (order_id,))
+                return "paid"
+
+            lookup, pay = instrument(
+                session,
+                [lookup, pay],
+                commits={"pay": count},
+                fixtures={"lookup": lambda label, args: f"{label}: {count() - 1} paid"},
+            )
+            try:
+                pay("order-1")
+            except Injected as error:
+                answers.append(error.kind)
+            answers.append(lookup("order-1"))
+            return {"done": count()}
+
+    result = execute((faults[fault],), sync.scenario(scenario))
+    assert [r.outcome for r in result.results] == ["Passed", "Passed"], [
+        r.error for r in result.results
+    ]
+    assert all(
+        [e.name for e in r.events if e.kind == "commit"] == ["pay"]
+        for r in result.results
+    )
+    assert (
+        answers
+        == {
+            "replace": ["1 paid", "stale: 0 paid"],
+            "response_loss": ["1 paid", "response_loss", "1 paid"],
+        }[fault]
+    )
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("awaitable", [False, True])
+def test_probes_and_fixtures_run_where_their_tool_does(asynchronous, awaitable):
+    ran = []
+
+    def seen(name, value):
+        ran.append((name, "start", threading.get_ident()))
+        if not awaitable:
+            return value
+
+        async def answer():
+            await asyncio.sleep(0)
+            ran.append((name, "await", threading.get_ident()))
+            return value
+
+        return answer()
+
+    def wired(session):
+        ledger = []
+        make = toolbox if asynchronous else blocking_toolbox
+        return instrument(
+            session,
+            make(ledger),
+            commits={"pay": lambda: seen("probe", len(ledger))},
+            # An async tool's fixture answers at once; it is never awaited.
+            fixtures={
+                "lookup": lambda label, args: (
+                    seen("fixture", label)
+                    if not (asynchronous and awaitable)
+                    else label
+                )
+            },
+        )
+
+    async def on_loop(session):
+        lookup, pay, _ = wired(session)
+        await pay("order-1", 5)
+        answers.append(await lookup("order-1"))
+        return {"done": 1}
+
+    def in_worker(session):
+        workers.add(threading.get_ident())
+        lookup, pay, _ = wired(session)
+        pay("order-1", 5)
+        answers.append(lookup("order-1"))
+        return {"done": 1}
+
+    answers, workers = [], set()
+    result = execute(
+        (Fault("lookup", "replace", value="stale"),),
+        on_loop if asynchronous else sync.scenario(in_worker),
+    )
+    assert result.passed, [r.error for r in result.results]
+    assert [sum(e.kind == "commit" for e in r.events) for r in result.results] == [1, 1]
+    assert answers == [{"order_id": "order-1", "status": "paid"}, "stale"]
+    loop = {threading.get_ident()}
+    assert {t for _, phase, t in ran if phase == "start"} == (
+        loop if asynchronous else workers
+    )
+    assert workers.isdisjoint(loop)
+    awaited = [(name, t) for name, phase, t in ran if phase == "await"]
+    assert {t for _, t in awaited} == (loop if awaitable else set())
+    assert [name for name, _ in awaited] == (
+        ["probe"] * 4 + ["fixture"] * (not asynchronous) if awaitable else []
+    )
+
+
+@pytest.mark.parametrize("seam", ["before", "after", "settled", "fixture"])
+def test_a_deadline_abandons_a_blocked_probe_or_fixture(seam):
+    started, release, finished = (threading.Event() for _ in range(3))
+    raised, ran = [], []
+
+    def block():
+        started.set()
+        release.wait(5)
+        finished.set()
+        return 0
+
+    def probe():
+        return block() if seam == "before" or ran else 0
+
+    def lookup() -> str:
+        ran.append("lookup")
+        return "real"
+
+    def pay() -> str:
+        ran.append("pay")
+        if seam == "settled":
+            raise Gateway("502")
+        return "paid"
+
+    def scenario(session):
+        lookup_, pay_ = instrument(
+            session,
+            [lookup, pay],
+            commits={"pay": probe},
+            fixtures={"lookup": lambda label, args: block()},
+        )
+        try:
+            (lookup_ if seam == "fixture" else pay_)()
+        except BaseException as error:
+            raised.append(error)
+            raise
+        return {"done": 1}
+
+    async def exercise():
+        plan = Experiment(
+            "tools",
+            "tools",
+            "A blocked probe or fixture does not pass.",
+            (Fault("lookup", "replace", value="stale"),),
+            (Check("min", "done", 1),),
+            deadline_ms=300,
+        )
+        result = await run(
+            plan, sync.scenario(scenario), target="tools", operations=OPERATIONS
+        )
+        # The loop kept running: the arm ended while the thread was blocked.
+        assert started.is_set() and not finished.is_set()
+        row = result.results[1 if seam == "fixture" else 0]
+        assert (row.outcome, row.issues) == ("Aborted", ("deadline",))
+        release.set()
+        assert await asyncio.to_thread(finished.wait, 5)
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        release.set()
+    assert [type(error) for error in raised] == [asyncio.CancelledError]
+    assert ran == {"before": [], "fixture": ["lookup"]}.get(seam, ["pay"])
+
+
+@pytest.mark.parametrize("awaitable", [False, True])
+@pytest.mark.parametrize("seam", ["probe", "fixture", "unchanged"])
+def test_a_def_tools_failing_probe_or_fixture_is_not_hidden(seam, awaitable):
+    error = Unchanged() if seam == "unchanged" else LookupError("mine")
+
+    def fail(*_):
+        async def later():
+            raise error
+
+        if awaitable:
+            return later()
+        raise error
+
+    def scenario(session):
+        lookup, pay, _ = instrument(
+            session,
+            blocking_toolbox([]),
+            commits={"pay": fail},
+            fixtures={"lookup": fail},
+        )
+        try:
+            answers.append(pay("order-1", 5) if seam == "probe" else lookup("order-1"))
+        except LookupError as caught:
+            answers.append(caught)
+        return {"done": 1}
+
+    answers = []
+    plan = Experiment(
+        "tools",
+        "tools",
+        "A failing probe or fixture does not pass.",
+        (Fault("lookup", "replace", value="stale"),),
+        (Check("min", "done", 1),),
+        api_version=V3,
+        deadline_ms=5000,
+    )
+    row = asyncio.run(
+        run(plan, sync.scenario(scenario), target="tools", operations=OPERATIONS)
+    ).results[0 if seam == "probe" else 1]
+    if seam == "unchanged":
+        # The replacement changed nothing, so the real read answered.
+        assert row.outcome == "Not Exercised"
+        assert answers[1] == answers[0] == {"order_id": "order-1", "status": "open"}
+        assert [e.exposure for e in row.events if e.kind == "inject"] == ["ineffective"]
+    else:
+        assert row.outcome == "Infrastructure Error"
+        assert row.error is error and answers[-1] is error

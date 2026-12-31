@@ -14,6 +14,7 @@ import pytest
 from perturb import Check, Experiment, Fault, Tool, attach, run
 from perturb.adapters.scripted import ScriptedModel, ToolCall
 from perturb.adapters.sync import scenario
+from perturb.adapters.sync import send as sync_send
 from perturb.adapters.transport import (
     INTERVENTIONS,
     PROPOSAL_INTERVENTIONS,
@@ -706,7 +707,7 @@ def test_wire_model_faults_a_synchronous_agent():
         env_answers.append(seen)
 
     env_answers = []
-    harness = attach(build, environment=World, send=send)
+    harness = attach(build, environment=World, send=sync_send(send))
     harness.invariant("Answered", lambda env: True)
     result = asyncio.run(harness.run("hi", faults=(Fault("model", "rate_limit"),)))
     assert [row.outcome for row in result.run.results] == ["Passed", "Passed"]

@@ -12,7 +12,6 @@ from the record, without the host.
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 import re
 import time
@@ -412,7 +411,7 @@ def _fixture(
 
 
 Factory = Callable[[E, Wiring[E]], A | Awaitable[A]]
-Send = Callable[[A, str], object]
+Send = Callable[[A, str], Awaitable[object]]
 Instrument = Callable[[A, Wiring[E]], None]
 
 
@@ -1357,10 +1356,16 @@ class Harness(Generic[E, A]):
                 if self._instrument is not None:
                     self._instrument(agent, wiring)
                 try:
-                    if inspect.iscoroutinefunction(self._send):
-                        await _value(self._send(agent, prompt))
-                    else:
-                        await _value(await asyncio.to_thread(self._send, agent, prompt))
+                    answer = self._send(agent, prompt)
+                    if not inspect.isawaitable(answer):
+                        raise HarnessError(
+                            "send must return an awaitable; wrap a synchronous one "
+                            "in perturb.adapters.sync.send"
+                        )
+                    await answer
+                except HarnessError:
+                    # The host's defect, not the agent's behavior.
+                    raise
                 except Exception as error:
                     # A fault the agent did not handle fails the arm as
                     # unhandled, however a framework wrapped it.
@@ -1462,7 +1467,8 @@ def attach(
     :func:`perturb.adapters.transport.wire_model` and plain tool functions with
     :func:`perturb.adapters.tools.wire_tools`, unless a framework adapter's
     ``instrument`` wires them. ``send(agent, prompt)`` runs
-    one request; a synchronous send runs in a context-preserving worker thread.
+    one request on the event loop and returns an awaitable; wrap a synchronous one
+    in :func:`perturb.adapters.sync.send` to run it in a worker thread.
     ``commits`` gives each tool that writes a probe that reads the
     version of the system of record; ``reads`` names tools that only read;
     ``stale`` gives a read the stale answer it returns under a ``replace``

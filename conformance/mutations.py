@@ -322,10 +322,41 @@ def _caught(verify, caught):
 
 def check():
     cases = [
+        # Each arm of a synchronous scenario or send has a daemon thread of its own
+        # (#90): not the loop's thread, and not one of the shared executor's.
         (
             "adapters/sync.py",
-            "result = await asyncio.to_thread(fn, session)",
-            "result = fn(session)",
+            '    threading.Thread(target=job.run, name="perturb-sync", daemon=True).start()\n',
+            "    job.run()\n",
+        ),
+        (
+            "adapters/sync.py",
+            '    threading.Thread(target=job.run, name="perturb-sync", daemon=True).start()\n',
+            "    asyncio.get_running_loop().run_in_executor(None, job.run)\n",
+        ),
+        (
+            "adapters/sync.py",
+            'name="perturb-sync", daemon=True',
+            'name="perturb-sync", daemon=False',
+        ),
+        # A function whose work never ran is refused, and so is a send that did not
+        # opt in to the worker: neither is the agent's own failure.
+        (
+            "adapters/sync.py",
+            "        if _unfinished(result):\n            raise TypeError(",
+            "        if False:\n            raise TypeError(",
+        ),
+        (
+            "adapters/sync.py",
+            "        if _unfinished(result):\n            raise HarnessError(",
+            "        if False:\n            raise HarnessError(",
+        ),
+        ("adapters/sync.py", "            inspect.isgeneratorfunction,\n", ""),
+        ("adapters/sync.py", "            inspect.isasyncgenfunction,\n", ""),
+        (
+            "harness.py",
+            "                    if not inspect.isawaitable(answer):\n",
+            "                    if False:\n",
         ),
         # The bridge of the def tools (#90): the worker finds the arm's loop, a call
         # on the loop's thread and a nested or lazy one latch a defect, the body
@@ -405,10 +436,116 @@ def check():
             "        if here is not None and here.loop is arm.loop:\n            raise",
             "        if False:\n            raise",
         ),
+        # A loop blocked by its own worker is a defect at the deadline (#90), and
+        # a busy loop, a long call or an ended arm is not.
+        (
+            "adapters/_wire.py",
+            "        if self._beat.is_set():\n            self._ask()",
+            "        if False:\n            self._ask()",
+        ),
+        (
+            "adapters/_wire.py",
+            "            and now >= self._deadline\n",
+            "            and True\n",
+        ),
+        (
+            "adapters/_wire.py",
+            "            and now - self._asked >= _GRACE\n",
+            "            and False\n",
+        ),
+        (
+            "adapters/_wire.py",
+            "        if not _stall(self._port, defect):\n",
+            "        if False:\n",
+        ),
+        (
+            "adapters/_wire.py",
+            "                        caller.abandoned = True\n",
+            "                        pass\n",
+        ),
+        (
+            "adapters/_wire.py",
+            "            if answer.set_running_or_notify_cancel():\n",
+            "            if True:\n",
+        ),
+        (
+            "engine.py",
+            "        if session._closed:\n            return False\n        session._stalled = True\n",
+            "        session._stalled = True\n",
+        ),
+        (
+            "engine.py",
+            "                    if stalled:\n",
+            "                    if False:\n",
+        ),
+        # Threads of one arm record under its ledger, which no host code holds, and
+        # a report that the arm's end overtakes is a defect.
+        (
+            "engine.py",
+            "self._ledger = threading.RLock()",
+            'self._ledger = __import__("contextlib").nullcontext()',
+        ),
+        (
+            "engine.py",
+            "            # The arm can end while the stop callback runs.\n            self._check_active()\n",
+            "",
+        ),
+        ("engine.py", "loop.call_soon_threadsafe(child.cancel)", "child.cancel()"),
+        (
+            "evidence.py",
+            "            fact._validate(self._validate)\n            with session._ledger:\n                session._check_active()\n",
+            "            with session._ledger:\n                session._check_active()\n                fact._validate(self._validate)\n",
+        ),
+        # An unwrapped send stays on the event loop.
         (
             "harness.py",
-            "await _value(await asyncio.to_thread(self._send, agent, prompt))",
-            "await _value(self._send(agent, prompt))",
+            "                    answer = self._send(agent, prompt)\n",
+            "                    import asyncio\n\n"
+            "                    answer = await asyncio.to_thread(self._send, agent, prompt)\n",
+        ),
+        # The probe and fixture of a def tool run where its body does, and what
+        # they return is awaited on the loop.
+        (
+            "adapters/tools.py",
+            "observed = probe if caller is None else lambda: _hosted(caller, probe)",
+            "observed = probe",
+        ),
+        (
+            "adapters/tools.py",
+            "                    if caller is None:\n"
+            "                        return fixture(label, arguments)\n",
+            "                    if True:\n"
+            "                        return fixture(label, arguments)\n",
+        ),
+        (
+            "adapters/tools.py",
+            "    return await value if inspect.isawaitable(value) else value\n",
+            "    return value\n",
+        ),
+        (
+            "adapters/tools.py",
+            "    value = await caller.run(body)\n",
+            "    value = body()\n",
+        ),
+        (
+            "adapters/tools.py",
+            "await _settled(observed, before)",
+            "await _settled(probe, before)",
+        ),
+        (
+            "adapters/tools.py",
+            "await _changed(port, observed, before)",
+            "await _changed(port, probe, before)",
+        ),
+        (
+            "adapters/tools.py",
+            "await _observe(port, observed)",
+            "await _observe(port, probe)",
+        ),
+        (
+            "engine.py",
+            "return cast(T, await value.answer)",
+            "return cast(T, value.answer)",
         ),
         (
             "semantic_search.py",
@@ -1372,7 +1509,13 @@ def check():
         ("engine.py", "call=call if call in self._running else 0,", "call=call,"),
         ("engine.py", "        self._running.add(call)\n", ""),
         ("engine.py", "            self._running.discard(call)\n", ""),
-        ("evidence.py", "                or fact.call != 0\n", ""),
+        (
+            "evidence.py",
+            " or fact.anchor != 0 or fact.call != 0:\n"
+            '                raise ValueError("Expected at most 64',
+            " or fact.anchor != 0:\n"
+            '                raise ValueError("Expected at most 64',
+        ),
         (
             "obligations.py",
             "tuple(replace(f, call=0) for f in facts),",
@@ -2176,20 +2319,9 @@ def check():
         ),
         (
             "engine.py",
-            "        if self._held:\n"
-            "            # The late requests due at this call complete before it, and\n"
-            "            # before the outage transitions of its window.\n"
-            "            await self._due()\n"
-            "            if len(self._events) > 2028:\n"
-            "                self._capped = True\n"
-            "                self.stop()\n"
-            "        self._transitions(self._schedule.entering())\n",
+            "        if self._held:\n            # The late requests due",
             "        self._transitions(self._schedule.entering())\n"
-            "        if self._held:\n"
-            "            await self._due()\n"
-            "            if len(self._events) > 2028:\n"
-            "                self._capped = True\n"
-            "                self.stop()\n",
+            "        if self._held:\n            # The late requests due",
         ),
         (
             "reporting.py",

@@ -1186,6 +1186,7 @@
     "adapters.scripted.Turn.called": "def called(self, tool: str) -> int",
     "adapters.scripted.Turn.last": "@property\ndef last(self) -> tuple[str, str] | None",
     "adapters.sync.scenario": "def scenario(fn: Callable[[Session], dict[str, int]]) -> Scenario",
+    "adapters.sync.send": "def send(fn: Callable[[AgentT, str], object]) -> Callable[[AgentT, str], Awaitable[object]]",
     "adapters.tools.instrument": "def instrument(session: Session, tools: Iterable[Tool], *, commits: Mapping[str, Probe] | None=None, fixtures: Mapping[str, Fixture] | None=None, agent: str='agent') -> list[Tool]",
     "adapters.tools.wire_tools": "def wire_tools(wiring: Wiring[Any], functions: Iterable[Tool], *, agent: str | None=None) -> list[Tool]",
     "adapters.transport.AsyncTransport.aclose": "async def aclose(self) -> None",
