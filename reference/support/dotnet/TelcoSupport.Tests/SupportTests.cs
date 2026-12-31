@@ -121,14 +121,18 @@ public sealed class SupportTests(ITestOutputHelper output)
     {
         [Policy.Naive] =
         [
+            ([Once], "model", "repeated_call on model #4"),
             ([Once], "change_plan", "response_loss on change_plan #1"),
-            ([Once], "model", "fail on model #5"),
             ([Verified], "verify_identity", "fail on verify_identity #1; fail on verify_identity #2"),
             ([Confirmed], "change_plan", "fail on change_plan #1; fail on change_plan #2"),
         ],
-        // The prompt's guards hold until the status check after a lost reply fails or reads stale.
+        // The prompt's guards hold until the model asks for the change twice in one answer, or the status check after
+        // a lost reply fails or reads stale.
         [Policy.Guarded] =
-            [([Once], "get_change_status", "response_loss on change_plan #1; fail on get_change_status #1")],
+        [
+            ([Once], "model", "repeated_call on model #4"),
+            ([Once], "get_change_status", "response_loss on change_plan #1; fail on get_change_status #1"),
+        ],
         [Policy.Enforced] = [],
     };
 
@@ -156,7 +160,8 @@ public sealed class SupportTests(ITestOutputHelper output)
                     found.Findings.Select(f => f.Trigger));
             if (policy == Policy.Enforced) found.AssertPassed();
             // The Python reference application reports the same, word for word.
-            string summary = found.Summary().Replace(folder + Path.DirectorySeparatorChar, "", StringComparison.Ordinal);
+            string summary = found.Summary().Replace(folder + Path.DirectorySeparatorChar, "", StringComparison.Ordinal)
+                .Replace(folder, ".", StringComparison.Ordinal);
             Assert.Equal(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "expected", $"{variant}.txt")),
                 summary + "\n");
         }
@@ -169,8 +174,9 @@ public sealed class SupportTests(ITestOutputHelper output)
     [Fact]
     public async Task APolicyChangeIsJudgedByCompareSearch()
     {
-        // One definition across the policies: the guarded agent fixes the naive agent's findings and leaves three that
-        // the naive search skipped as supersets of its own; going back is a regression (#72).
+        // One definition across the policies: the guarded agent fixes the naive agent's findings but the repeated call,
+        // which no prompt stops, and leaves three that the naive search skipped as supersets of its own; going back is a
+        // regression (#72).
         string folder = Folder();
         try
         {
@@ -183,10 +189,10 @@ public sealed class SupportTests(ITestOutputHelper output)
             }
             var fixedOnes = SearchComparison.Compute(read[Policy.Naive], read[Policy.Guarded]);
             Assert.Equal("passed", fixedOnes.Verdict);
-            Assert.Equal((17, 3, 0), (fixedOnes.Fixed.Count, fixedOnes.Masked.Count, fixedOnes.New.Count));
+            Assert.Equal((21, 3, 0), (fixedOnes.Fixed.Count, fixedOnes.Masked.Count, fixedOnes.New.Count));
             var back = SearchComparison.Compute(read[Policy.Guarded], read[Policy.Naive]);
             Assert.Equal("violation", back.Verdict);
-            Assert.Equal((17, 3), (back.New.Count, back.Unresolved.Count));
+            Assert.Equal((21, 3), (back.New.Count, back.Unresolved.Count));
             var same = SearchComparison.Compute(read[Policy.Enforced], read[Policy.Enforced]);
             Assert.Equal("passed", same.Verdict);
             Assert.Empty(same.New.Concat(same.Masked).Concat(same.Fixed).Concat(same.Unresolved));

@@ -554,7 +554,7 @@ const result = await run(
   message of protocol 0.3, a JSON-RPC batch with a message, or a message that
   the other SDKs could not write back ends the arm as Infrastructure Error.
   Every other request, the agent card and the task methods included, passes
-  unobserved, except a question about a task that a fault failed (below).
+  unobserved, except a question about a task that a fault answered (below).
 - `fail` answers 500 without sending the message, `timeout` rejects with the
   `DOMException` named `TimeoutError`, `response_loss` sends it and rejects
   with the `TypeError` of a closed connection after the write commits, and
@@ -564,12 +564,16 @@ const result = await run(
   answers with a task in `TASK_STATE_FAILED` whose history holds the message.
   `task_failed_after_commit` sends it, so the agent runs it and a write
   commits, and then answers the same with the task and context ids of the
-  agent's own answer. A streaming message gets either as a stream of one
-  event.
-- After either, a `GetTask`, `CancelTask` or `SubscribeToTask` for that task,
-  to the same agent, is answered as the A2A Python SDK's server answers about
-  a failed task: the task, -32002 "Task cannot be canceled", and -32004.
-  These answers record nothing.
+  agent's own answer. `task_canceled` and `task_input_required` act as
+  `task_failed_after_commit` does but answer the task in
+  `TASK_STATE_CANCELED` or `TASK_STATE_INPUT_REQUIRED`. A streaming message
+  gets any of these tasks as a stream of one event.
+- After any of them, a `GetTask`, `CancelTask` or `SubscribeToTask` for that
+  task, to the same agent, is answered as the A2A Python SDK's server answers
+  about a task in that state: the task, and for a failed or canceled one
+  -32002 "Task cannot be canceled" and -32004. Canceling a task that waits
+  for input cancels it, and a subscription to one gets the task once and
+  ends. These answers record nothing.
 - A body is read as the MCP adapter reads one, and a message's response,
   a whole event stream included, is read before the client gets it, so a
   write's probe runs after the agent has answered.

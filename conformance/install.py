@@ -129,8 +129,10 @@ def scaffolds(runtime, cli, scripts, root, check):
     """``perturb init --agent`` from the installed command line, then the host it
     writes: the plain toy agent's lines, which both languages must print alike,
     and in .NET the Microsoft.Extensions.AI one against the packaged adapter. The
-    main variant is accepted and gated; the broken one fails the gate with one
-    new finding, which reproduces (ADR 0057)."""
+    main variant is accepted and gated; the broken one fails the gate with its new
+    findings, the first of which reproduces (ADR 0057). On the model seam the
+    broken agent also refunds twice when its model asks for the refund twice in
+    one answer, which the main one's idempotent refund absorbs."""
     agents = ("plain",) if runtime == "python" else ("plain", "extensions-ai")
     printed = []
     for agent in agents:
@@ -160,10 +162,15 @@ def scaffolds(runtime, cli, scripts, root, check):
         ]
         if agent == "plain":
             printed += outputs
-        gated = b"  new finding-1: response_loss on issue_refund #1 by refunds"
-        assert gated in outputs[4], outputs[4]
+        new = ["response_loss on issue_refund #1"]
+        if agent != "plain":
+            new.insert(0, "repeated_call on model #2")
+        for index, finding in enumerate(new, 1):
+            gated = f"  new finding-{index}: {finding} by refunds".encode()
+            assert gated in outputs[4], outputs[4]
         junit = (folder / "b/changes/refund/changes.xml").read_text(encoding="utf-8")
-        assert 'tests="2" failures="1"' in junit, junit
+        counts = f'tests="{len(new) + 1}" failures="{len(new)}"'
+        assert counts in junit, junit
         print(runtime, agent, "scaffold: main accepted and gated, broken gated out")
     return printed
 

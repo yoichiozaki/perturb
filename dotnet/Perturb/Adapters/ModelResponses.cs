@@ -1527,6 +1527,85 @@ internal static class ModelResponses
         return [.. blocks.Take(end), .. copies, .. blocks.Skip(end)];
     }
 
+    /// <summary>A function call as a client states it again: its call id, name and arguments.</summary>
+    internal sealed record StatedCall(string CallId, string Name, string Arguments)
+    {
+        public JsonObject Item() => new()
+        {
+            ["type"] = "function_call",
+            ["call_id"] = CallId,
+            ["name"] = Name,
+            ["arguments"] = Arguments,
+        };
+    }
+
+    /// <summary>
+    /// The function calls a rewritten Responses answer states whose call id is another stated call's with
+    /// <c>_perturb</c> after it: the copies repeated_call added (ADR 0071). A stream states its calls in its done items
+    /// and its final responses.
+    /// </summary>
+    internal static List<StatedCall> Copies(string? mediaType, byte[] body)
+    {
+        List<JsonNode?> items = [];
+        if ((mediaType ?? "").Trim().ToLowerInvariant() == "application/json")
+            items.AddRange(OutputList(Object(Read(Json(body)))));
+        else
+            foreach (var block in Split(StrictUtf8.GetString(body)).Select(text => new Block(text)))
+            {
+                if (block.Data is not { } data) continue;
+                if (block.Type == "response.output_item.done") items.Add(data["item"]);
+                else if (block.Type is "response.completed" or "response.incomplete" &&
+                    data["response"] is JsonObject response && response["output"] is JsonArray output)
+                    items.AddRange(output);
+            }
+        var calls = items.OfType<JsonObject>().Where(item => IsFunctionCall(item))
+            .Select(item => (Id: Text(item["call_id"]), Name: Text(item["name"]), Arguments: Text(item["arguments"])))
+            .Where(call => call is { Id: not null, Name: not null, Arguments: not null })
+            .Select(call => new StatedCall(call.Id!, call.Name!, call.Arguments!)).ToList();
+        var ids = calls.Select(call => call.CallId).ToHashSet(StringComparer.Ordinal);
+        List<StatedCall> found = [];
+        foreach (var call in calls)
+            if (call.CallId.EndsWith(Copy, StringComparison.Ordinal) && ids.Contains(call.CallId[..^Copy.Length]) &&
+                !found.Contains(call))
+                found.Add(call);
+        return found;
+    }
+
+    /// <summary>
+    /// A Responses request body whose input answers a copy without stating it, as a client that continues a stored
+    /// response sends it, with each such copy stated before the first output that answers it or the call it copies;
+    /// null when the body is not a JSON object with an input list, or no copy is missing (ADR 0071).
+    /// </summary>
+    internal static byte[]? Restated(byte[] body, IReadOnlyList<StatedCall> copies)
+    {
+        JsonNode? document;
+        try
+        {
+            document = Read(Json(body));
+        }
+        catch (Exception e) when (e is JsonException or FormatException or DecoderFallbackException or
+            InvalidOperationException)
+        {
+            return null;
+        }
+        if (document is not JsonObject request || request["input"] is not JsonArray items) return null;
+        static bool Answering(JsonNode? item, params string[] ids) => item is JsonObject output &&
+            Text(output["type"]) == "function_call_output" && Text(output["call_id"]) is { } id && ids.Contains(id);
+        var original = items.ToList();
+        var stated = original.Where(IsFunctionCall).Select(item => Text(item!["call_id"])).OfType<string>()
+            .ToHashSet(StringComparer.Ordinal);
+        var inserted = false;
+        foreach (var copy in copies)
+        {
+            if (stated.Contains(copy.CallId) || !original.Any(item => Answering(item, copy.CallId))) continue;
+            var called = copy.CallId[..^Copy.Length];
+            var at = items.Select((item, n) => (item, n)).First(pair => Answering(pair.item, copy.CallId, called)).n;
+            items.Insert(at, copy.Item());
+            inserted = true;
+        }
+        return inserted ? Encoding.UTF8.GetBytes(Write(request)) : null;
+    }
+
     // Each choice with text has no content and the refusal instead.
     private static JsonObject RefusedCompletion(JsonObject document)
     {

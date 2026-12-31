@@ -1,5 +1,5 @@
 {
-  "description": "Virtual time for the members of a gather (perturb.dev/v3alpha1, ADR 0065). Every run starts from definition and applies changes (a null value removes the field); its members run at once in one session.gather, member i (from 1) as agent mi, each interpreting its script against the target concurrent with the operations given: sleep waits on the arm's clock, loop waits 1 ms that many times, call and write make the call (a write commits), slow makes a call of slow whose action waits that many ms on the clock, and an injected signal is caught. The metric calls counts the calls of all members. A run states its verdict and results; its forgeries are edits to its record that every reader refuses.",
+  "description": "Virtual time for the members of a gather (perturb.dev/v3alpha1, ADR 0065). Every run starts from definition and applies changes (a null value removes the field); its members run at once in one session.gather, member i (from 1) as agent mi, each interpreting its script against the target concurrent with the operations given: sleep waits on the arm's clock, loop waits 1 ms that many times, call and write make the call (a write commits), slow makes a call of slow whose action waits that many ms on the clock, mark records that mark, and an injected signal is caught. The metric calls counts the calls of all members. A run states its verdict and results; its forgeries are edits to its record that every reader refuses.",
   "definition": {
     "apiVersion": "perturb.dev/v3alpha1",
     "name": "concurrent",
@@ -1442,6 +1442,138 @@
           ]
         }
       ]
+    },
+    {
+      "name": "mark-before-the-call",
+      "changes": {
+        "domains": {
+          "service": [
+            "b"
+          ]
+        },
+        "faults": [
+          {
+            "operation": "a",
+            "kind": "defer"
+          },
+          {
+            "operation": "a",
+            "kind": "delay",
+            "ms": 10
+          },
+          {
+            "kind": "outage",
+            "domain": "service",
+            "after": "M"
+          }
+        ]
+      },
+      "members": [
+        [
+          [
+            "call",
+            "a"
+          ]
+        ],
+        [
+          [
+            "mark",
+            "M"
+          ]
+        ]
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "mark",
+              "name": "M",
+              "agent": "m2",
+              "rule": 0,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "a",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Not Exercised",
+          "issues": [
+            "unexposed-1",
+            "miss-3"
+          ],
+          "metrics": {
+            "calls": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "mark",
+              "name": "M",
+              "agent": "m2",
+              "rule": 0,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "outage",
+              "name": "service",
+              "agent": "perturb",
+              "rule": 3,
+              "time": 0
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "a",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 4,
+              "kind": "inject",
+              "name": "defer",
+              "agent": "m1",
+              "rule": 1,
+              "call": 3,
+              "stop": false,
+              "exposure": "ineffective",
+              "time": 0
+            },
+            {
+              "seq": 5,
+              "kind": "inject",
+              "name": "delay",
+              "agent": "m1",
+              "rule": 2,
+              "call": 3,
+              "stop": false,
+              "exposure": "applied",
+              "time": 0
+            }
+          ]
+        }
+      ]
     }
   ],
   "forgeries": [
@@ -1614,6 +1746,78 @@
             "verdict"
           ],
           "value": "passed"
+        }
+      ]
+    },
+    {
+      "name": "deferral-applied-by-an-early-mark",
+      "run": "mark-before-the-call",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "events"
+          ],
+          "value": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "defer",
+              "agent": "m1",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "applied",
+              "time": 0
+            },
+            {
+              "seq": 3,
+              "kind": "mark",
+              "name": "M",
+              "agent": "m2",
+              "rule": 0,
+              "time": 0
+            },
+            {
+              "seq": 4,
+              "kind": "outage",
+              "name": "service",
+              "agent": "perturb",
+              "rule": 3,
+              "time": 0
+            },
+            {
+              "seq": 5,
+              "kind": "inject",
+              "name": "delay",
+              "agent": "m1",
+              "rule": 2,
+              "call": 1,
+              "stop": false,
+              "exposure": "applied",
+              "time": 0
+            }
+          ]
+        },
+        {
+          "path": [
+            "results",
+            1,
+            "issues"
+          ],
+          "value": [
+            "miss-3"
+          ]
         }
       ]
     }

@@ -1,5 +1,5 @@
 {
-  "about": "What the repeated_call fault of FaultTransport, FaultHttpHandler and faultFetch makes of a real model response: it adds a copy of each answer's first function call, with _perturb after its ids, so the client runs it twice. The adapter test suites of Python, .NET and TypeScript serve each body, apply the fault, and compare the result with 'rewritten' after parsing both: JSON for application/json, server-sent events for text/event-stream, text otherwise. A body, event data or argument text given as a string is sent or compared as that text. Parsing reads JSON as Python's json.loads does. Every choice, tool call and output index the rule reads is an integer; any other is not the API's result. A null 'rewritten' means the arm ends as Infrastructure Error, even when the host swallows the exception; 'exposure' says whether the fault changed what the client parses (ADR 0068).",
+  "about": "What the repeated_call fault of FaultTransport, FaultHttpHandler and faultFetch makes of a real model response: it adds a copy of each answer's first function call, with _perturb after its ids, so the client runs it twice. The adapter test suites of Python, .NET and TypeScript serve each body, apply the fault, and compare the result with 'rewritten' after parsing both: JSON for application/json, server-sent events for text/event-stream, text otherwise. A body, event data or argument text given as a string is sent or compared as that text. Parsing reads JSON as Python's json.loads does. Every choice, tool call and output index the rule reads is an integer; any other is not the API's result. A null 'rewritten' means the arm ends as Infrastructure Error, even when the host swallows the exception; 'exposure' says whether the fault changed what the client parses (ADR 0068). Each step of 'then' is a later request of the same arm to the case's path, its body given as JSON or, as a string, as that text, sent after the answer with the fault on the first model call only; the server must receive its 'request' in the control arm and its 'forwarded' in the treatment arm, compared as the bodies are: a request to the Responses API whose input answers a function call repeated_call added to an earlier answer, without stating it, gets that call stated before its first answer, as a client that continues a stored response cannot (ADR 0071).",
   "kind": "repeated_call",
   "cases": [
     {
@@ -93,7 +93,44 @@
           "total_tokens": 14
         }
       },
-      "exposure": "applied"
+      "exposure": "applied",
+      "then": [
+        {
+          "about": "A copy in a Chat Completions answer is not remembered: a client resends the whole conversation, the copy included.",
+          "request": {
+            "model": "m",
+            "previous_response_id": "resp_1",
+            "input": [
+              {
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": "{\"order\": 7}"
+              },
+              {
+                "type": "function_call_output",
+                "call_id": "call_1_perturb",
+                "output": "{\"order\": 7}"
+              }
+            ]
+          },
+          "forwarded": {
+            "model": "m",
+            "previous_response_id": "resp_1",
+            "input": [
+              {
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": "{\"order\": 7}"
+              },
+              {
+                "type": "function_call_output",
+                "call_id": "call_1_perturb",
+                "output": "{\"order\": 7}"
+              }
+            ]
+          }
+        }
+      ]
     },
     {
       "name": "chat-legacy-call",
@@ -1035,7 +1072,207 @@
           "total_tokens": 14
         }
       },
-      "exposure": "applied"
+      "exposure": "applied",
+      "then": [
+        {
+          "about": "A request that continues the stored answer and answers both calls states the copy before the first answer, as the service would hold it had the model asked twice.",
+          "request": {
+            "model": "m",
+            "previous_response_id": "resp_1",
+            "input": [
+              {
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": "{\"order\": 7}"
+              },
+              {
+                "type": "function_call_output",
+                "call_id": "call_1_perturb",
+                "output": "{\"order\": 7}"
+              }
+            ]
+          },
+          "forwarded": {
+            "model": "m",
+            "previous_response_id": "resp_1",
+            "input": [
+              {
+                "type": "function_call",
+                "call_id": "call_1_perturb",
+                "name": "lookup",
+                "arguments": "{}"
+              },
+              {
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": "{\"order\": 7}"
+              },
+              {
+                "type": "function_call_output",
+                "call_id": "call_1_perturb",
+                "output": "{\"order\": 7}"
+              }
+            ]
+          }
+        },
+        {
+          "about": "The copy is stated before the first output that answers it or the call it copies, wherever that is in the input.",
+          "request": {
+            "model": "m",
+            "previous_response_id": "resp_1",
+            "input": [
+              {
+                "type": "message",
+                "role": "user",
+                "content": "and again"
+              },
+              {
+                "type": "function_call_output",
+                "call_id": "call_1_perturb",
+                "output": "{\"order\": 7}"
+              },
+              {
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": "{\"order\": 7}"
+              }
+            ]
+          },
+          "forwarded": {
+            "model": "m",
+            "previous_response_id": "resp_1",
+            "input": [
+              {
+                "type": "message",
+                "role": "user",
+                "content": "and again"
+              },
+              {
+                "type": "function_call",
+                "call_id": "call_1_perturb",
+                "name": "lookup",
+                "arguments": "{}"
+              },
+              {
+                "type": "function_call_output",
+                "call_id": "call_1_perturb",
+                "output": "{\"order\": 7}"
+              },
+              {
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": "{\"order\": 7}"
+              }
+            ]
+          }
+        },
+        {
+          "about": "An input that states the copy, as a client that resends the conversation does, passes unchanged.",
+          "request": {
+            "model": "m",
+            "store": false,
+            "input": [
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "lookup",
+                "arguments": "{}"
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1_perturb",
+                "call_id": "call_1_perturb",
+                "name": "lookup",
+                "arguments": "{}"
+              },
+              {
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": "{\"order\": 7}"
+              },
+              {
+                "type": "function_call_output",
+                "call_id": "call_1_perturb",
+                "output": "{\"order\": 7}"
+              }
+            ]
+          },
+          "forwarded": {
+            "model": "m",
+            "store": false,
+            "input": [
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "lookup",
+                "arguments": "{}"
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1_perturb",
+                "call_id": "call_1_perturb",
+                "name": "lookup",
+                "arguments": "{}"
+              },
+              {
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": "{\"order\": 7}"
+              },
+              {
+                "type": "function_call_output",
+                "call_id": "call_1_perturb",
+                "output": "{\"order\": 7}"
+              }
+            ]
+          }
+        },
+        {
+          "about": "An input that does not answer the copy passes unchanged.",
+          "request": {
+            "model": "m",
+            "previous_response_id": "resp_1",
+            "input": [
+              {
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": "{\"order\": 7}"
+              }
+            ]
+          },
+          "forwarded": {
+            "model": "m",
+            "previous_response_id": "resp_1",
+            "input": [
+              {
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": "{\"order\": 7}"
+              }
+            ]
+          }
+        },
+        {
+          "about": "A string input passes unchanged.",
+          "request": {
+            "model": "m",
+            "previous_response_id": "resp_1",
+            "input": "call_1_perturb"
+          },
+          "forwarded": {
+            "model": "m",
+            "previous_response_id": "resp_1",
+            "input": "call_1_perturb"
+          }
+        },
+        {
+          "about": "A body that is not JSON passes unchanged.",
+          "request": "call_1_perturb",
+          "forwarded": "call_1_perturb"
+        }
+      ]
     },
     {
       "name": "responses-custom-call",
@@ -1102,7 +1339,44 @@
           }
         ]
       },
-      "exposure": "ineffective"
+      "exposure": "ineffective",
+      "then": [
+        {
+          "about": "An answer the fault did not change leaves nothing to state.",
+          "request": {
+            "model": "m",
+            "previous_response_id": "resp_1",
+            "input": [
+              {
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": "{\"order\": 7}"
+              },
+              {
+                "type": "function_call_output",
+                "call_id": "call_1_perturb",
+                "output": "{\"order\": 7}"
+              }
+            ]
+          },
+          "forwarded": {
+            "model": "m",
+            "previous_response_id": "resp_1",
+            "input": [
+              {
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": "{\"order\": 7}"
+              },
+              {
+                "type": "function_call_output",
+                "call_id": "call_1_perturb",
+                "output": "{\"order\": 7}"
+              }
+            ]
+          }
+        }
+      ]
     },
     {
       "name": "responses-stream",
@@ -1625,7 +1899,50 @@
           }
         }
       ],
-      "exposure": "applied"
+      "exposure": "applied",
+      "then": [
+        {
+          "about": "A request that continues the stored answer and answers both calls states the copy before the first answer, as the service would hold it had the model asked twice.",
+          "request": {
+            "model": "m",
+            "previous_response_id": "resp_1",
+            "input": [
+              {
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": "{\"order\": 7}"
+              },
+              {
+                "type": "function_call_output",
+                "call_id": "call_1_perturb",
+                "output": "{\"order\": 7}"
+              }
+            ]
+          },
+          "forwarded": {
+            "model": "m",
+            "previous_response_id": "resp_1",
+            "input": [
+              {
+                "type": "function_call",
+                "call_id": "call_1_perturb",
+                "name": "lookup",
+                "arguments": "{}"
+              },
+              {
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": "{\"order\": 7}"
+              },
+              {
+                "type": "function_call_output",
+                "call_id": "call_1_perturb",
+                "output": "{\"order\": 7}"
+              }
+            ]
+          }
+        }
+      ]
     },
     {
       "name": "error-status",

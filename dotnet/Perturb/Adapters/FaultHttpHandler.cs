@@ -32,7 +32,9 @@ namespace Perturb.Adapters;
 /// <c>content_filter</c>), streamed or not. <c>unknown_tool</c> renames the first function call of each answer to
 /// <c>perturb_unknown_tool</c>. <c>wrong_type_arguments</c> replaces the first scalar of each function call's arguments
 /// that parse to an object by another JSON type: a string by its length, any other value by a string of its text.
-/// <c>repeated_call</c> adds a copy of each answer's first function call, with <c>_perturb</c> after its ids.
+/// <c>repeated_call</c> adds a copy of each answer's first function call, with <c>_perturb</c> after its ids; the
+/// service stored the answer without it, so a later Responses request through the handler that answers a copy without
+/// stating it, as a client that continues a stored response sends it, gets the copy stated (ADR 0071).
 /// <c>refusal</c> returns the API's refusal instead of the text. <c>stream_error</c> keeps the first half of a stream's
 /// events and ends it with the API's error event, still with status 200; a JSON answer passes unchanged. For all of
 /// them, a real error response passes unchanged; on any other request, or a body that is not the API's result, the arm
@@ -63,6 +65,9 @@ public sealed class FaultHttpHandler : DelegatingHandler
     private readonly string operation;
     private readonly string agent;
     private readonly string? errorNote;
+
+    // The function calls repeated_call added to Responses answers, which the service never stored (ADR 0071).
+    private readonly List<ModelResponses.StatedCall> copies = [];
 
     // The request in flight in this async flow: its operation, the model API it calls, if any, and the fault that
     // rewrites its response (cut or a rewriting kind). A fault handler marks that fault on this object.
@@ -170,6 +175,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
                 throw port.Defect(new InvalidOperationException("Expected a model request."));
             }
         }
+        if (flight.Api == ModelResponses.Responses) await RestateAsync(request, cancellationToken).ConfigureAwait(false);
         Sending.Value = flight;
         try
         {
@@ -338,6 +344,13 @@ public sealed class FaultHttpHandler : DelegatingHandler
             throw port.Defect(new InvalidOperationException(
                 $"Fault kind '{flight.Effect}' cannot rewrite this response: {e.Message}", e));
         }
+        if (changed && flight.Effect == "repeated_call" && flight.Api == ModelResponses.Responses)
+        {
+            var found = ModelResponses.Copies(real.Headers.ContentType?.MediaType, rewritten);
+            lock (copies)
+                foreach (var copy in found)
+                    if (!copies.Contains(copy)) copies.Add(copy);
+        }
         // The body is decoded and has a new length, so no encoding or framing of the old body stays.
         var content = new ByteArrayContent(rewritten);
         foreach (var header in real.Headers)
@@ -348,6 +361,21 @@ public sealed class FaultHttpHandler : DelegatingHandler
         response.Headers.TransferEncodingChunked = null;
         real.Dispose();
         return (response, changed);
+    }
+
+    // A Responses request whose input answers a call repeated_call added without stating it, as a client that continues
+    // a stored response sends it, with that call stated before its first answer; any other passes unchanged (ADR 0071).
+    private async Task RestateAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        ModelResponses.StatedCall[] added;
+        lock (copies) added = [.. copies];
+        if (added.Length == 0 || request.Content is not { } real) return;
+        var body = await real.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        if (ModelResponses.Restated(body, added) is not { } restated) return;
+        var content = new ByteArrayContent(restated);
+        foreach (var header in real.Headers)
+            if (header.Key != "Content-Length") content.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        request.Content = content;
     }
 
     // The body as httpx reads it, and fetch where it knows every coding: each coding it knows undone, the last first,

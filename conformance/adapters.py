@@ -225,8 +225,8 @@ def adapter_tests(tests, output):
 
 # What each policy's search of the reference application verifies to, and what
 # compare-search makes of a change of policy: the guarded agent fixes the naive
-# agent's findings, going back is a regression, and an unchanged agent is no
-# change (#72).
+# agent's findings but the repeated call, which persists, going back is a
+# regression, and an unchanged agent is no change (#72).
 SEARCHES = {"naive": 1, "guarded": 1, "enforced": 0}
 CHANGES = (
     ("naive", "guarded", 0),
@@ -1025,11 +1025,17 @@ def checked(records, served, transcripts):
         if host in WIRE or host in A2A:
             # The wire hosts also lose the session of each tool call and answer
             # it with a JSON-RPC error after it ran, and the A2A hosts fail each
-            # delegated task, before and after it runs.
+            # delegated task, before and after it runs, and cancel it or leave it
+            # waiting for input after it runs.
             kinds = (
                 ("session_lost", "rpc_error")
                 if host in WIRE
-                else ("task_failed", "task_failed_after_commit")
+                else (
+                    "task_failed",
+                    "task_failed_after_commit",
+                    "task_canceled",
+                    "task_input_required",
+                )
             )
             for kind in kinds:
                 lost = [f for f in faults if f[0]["kind"] == kind]

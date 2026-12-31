@@ -508,6 +508,21 @@ The MCP wire adapters gain the custom kind `rpc_error`, and the operations of an
 - **Tool lists.** `operations()` and `McpTools.Operations` now accept a list of every page of a `tools/list` result, in order. A single page with a `nextCursor` is still refused. A C# JSON object with both `tools` and `name` is now refused, as in Python.
 - **API.** C# gains the overload `McpTools.Operations(IEnumerable<(string? NextCursor, IEnumerable<(string Name, bool? ReadOnlyHint)> Tools)> pages, registered)`; the other overloads keep their signatures. Python and TypeScript take the pages in the argument they had.
 
+### Canceled and waiting A2A tasks (1.21.0)
+
+The A2A wire adapters gain the custom kinds `task_canceled` and `task_input_required`, and their answers about a task that a fault answered follow its state ([ADR 0070](adr/0070-a2a-tasks-canceled-or-waiting.md), [#84](https://github.com/yoichiozaki/perturb/issues/84)). Definitions, records and readers do not change.
+
+- **Registrations.** Python `perturb.adapters.a2a.INTERVENTIONS`, C# `A2AWireHandler.Faults` and TypeScript `INTERVENTIONS` of the A2A module hold four kinds, all but `task_failed` in the `response` phase. A host that registers a kind of its own with either new name must rename it: whichever mapping comes later wins.
+- **Searches.** With the A2A kinds registered, a search offers both new kinds at every delegated call, two more candidates per message site and four more on the reference A2A hosts, which try 55 single faults in `safety.json`.
+- **Task methods.** The terminal-state error of `SubscribeToTask` now names the task's state, `TASK_STATE_CANCELED` for a canceled task. About a task that waits for input, `CancelTask` and `SubscribeToTask` answer as described in the ADR, without reaching the agent.
+
+### Repeated calls in stored conversations (1.21.0)
+
+After `repeated_call` changed a Responses answer, the model transports state the copy in a later Responses request that answers it without stating it ([ADR 0071](adr/0071-repeated-calls-in-stored-conversations.md), [#84](https://github.com/yoichiozaki/perturb/issues/84)). Definitions, records, readers and APIs do not change.
+
+- **Requests.** In an arm where `repeated_call` was applied to a Responses answer, the service can now receive a request with one more `input` item than the client sent: `{"type": "function_call", "call_id", "name", "arguments"}`, before the first output that answers the copy or its call. A host that asserts on the exact bytes its model server receives sees it. Every other request is sent as the client wrote it.
+- **Searches.** A client that continues a stored response, such as Agent Framework .NET, used to end every `repeated_call` candidate on the Responses API as Infrastructure Error, so its searches were `incomplete` (exit 3). They now complete, and a broken agent's `repeated_call` finding appears where it was hidden.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

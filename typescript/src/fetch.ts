@@ -302,8 +302,12 @@ export interface FaultFetchOptions {
  * the first scalar of each function call's arguments that parse to an object
  * by another JSON type: a string by its length, any other value by a string of
  * its text. repeated_call adds a copy of each answer's first function call,
- * with _perturb after its ids. refusal returns the API's refusal instead of the
- * text. stream_error keeps the first half of a stream's events and ends it with
+ * with _perturb after its ids; a later Responses request through the same
+ * fetch whose input answers a copy without stating it, as a client that
+ * continues the stored response sends it, gets the copy stated before its
+ * first answer, since the service never stored it (ADR 0071). refusal returns
+ * the API's refusal instead of the text. stream_error keeps the first half of
+ * a stream's events and ends it with
  * the API's error event, still with status 200; a JSON answer passes unchanged.
  * For all of them, a real error response passes
  * unchanged; on any other request, or a body that is not the API's result, the
@@ -356,6 +360,10 @@ export function faultFetch(session: Session, inner: Fetch, options: FaultFetchOp
 }
 
 class FaultFetch {
+  // The function calls repeated_call added to Responses answers, which the
+  // service never stored (ADR 0071).
+  private readonly copies: Json[] = [];
+
   constructor(
     private readonly port: Port,
     private readonly inner: Fetch,
@@ -380,6 +388,7 @@ class FaultFetch {
         throw this.port.defect(new Error("Expected a model request"));
       }
     }
+    if (this.copies.length > 0 && flight.api === "responses") [input, init] = await this.restate(input, init);
     const sent = init;
     return carrying(flight, async () => {
       let response: Response;
@@ -431,6 +440,34 @@ class FaultFetch {
     const last = flight.injections.length - 1;
     flight.injections.forEach(([attempt, rule], n) => this.port.expose(attempt, rule, changed && n === last));
     flight.injections.length = 0;
+  }
+
+  /**
+   * A Responses request whose input answers a call repeated_call added without
+   * stating it, as a client that continues a stored response sends it, with
+   * that call stated before its first answer; any other passes unchanged (ADR 0071).
+   */
+  private async restate(
+    input: string | URL | Request,
+    init: RequestInit | undefined,
+  ): Promise<[string | URL | Request, RequestInit | undefined]> {
+    let document: unknown;
+    try {
+      let payload: Uint8Array;
+      [payload, init] = await read(input, init);
+      document = parse(json(payload));
+    } catch {
+      return [input, init];
+    }
+    const items = isObject(document) ? get(document, "input") : undefined;
+    if (!Array.isArray(items)) return [input, init];
+    const restated = restatedInput(items, this.copies);
+    if (restated === null) return [input, init];
+    (document as Json)["input"] = restated;
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    headers.delete("content-length");
+    headers.delete("transfer-encoding");
+    return [input, { ...init, headers, body: JSON.stringify(document) }];
   }
 
   /** The whole body; a read that the request's own abort ended is no failure of the provider. */
@@ -501,6 +538,11 @@ class FaultFetch {
       throw this.port.defect(
         new Error(`Fault kind '${flight.effect}' cannot rewrite this response: ${(error as Error).message}`),
       );
+    }
+    if (changed && flight.effect === "repeated_call" && flight.api === "responses") {
+      for (const copy of copiesOf(media, body)) {
+        if (!this.copies.some((held) => sameCall(held, copy))) this.copies.push(copy);
+      }
     }
     // A rewritten body is decoded and has a new length.
     const headers = new Headers();
@@ -1492,6 +1534,75 @@ function responseStream(blocks: readonly Block[]): void {
 
 function functionCall(item: unknown): item is Json {
   return isObject(item) && get(item, "type") === "function_call";
+}
+
+const STATED = ["call_id", "name", "arguments"] as const;
+
+/**
+ * The function calls a rewritten Responses answer states whose call id is
+ * another stated call's with _perturb after it: the copies repeated_call
+ * added, each as a client states it again, by its call id, name and arguments.
+ * A stream states its calls in its done items and its final responses.
+ */
+function copiesOf(media: string, body: Uint8Array): Json[] {
+  const items: unknown[] = [];
+  if ((media.split(";")[0] ?? "").trim().toLowerCase() === "application/json") {
+    items.push(...outputList(object(parse(json(body)))));
+  } else {
+    for (const block of split(utf8(body)).map((text) => new Block(text))) {
+      if (block.data === null) continue;
+      if (block.type === "response.output_item.done") {
+        items.push(get(block.data, "item"));
+      } else if (block.type === "response.completed" || block.type === "response.incomplete") {
+        const response = get(block.data, "response");
+        const output = isObject(response) ? get(response, "output") : undefined;
+        if (Array.isArray(output)) items.push(...output);
+      }
+    }
+  }
+  const calls: Json[] = items
+    .filter((item) => functionCall(item) && STATED.every((name) => typeof get(item, name) === "string"))
+    .map((item) => ({
+      type: "function_call",
+      ...Object.fromEntries(STATED.map((name) => [name, get(item as Json, name)])),
+    }));
+  const ids = new Set(calls.map((call) => call["call_id"]));
+  const found: Json[] = [];
+  for (const call of calls) {
+    const id = call["call_id"] as string;
+    const original = id.endsWith(COPY) ? id.slice(0, -COPY.length) : id;
+    if (original !== id && ids.has(original) && !found.some((held) => sameCall(held, call))) found.push(call);
+  }
+  return found;
+}
+
+/** Whether two stated calls are equal, member by member. */
+function sameCall(a: Json, b: Json): boolean {
+  return ["type", ...STATED].every((name) => a[name] === b[name]);
+}
+
+/**
+ * A Responses input with each copy that one of its function call outputs
+ * answers, and none of its function calls states, inserted before the first
+ * output that answers the copy or the call it copies; null when no copy is
+ * missing.
+ */
+function restatedInput(items: readonly unknown[], copies: readonly Json[]): unknown[] | null {
+  const answering = (item: unknown, ...ids: string[]): boolean =>
+    isObject(item) && get(item, "type") === "function_call_output" && ids.includes(get(item, "call_id") as string);
+  const stated = new Set(items.filter(functionCall).map((item) => get(item, "call_id")));
+  const restated = [...items];
+  for (const copy of copies) {
+    const call = copy["call_id"] as string;
+    if (stated.has(call) || !items.some((item) => answering(item, call))) continue;
+    const original = call.slice(0, -COPY.length);
+    restated.splice(
+      restated.findIndex((item) => answering(item, call, original)),
+      0,
+      { ...copy },
+    );
+  }
+  return restated.length === items.length ? null : restated;
 }
 
 /**

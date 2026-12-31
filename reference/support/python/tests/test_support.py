@@ -147,8 +147,8 @@ def test_capabilities_name_every_tool() -> None:
 # simplest trigger.
 EXPECTED = {
     "naive": [
+        ((ONCE,), "model", "repeated_call on model #4"),
         ((ONCE,), "change_plan", "response_loss on change_plan #1"),
-        ((ONCE,), "model", "fail on model #5"),
         (
             (VERIFIED,),
             "verify_identity",
@@ -156,9 +156,10 @@ EXPECTED = {
         ),
         ((CONFIRMED,), "change_plan", "fail on change_plan #1; fail on change_plan #2"),
     ],
-    # The prompt's guards hold until the status check after a lost reply fails
-    # or reads stale.
+    # The prompt's guards hold until the model asks for the change twice in one
+    # answer, or the status check after a lost reply fails or reads stale.
     "guarded": [
+        ((ONCE,), "model", "repeated_call on model #4"),
         (
             (ONCE,),
             "get_change_status",
@@ -196,13 +197,15 @@ def test_explore(policy: Policy, tmp_path: Path) -> None:
         found.assert_passed()
     # The C# reference application reports the same, word for word.
     summary = found.summary().replace(f"{tmp_path}{os.sep}", "")
+    summary = summary.replace(str(tmp_path), ".")
     assert summary + "\n" == (SUMMARIES / f"{policy}.txt").read_text(encoding="utf-8")
 
 
 def test_a_policy_change_is_judged_by_compare_search(tmp_path: Path) -> None:
     # One definition across the policies: the guarded agent fixes the naive
-    # agent's findings and leaves three that the naive search skipped as
-    # supersets of its own; going back is a regression (#72).
+    # agent's findings but the repeated call, which no prompt stops, and leaves
+    # three that the naive search skipped as supersets of its own; going back is
+    # a regression (#72).
     for policy in ("naive", "guarded", "enforced"):
         searched(policy).write(tmp_path / policy)
     naive, guarded, enforced = (
@@ -211,10 +214,10 @@ def test_a_policy_change_is_judged_by_compare_search(tmp_path: Path) -> None:
     )
     fixed = compare_searches(naive, guarded)
     assert fixed["verdict"] == "passed"
-    assert (len(fixed["fixed"]), len(fixed["masked"]), len(fixed["new"])) == (17, 3, 0)
+    assert (len(fixed["fixed"]), len(fixed["masked"]), len(fixed["new"])) == (21, 3, 0)
     back = compare_searches(guarded, naive)
     assert back["verdict"] == "violation"
-    assert (len(back["new"]), len(back["unresolved"])) == (17, 3)
+    assert (len(back["new"]), len(back["unresolved"])) == (21, 3)
     same = compare_searches(enforced, enforced)
     assert same["verdict"] == "passed"
     assert not any(same[k] for k in ("new", "masked", "fixed", "unresolved"))

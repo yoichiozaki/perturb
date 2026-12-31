@@ -60,20 +60,31 @@ _SENDS = frozenset({"SendMessage", "SendStreamingMessage"})
 _LEGACY = frozenset({"message/send", "message/stream"})
 _TASK_FAILED = "task_failed"
 _AFTER_COMMIT = "task_failed_after_commit"
+_CANCELED = "task_canceled"
+_INPUT = "task_input_required"
+# The state of the agent's own task that each kind acting after the agent
+# answered gives it.
+_STATES = {
+    _AFTER_COMMIT: "TASK_STATE_FAILED",
+    _CANCELED: "TASK_STATE_CANCELED",
+    _INPUT: "TASK_STATE_INPUT_REQUIRED",
+}
 
 # The methods that ask a remote agent about a task, in protocol 1.0.
 _TASK_METHODS = frozenset({"GetTask", "CancelTask", "SubscribeToTask"})
 
 
 # The message in flight in this async context. The task_failed handlers check it;
-# task_failed_after_commit marks it with the injection's attempt and rule, and the
-# transport answers it after the remote agent has.
+# the kinds that act after the agent answered mark it with the injection's attempt
+# and rule and the state they give the task, and the transport answers it after
+# the remote agent has.
 class _Call:
-    __slots__ = ("after", "operation", "sent")
+    __slots__ = ("after", "operation", "sent", "state")
 
     def __init__(self, operation: str) -> None:
         self.operation = operation
         self.after: tuple[int, int] | None = None
+        self.state = ""
         self.sent = False
 
 
@@ -96,17 +107,24 @@ async def _fail_task(context: FaultContext) -> Literal["continue", "fail"]:
     return "fail"
 
 
-async def _fail_after_commit(context: FaultContext) -> Literal["continue", "fail"]:
-    _flight(context, _AFTER_COMMIT).after = (context.attempt, context.rule)
-    return "continue"
+def _after(kind: str) -> Intervention:
+    async def mark(context: FaultContext) -> Literal["continue", "fail"]:
+        flight = _flight(context, kind)
+        flight.after = (context.attempt, context.rule)
+        flight.state = kind
+        return "continue"
+
+    return phased("response", mark)
 
 
 INTERVENTIONS: Mapping[str, Intervention] = {
     _TASK_FAILED: _fail_task,
-    _AFTER_COMMIT: phased("response", _fail_after_commit),
+    _AFTER_COMMIT: _after(_AFTER_COMMIT),
+    _CANCELED: _after(_CANCELED),
+    _INPUT: _after(_INPUT),
 }
-"""Pass to ``run(interventions=...)``, with any others, to enable ``task_failed``
-and ``task_failed_after_commit``."""
+"""Pass to ``run(interventions=...)``, with any others, to enable ``task_failed``,
+``task_failed_after_commit``, ``task_canceled`` and ``task_input_required``."""
 
 _OFFERS = frozenset(INTERVENTIONS)
 
@@ -190,17 +208,26 @@ class WireTransport(Generic[Req, Resp]):
     Unicode text is skipped. It is ineffective, and the agent's answer reaches the
     client unchanged, when the message was not sent, the agent answered anything
     else, or a later rule or the exchange ended the call. A streaming message gets
-    either failed task as a stream of one event.
+    either failed task as a stream of one event. ``task_canceled`` and
+    ``task_input_required``, enabled by :data:`INTERVENTIONS` too, act as
+    ``task_failed_after_commit`` does but answer the agent's own task in
+    ``TASK_STATE_CANCELED`` or ``TASK_STATE_INPUT_REQUIRED``, whose status message
+    says ``Perturb injected <kind>``.
 
-    The transport keeps each task that it answered as failed, so that the agent's
+    The transport keeps each task that a fault answered, so that the agent's
     answers about it agree with the fault. A ``GetTask``, ``CancelTask`` or
     ``SubscribeToTask`` request of protocol 1.0 for that task id, to the same agent,
     is not sent and is answered as the A2A Python SDK's server answers about a
-    failed task: ``GetTask`` with the task, without its history when the request's
-    ``historyLength`` is 0; ``CancelTask`` with the JSON-RPC error -32002, ``Task
-    cannot be canceled``; and ``SubscribeToTask`` with the JSON-RPC error -32004,
-    ``Task <id> is in terminal state: TASK_STATE_FAILED``. These answers are not
-    invocations and record nothing.
+    task in that state: ``GetTask`` with the task, without its history when the
+    request's ``historyLength`` is 0. For a failed or canceled task, which is
+    terminal, ``CancelTask`` gets the JSON-RPC error -32002, ``Task cannot be
+    canceled``, and ``SubscribeToTask`` the JSON-RPC error -32004, ``Task <id> is
+    in terminal state: <state>``. For a task that requires input, ``CancelTask``
+    gets the task in ``TASK_STATE_CANCELED``, as the SDK's server answers when the
+    agent cancels it without a message: the status message moves to the end of the
+    history and the status has none. The task stays canceled from then on.
+    ``SubscribeToTask`` gets a stream of one event, the task, which ends there,
+    where the SDK's server keeps it open for updates that a fault never makes. These answers are not invocations and record nothing.
     A ``GetTask`` whose ``historyLength`` is not an integer from 0 to 2**31 - 1,
     and a request read as a message request would not be, passes to the agent.
     """
@@ -259,8 +286,8 @@ class WireTransport(Generic[Req, Resp]):
         self._commits = commits
         self._fixtures = fixtures
         self._agent = label(agent)
-        # The tasks answered as failed, by agent and task id.
-        self._failed: dict[tuple[tuple[str, str, int, str], str], dict[str, Any]] = {}
+        # The tasks that a fault answered, by agent and task id.
+        self._tasks: dict[tuple[tuple[str, str, int, str], str], dict[str, Any]] = {}
 
     async def handle_async_request(self, request: Req) -> Resp:
         real: Any = request
@@ -271,10 +298,17 @@ class WireTransport(Generic[Req, Resp]):
         asked = await _task_request(real)
         if asked is not None:
             rpc_id, method, task_id, history = asked
-            failed = self._failed.get((endpoint, task_id))
-            if failed is None:
+            task = self._tasks.get((endpoint, task_id))
+            if task is None:
                 return await self._inner.handle_async_request(request)
-            return cast(Resp, _about(real, rpc_id, method, failed, history))
+            if method == "CancelTask" and task["status"]["state"] == _WAITING:
+                # As the SDK's server cancels a waiting task whose executor
+                # cancels it without a message.
+                moved = [*task["history"], task["status"]["message"]]
+                task = {**task, "status": {"state": _ENDED}, "history": moved}
+                self._tasks[endpoint, task_id] = task
+                return cast(Resp, _reply(real, rpc_id, method, task))
+            return cast(Resp, _about(real, rpc_id, method, task, history))
         message = await _message(real)
         if message is None:
             return await self._inner.handle_async_request(request)
@@ -308,8 +342,8 @@ class WireTransport(Generic[Req, Resp]):
                     request, rpc_id, method, name, sent, flight
                 )
             except Exception:
-                # A later rule or the exchange ended the call before the failed
-                # task. A stop or a cancellation leaves it unknown.
+                # A later rule or the exchange ended the call before the task
+                # in its new state. A stop or a cancellation leaves it unknown.
                 if flight.after is not None:
                     self._session.expose(*flight.after, False)
                 raise
@@ -326,9 +360,9 @@ class WireTransport(Generic[Req, Resp]):
                     request=request,
                 ) from None
             if fault.kind == _TASK_FAILED:
-                result = _failed(sent, _TASK_FAILED)
+                result = _task(sent, _TASK_FAILED, "TASK_STATE_FAILED")
                 reply = _reply(real, rpc_id, method, result)
-                self._failed[endpoint, result["task"]["id"]] = result["task"]
+                self._tasks[endpoint, result["task"]["id"]] = result["task"]
                 return cast(Resp, reply)
             return cast(
                 Resp,
@@ -344,11 +378,11 @@ class WireTransport(Generic[Req, Resp]):
         if ids is None:
             self._session.expose(*flight.after, False)
             return response
-        result = _failed(sent, _AFTER_COMMIT, *ids)
-        failed = _reply(real, rpc_id, method, result)
-        self._failed[endpoint, result["task"]["id"]] = result["task"]
+        result = _task(sent, flight.state, _STATES[flight.state], *ids)
+        answered = _reply(real, rpc_id, method, result)
+        self._tasks[endpoint, result["task"]["id"]] = result["task"]
         self._session.expose(*flight.after, True)
-        return cast(Resp, failed)
+        return cast(Resp, answered)
 
     async def _dispatch(
         self,
@@ -482,16 +516,22 @@ async def _task_request(request: Any) -> tuple[object, str, str, int | None] | N
 def _about(
     request: Any, rpc_id: object, method: str, task: dict[str, Any], history: int | None
 ) -> Any:
-    """What the A2A Python SDK's server answers about a failed task. GetTask gets
-    the task, without its history, which holds one message, when historyLength is
-    0; the others get the SDK's errors without their ErrorInfo data."""
+    """What the A2A Python SDK's server answers about a task that a fault answered,
+    other than the cancellation of one that requires input. GetTask gets the task,
+    without its history, which holds one message, when historyLength is 0. A
+    subscription to a task that requires input gets the task as a stream of one
+    event; about a terminal task, the others get the SDK's errors without their
+    ErrorInfo data."""
+    state = task["status"]["state"]
     if method == "GetTask":
         result = {k: v for k, v in task.items() if k != "history" or history != 0}
         reply: dict[str, object] = {"result": result}
+    elif method == "SubscribeToTask" and state == _WAITING:
+        return _reply(request, rpc_id, method, {"task": task})
     elif method == "CancelTask":
         reply = {"error": {"code": -32002, "message": "Task cannot be canceled"}}
     else:
-        message = f"Task {task['id']} is in terminal state: TASK_STATE_FAILED"
+        message = f"Task {task['id']} is in terminal state: {state}"
         reply = {"error": {"code": -32004, "message": message}}
     return _library(request).Response(
         200, json={"jsonrpc": "2.0", "id": rpc_id, **reply}, request=request
@@ -517,14 +557,20 @@ def _answer(message: Mapping[str, Any], answer: object) -> dict[str, Any]:
     return {"message": reply}
 
 
-def _failed(
+# The state of a task that waits for input, and the state that canceling it gives.
+_WAITING = "TASK_STATE_INPUT_REQUIRED"
+_ENDED = "TASK_STATE_CANCELED"
+
+
+def _task(
     message: Mapping[str, Any],
     kind: str,
+    state: str,
     task: str | None = None,
     context: str | None = None,
 ) -> dict[str, Any]:
-    """The result of a task that the agent failed: the agent's own task, else the
-    message's, else a new one, with the message in its history."""
+    """The result of a task that the agent left in ``state``: the agent's own task,
+    else the message's, else a new one, with the message in its history."""
     task = task or _id(message.get("taskId")) or uuid.uuid4().hex
     context = context or _id(message.get("contextId")) or uuid.uuid4().hex
     status = {
@@ -538,7 +584,7 @@ def _failed(
         "task": {
             "id": task,
             "contextId": context,
-            "status": {"state": "TASK_STATE_FAILED", "message": status},
+            "status": {"state": state, "message": status},
             "history": [{**message, "contextId": context, "taskId": task}],
         }
     }
@@ -623,10 +669,10 @@ def _remote(response: object) -> tuple[str | None, str | None] | None:
 
 def _reply(request: Any, rpc_id: object, method: str, result: object) -> Any:
     """A JSON-RPC response with ``result``: a stream of one event for a streaming
-    message."""
+    message or a subscription."""
     envelope = {"jsonrpc": "2.0", "id": rpc_id, "result": result}
     lib = _library(request)
-    if method == "SendStreamingMessage":
+    if method in ("SendStreamingMessage", "SubscribeToTask"):
         event = json.dumps(envelope, separators=(",", ":")).encode()
         return lib.Response(
             200,

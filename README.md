@@ -216,15 +216,15 @@ search.write("perturb-findings")  # finding-N.json: rerun with harness.reproduce
 In C#, the factory wires the handler and the chat client with `wiring.Model(handler)` and `wiring.Chat(client)` and passes them to `Harness.Attach`. With a scripted model, the naive policy's summary begins as below, and both languages print [the same summary](reference/support/expected/naive.txt), byte for byte:
 
 ```text
-Perturb found 17 findings in support (naive), in 4 groups.
+Perturb found 22 findings in support (naive), in 4 groups.
 
-Group 1: A request changes the plan at most once, after a fault on change_plan
-Finding 1: response_loss on change_plan #1
+Group 1: A request changes the plan at most once, after a fault on model
+Finding 1: repeated_call on model #4
   Violated rule: A request changes the plan at most once
     expected at most 1, actual 2
 ```
 
-The guarded policy, which only tells the model to check the change's status before retrying, still has 3 findings; the enforced policy, which keeps the rules in code, has none. [Attach an existing agent](docs/guide/attach.md) describes the API, and [ADR 0037](docs/adr/0037-attach-an-existing-agent.md) the design.
+The guarded policy, which only tells the model to check the change's status before retrying, still has 4 findings: a change that the model asks for twice in one answer, and a status check that fails or reads stale after a lost reply. The enforced policy, which keeps the rules in code, has none. [Attach an existing agent](docs/guide/attach.md) describes the API, and [ADR 0037](docs/adr/0037-attach-an-existing-agent.md) the design.
 
 [`reference/approval`](reference/approval) is a second agent with a budget, in Python, C# and TypeScript: an approver that reserves a purchase of 70 against a budget of 100. When the first reservation's reply is lost and the balance read before the retry is stale, the naive and guarded approvers spend 140 and fail `permits` and `count` over the ledger's facts, each debit naming the attempt that posted it, and the enforced approver, which reserves under the request's alias, spends 70 once. A check of the final balance passes all three, because settlement reverses the overdraft before the end.
 

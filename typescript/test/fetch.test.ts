@@ -148,11 +148,21 @@ for (const file of REWRITES) {
   for (const item of file["cases"] as JsonObject[]) {
     test(`${file["kind"] as string} changes ${item["name"] as string} as the conformance file says`, async () => {
       const seen = new Map<string, [number, unknown]>();
+      const received = new Map<string, string[]>();
+      const then = (item["then"] as JsonObject[] | undefined) ?? [];
       const scenario: Scenario = async (session) => {
-        const send = faultFetch(session, served(item));
+        const bodies: string[] = [];
+        received.set(arm(session), bodies);
+        const answer = served(item);
+        const handler: Fetch = async (input, init) => {
+          bodies.push(await new Request(input, init).text());
+          return answer(input, init);
+        };
+        const send = faultFetch(session, handler);
+        const url = `https://offline.invalid${item["path"] as string}`;
         let response: Response;
         try {
-          response = await send(`https://offline.invalid${item["path"] as string}`, {
+          response = await send(url, {
             method: "POST",
             body: "{}",
             headers: { "content-type": "application/json" },
@@ -161,10 +171,19 @@ for (const file of REWRITES) {
           // A framework may swallow the defect; the arm still ends as Infrastructure Error.
           return { done: 1 };
         }
+        for (const step of then) {
+          const body = step["request"];
+          await send(url, {
+            method: "POST",
+            body: typeof body === "string" ? body : JSON.stringify(body),
+            headers: { "content-type": "application/json" },
+          });
+        }
         seen.set(arm(session), [response.status, decode(item["type"] as string, await response.text())]);
         return { done: 1 };
       };
-      const faults = [{ operation: "model", kind: file["kind"] }];
+      // Later requests of the arm are sent unfaulted, to see what the server gets.
+      const faults = [{ operation: "model", kind: file["kind"], invocation: 1 }];
       const status = (item["status"] as number | undefined) ?? 200;
       // A string body is the text sent, compared after parsing it alike.
       const expected = (value: unknown): unknown => decode(item["type"] as string, encode(item["type"] as string, value));
@@ -178,9 +197,21 @@ for (const file of REWRITES) {
           ["Passed", [status, expected(item["rewritten"])]],
         );
       }
+      for (const [side, member] of [
+        ["control", "request"],
+        ["treatment", "forwarded"],
+      ] as const) {
+        const got = (received.get(side) ?? []).slice(1);
+        assert.deepStrictEqual(
+          got.map((text, n) => (typeof then[n]?.["request"] === "string" ? text : JSON.parse(text))),
+          then.map((step) => step[member]),
+          side,
+        );
+      }
       // v3alpha1 records whether the rewrite changed the response; one that
       // changed nothing cannot pass, though v1 above passes it.
       seen.clear();
+      received.clear();
       const [, recorded] = rows(await execute(plan(faults, "perturb.dev/v3alpha1"), scenario));
       if (item["rewritten"] === null) {
         assert.equal(recorded.outcome, "Infrastructure Error");

@@ -1,7 +1,30 @@
-Perturb found 3 findings in support (guarded), in 1 group.
+Perturb found 4 findings in support (guarded), in 2 groups.
 
-Group 1: A request changes the plan at most once, after a fault on get_change_status
-Finding 1: response_loss on change_plan #1; fail on get_change_status #1
+Group 1: A request changes the plan at most once, after a fault on model
+Finding 1: repeated_call on model #4
+  Violated rule: A request changes the plan at most once
+    expected at most 1, actual 2
+  Failed 1 of 1 treatments.
+  Observed in the treatment:
+    1. model called
+    2. verify_identity committed
+    3. model called
+    4. get_current_plan called
+    5. model called
+    6. check_eligibility called
+    7. model called
+    8. Perturb: model returned its first tool call twice
+    9. change_plan committed
+    10. change_plan committed
+    11. model called
+    12. send_confirmation committed
+    13. model called
+  Reproduce: finding-1.json
+  Hints, not proven by the run:
+    - The model asked for the same tool call twice. If a write took effect twice, look at idempotency keys.
+
+Group 2: A request changes the plan at most once, after a fault on get_change_status
+Finding 2: response_loss on change_plan #1; fail on get_change_status #1
   Violated rule: A request changes the plan at most once
     expected at most 1, actual 2
   Failed 1 of 1 treatments.
@@ -23,14 +46,14 @@ Finding 1: response_loss on change_plan #1; fail on get_change_status #1
     15. model called
     16. send_confirmation committed
     17. model called
-  Reproduce: finding-1.json
+  Reproduce: finding-2.json
   Hints, not proven by the run:
     - A write committed but its reply was lost. If the agent wrote again, look at idempotency keys and at whether it reads the system of record before it retries.
     - A call failed. Look at the agent's error handling and at the work it did before the failure.
   The same rules broke in:
-    Finding 2: response_loss on change_plan #1; timeout on get_change_status #1
-    Finding 3: response_loss on change_plan #1; replace on get_change_status #1
+    Finding 3: response_loss on change_plan #1; timeout on get_change_status #1
+    Finding 4: response_loss on change_plan #1; replace on get_change_status #1
 
 Findings that break the same rules after a fault at the same operation are grouped; a group may still have more than one cause.
 
-Searched 155 candidates of up to 2 faults, trying faults on model only alone; complete.
+Searched 197 candidates of up to 2 faults, trying faults on model only alone; complete.

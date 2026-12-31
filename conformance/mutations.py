@@ -2713,10 +2713,7 @@ def check():
 # and Agent Framework, so conformance/adapters.py runs these in the agents
 # environment; check_dotnet holds the C# half.
 A2A = [
-    (
-        '_AFTER_COMMIT: phased("response", _fail_after_commit),',
-        "_AFTER_COMMIT: _fail_after_commit,",
-    ),
+    ('    return phased("response", mark)', "    return mark"),
     ('    return "continue"', '    return "fail"'),
     ("ids = _remote(response) if flight.sent else None", "ids = _remote(response)"),
     (
@@ -2743,18 +2740,18 @@ A2A = [
     ("if not _writable(body):", "if not _writable({}):"),
     # Task methods that agree with the failed task (#39, slice C).
     (
-        '                self._failed[endpoint, result["task"]["id"]] = result["task"]\n'
+        '                self._tasks[endpoint, result["task"]["id"]] = result["task"]\n'
         "                return cast(Resp, reply)",
         "                return cast(Resp, reply)",
     ),
     (
-        '        self._failed[endpoint, result["task"]["id"]] = result["task"]\n'
+        '        self._tasks[endpoint, result["task"]["id"]] = result["task"]\n'
         "        self._session.expose(*flight.after, True)",
         "        self._session.expose(*flight.after, True)",
     ),
     (
-        "failed = self._failed.get((endpoint, task_id))",
-        "failed = {k[1]: v for k, v in self._failed.items()}.get(task_id)",
+        "task = self._tasks.get((endpoint, task_id))",
+        "task = {k[1]: v for k, v in self._tasks.items()}.get(task_id)",
     ),
     (
         '_TASK_METHODS = frozenset({"GetTask", "CancelTask", "SubscribeToTask"})',
@@ -2766,8 +2763,8 @@ A2A = [
     ("type(history) is int", "isinstance(history, int)"),
     ('"code": -32002', '"code": -32001'),
     (
+        "f\"Task {task['id']} is in terminal state: {state}\"",
         "f\"Task {task['id']} is in terminal state: TASK_STATE_FAILED\"",
-        "f\"Task {task['id']} is in terminal state: TASK_STATE_COMPLETED\"",
     ),
     (
         '        or "id" not in body\n        or not _writable(body)\n',
@@ -2792,6 +2789,33 @@ A2A = [
         "    parts = urlsplit(url)\n    port = parts.port\n",
     ),
     ('plain = not any(c <= " " or c == "\\x7f" for c in url)', "plain = True"),
+    # Tasks that a fault canceled or left waiting for input (#84, slice D).
+    ("    _CANCELED: _after(_CANCELED),\n", ""),
+    ('    _CANCELED: "TASK_STATE_CANCELED",', '    _CANCELED: "TASK_STATE_FAILED",'),
+    (
+        '    _INPUT: "TASK_STATE_INPUT_REQUIRED",\n}',
+        '    _INPUT: "TASK_STATE_WORKING",\n}',
+    ),
+    ("        flight.state = kind\n", "        flight.state = _AFTER_COMMIT\n"),
+    (
+        'if method == "CancelTask" and task["status"]["state"] == _WAITING:',
+        "if False:",
+    ),
+    (
+        'moved = [*task["history"], task["status"]["message"]]',
+        'moved = task["history"]',
+    ),
+    (
+        'task = {**task, "status": {"state": _ENDED}, "history": moved}',
+        'task = {**task, "status": {**task["status"], "state": _ENDED}, "history": moved}',
+    ),
+    ("                self._tasks[endpoint, task_id] = task\n", ""),
+    ('elif method == "SubscribeToTask" and state == _WAITING:', "elif False:"),
+    (
+        'if method in ("SendStreamingMessage", "SubscribeToTask"):',
+        'if method == "SendStreamingMessage":',
+    ),
+    ('_ENDED = "TASK_STATE_CANCELED"', '_ENDED = "TASK_STATE_FAILED"'),
 ]
 
 
@@ -2941,6 +2965,16 @@ MODEL_FAULTS = [
         '            calls.append(_copied(first, "id"))',
         "            calls.append(deepcopy(first))",
     ),
+    # repeated_call: a later Responses request that answers a copy without
+    # stating it states the copy before its first answer (ADR 0071).
+    ('        if self._copies and flight.api == "responses":', "        if False:"),
+    ("        original = call.removesuffix(_COPY)\n", "        original = call\n"),
+    ("if call in stated or not any(", "if not any("),
+    (
+        'if original != call["call_id"] and original in ids and call not in found:',
+        "if original in ids and call not in found:",
+    ),
+    ("restated.insert(at, dict(copy))", "restated.insert(0, dict(copy))"),
     (
         '        call: dict[str, Any] = {"index": state.top + 1}',
         '        call: dict[str, Any] = {"index": state.top}',
@@ -3731,6 +3765,30 @@ MODEL_FAULTS_DOTNET = [
         'calls.Add((JsonNode)Copied(first, "id"));',
         "calls.Add((JsonNode)Copied(first));",
     ),
+    # repeated_call: a later Responses request that answers a copy without stating it states the copy before its
+    # first answer (ADR 0071).
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "        if (flight.Api == ModelResponses.Responses) await RestateAsync(request, cancellationToken)"
+        ".ConfigureAwait(false);\n",
+        "",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "if (stated.Contains(copy.CallId) || !original",
+        "if (!original",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "items.Insert(at, copy.Item());",
+        "items.Insert(0, copy.Item());",
+    ),
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "ModelResponses.Copies(real.Headers.ContentType?.MediaType, rewritten)",
+        'ModelResponses.Copies("application/json", rewritten)',
+    ),
+    ("Adapters/ModelResponses.cs", '["name"] = Name,', '["name"] = CallId,'),
     # repeated_call: the copied chunk takes the next tool call index.
     (
         "Adapters/ModelResponses.cs",
@@ -5232,8 +5290,8 @@ def check_dotnet():
         # check_adapters holds the Python half.
         (
             "Adapters/A2AWireHandler.cs",
-            "[AfterCommit] = FaultPhases.Phased(FaultPhase.Response, FailAfterCommit),",
-            "[AfterCommit] = FailAfterCommit,",
+            "FaultHandler After(string kind) => FaultPhases.Phased(FaultPhase.Response, (context, _) =>",
+            "FaultHandler After(string kind) => new FaultHandler((context, _) =>",
         ),
         (
             "Adapters/A2AWireHandler.cs",
@@ -5313,8 +5371,8 @@ def check_dotnet():
         ),
         (
             "Adapters/A2AWireHandler.cs",
-            "return failed.TryGetValue((endpoint, asked.Task), out var task)",
-            "return failed.FirstOrDefault(p => p.Key.Task == asked.Task).Value is { } task",
+            "if (!tasks.TryGetValue((endpoint, asked.Task), out var task))",
+            "if (tasks.FirstOrDefault(p => p.Key.Task == asked.Task).Value is not { } task)",
         ),
         (
             "Adapters/A2AWireHandler.cs",
@@ -5344,8 +5402,60 @@ def check_dotnet():
         ("Adapters/A2AWireHandler.cs", '["code"] = -32002', '["code"] = -32001'),
         (
             "Adapters/A2AWireHandler.cs",
+            'is in terminal state: {state}",',
             'is in terminal state: TASK_STATE_FAILED",',
-            'is in terminal state: TASK_STATE_COMPLETED",',
+        ),
+        # Tasks that a fault canceled or left waiting for input (#84, slice D).
+        ("Adapters/A2AWireHandler.cs", "        [Canceled] = After(Canceled),\n", ""),
+        (
+            "Adapters/A2AWireHandler.cs",
+            '        [Canceled] = "TASK_STATE_CANCELED",',
+            '        [Canceled] = "TASK_STATE_FAILED",',
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            '        [Input] = "TASK_STATE_INPUT_REQUIRED",',
+            '        [Input] = "TASK_STATE_WORKING",',
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "        flight.State = kind;",
+            "        flight.State = AfterCommit;",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            'if (asked.Method == "CancelTask" && (string?)task["status"]!["state"] == Waiting)',
+            'if (asked.Method == "")',
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            'history.Add(status["message"]!.DeepClone());',
+            "_ = status;",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            'canceled["status"] = new JsonObject { ["state"] = Ended };',
+            'status["state"] = Ended;',
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "                tasks[(endpoint, asked.Task)] = canceled;\n",
+            "",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "else if (method == Subscribe && state == Waiting)",
+            'else if (method == "")',
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "Content = method is Streaming or Subscribe",
+            "Content = method == Streaming",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            'private const string Ended = "TASK_STATE_CANCELED";',
+            'private const string Ended = "TASK_STATE_FAILED";',
         ),
         # A repeated property of a request: its last value counts, in its first place.
         (
@@ -7412,6 +7522,12 @@ TYPESCRIPT = [
         '.some((e) => e.kind !== "note" && e.kind !== "outage" && e.kind !== "release")',
         '.some((e) => e.kind !== "note")',
     ),
+    # A deferral that only a note passed is ineffective (#106).
+    (
+        "engine.ts",
+        '.some((e) => e.kind !== "note" && e.kind !== "outage" && e.kind !== "release")',
+        ".some(() => true)",
+    ),
     (
         "engine.ts",
         "          this.advance(f.ms);\n",
@@ -8388,6 +8504,24 @@ TYPESCRIPT = [
         "String((JSON.parse(token) as string).length)",
     ),
     ("fetch.ts", 'const COPY = "_perturb";', 'const COPY = "_copy";'),
+    # repeated_call: a later Responses request that answers a copy without
+    # stating it states the copy before its first answer (ADR 0071).
+    (
+        "fetch.ts",
+        'if (this.copies.length > 0 && flight.api === "responses")',
+        'if (this.copies.length < 0 && flight.api === "responses")',
+    ),
+    (
+        "fetch.ts",
+        "    const original = call.slice(0, -COPY.length);",
+        "    const original = call;",
+    ),
+    ("fetch.ts", "if (stated.has(call) || ", "if (stated.has(call + COPY) || "),
+    (
+        "fetch.ts",
+        "if (original !== id && ids.has(original) && ",
+        "if (ids.has(original) && ",
+    ),
     (
         "fetch.ts",
         "const call: Json = { index: state.top + 1 };",
@@ -9483,13 +9617,13 @@ TYPESCRIPT = [
     ("a2a.ts", "  flight(context, TASK_FAILED);\n", "  void context;\n"),
     (
         "a2a.ts",
-        "flight(context, AFTER_COMMIT).after = [context.attempt, context.rule];",
-        "flight(context, AFTER_COMMIT).after = [context.attempt, 0];",
+        "    call.after = [context.attempt, context.rule];",
+        "    call.after = [context.attempt, 0];",
     ),
     (
         "a2a.ts",
-        "      if (failed === undefined) return this.inner(input, init);",
-        "      if (failed === undefined || history === 0) return this.inner(input, init);",
+        "      if (task === undefined) return this.inner(input, init);",
+        "      if (task === undefined || history === 0) return this.inner(input, init);",
     ),
     (
         "a2a.ts",
@@ -9545,8 +9679,8 @@ TYPESCRIPT = [
     ("a2a.ts", "code: -32004,", "code: -32001,"),
     (
         "a2a.ts",
+        "terminal state: ${String(state)}` }",
         "terminal state: TASK_STATE_FAILED` }",
-        "terminal state: TASK_STATE_CANCELED` }",
     ),
     (
         "a2a.ts",
@@ -9625,8 +9759,8 @@ TYPESCRIPT = [
     ("a2a.ts", '  ["artifactUpdate", "taskId"],\n', ""),
     (
         "a2a.ts",
-        '  if (method === "SendStreamingMessage") {\n    return new Response(`data: ',
-        '  if (method === "message/stream") {\n    return new Response(`data: ',
+        '  if (method === "SendStreamingMessage" || method === "SubscribeToTask") {\n    return new Response(`data: ',
+        '  if (method === "message/stream" || method === "SubscribeToTask") {\n    return new Response(`data: ',
     ),
     (
         "a2a.ts",
@@ -9650,12 +9784,12 @@ TYPESCRIPT = [
     ),
     (
         "a2a.ts",
-        "        this.failed.set(JSON.stringify([at, result.task.id]), result.task);\n        return reply;",
+        "        this.tasks.set(JSON.stringify([at, result.task.id]), result.task);\n        return reply;",
         "        return reply;",
     ),
     (
         "a2a.ts",
-        "\n    this.failed.set(JSON.stringify([at, result.task.id]), result.task);\n    this.port.expose",
+        "\n    this.tasks.set(JSON.stringify([at, result.task.id]), result.task);\n    this.port.expose",
         "\n    this.port.expose",
     ),
     (
@@ -9686,6 +9820,51 @@ TYPESCRIPT = [
     ("a2a.ts", "      call.sent = true;", "      call.sent = false;"),
     ("a2a.ts", "fixture(fault, { ...message })", "fixture(fault, {})"),
     ("a2a.ts", "      offers: OFFERS,", "      offers: new Set([...OFFERS].slice(1)),"),
+    # Tasks that a fault canceled or left waiting for input (#84, slice D).
+    ("a2a.ts", 'return phased("response", async', 'return phased("admit", async'),
+    ("a2a.ts", "  [CANCELED]: after(CANCELED),\n", ""),
+    (
+        "a2a.ts",
+        '  [CANCELED]: "TASK_STATE_CANCELED",',
+        '  [CANCELED]: "TASK_STATE_FAILED",',
+    ),
+    (
+        "a2a.ts",
+        '  [INPUT]: "TASK_STATE_INPUT_REQUIRED",\n});',
+        '  [INPUT]: "TASK_STATE_WORKING",\n});',
+    ),
+    ("a2a.ts", "    call.state = kind;\n", "    call.state = AFTER_COMMIT;\n"),
+    (
+        "a2a.ts",
+        'if (method === "CancelTask" && status["state"] === WAITING) {',
+        'if (method === "CancelTask" && status["state"] === "") {',
+    ),
+    (
+        "a2a.ts",
+        'history: [...(task["history"] as unknown[]), status["message"]],',
+        'history: task["history"],',
+    ),
+    (
+        "a2a.ts",
+        "          status: { state: ENDED },",
+        "          status: { ...status, state: ENDED },",
+    ),
+    ("a2a.ts", "        this.tasks.set(key, ended);\n", ""),
+    (
+        "a2a.ts",
+        '} else if (method === "SubscribeToTask" && state === WAITING) {',
+        '} else if (method === "SubscribeToTask" && state === "") {',
+    ),
+    (
+        "a2a.ts",
+        'if (method === "SendStreamingMessage" || method === "SubscribeToTask") {',
+        'if (method === "SendStreamingMessage") {',
+    ),
+    (
+        "a2a.ts",
+        'const ENDED = "TASK_STATE_CANCELED";',
+        'const ENDED = "TASK_STATE_FAILED";',
+    ),
     # The request the adapter carries keeps the caller's scope, and an inner
     # scope keeps the request.
     (
@@ -10505,6 +10684,13 @@ TYPESCRIPT = [
     # delay past the clock's limit to an abort, a committed check to a write
     # and the proposal's facts to its calls (#61).
     ("reader.ts", "  if (quiet.size > 0) {", "  if (quiet.size < 0) {"),
+    # The transitions of a mark recorded before a deferral waited do not make it
+    # applied.
+    (
+        "reader.ts",
+        "transition(event, queue.shift() as Transition);",
+        "transition(event, queue.shift() as Transition);\n quiet.clear();",
+    ),
     (
         "reader.ts",
         ' || (event.kind === "mark" && pending.length > 0 && held === current)',

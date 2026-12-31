@@ -300,7 +300,8 @@ public sealed class ParallelTests
             await Task.Yield();
             await cancel.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
-            await port.MemberAsync(0, 0, 3, Call);
+            // Bounded, so that a call left waiting for the cancelled one fails the test instead of hanging it.
+            await port.MemberAsync(0, 0, 3, Call).WaitAsync(TimeSpan.FromSeconds(10));
             return new Dictionary<string, int> { ["calls"] = calls };
         });
         var control = run.Results[0];
@@ -328,7 +329,7 @@ public sealed class ParallelTests
                 port.MemberAsync(0, 0, 2, First, cancel.Token),
                 port.MemberAsync(0, 1, 2, ct => trial.CallAsync("a", Ok)),
             ];
-            await started.Task;
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
             await cancel.CancelAsync();
             try { await Task.WhenAll(tasks); }
             catch (OperationCanceledException) { }

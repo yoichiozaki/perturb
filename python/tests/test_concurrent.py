@@ -60,6 +60,9 @@ def _host(members):
                     if step == "sleep":
                         await s.clock.sleep(argument)
                         continue
+                    if step == "mark":
+                        s.mark(argument, agent=agent)
+                        continue
                     if step == "loop":
                         for _ in range(argument):
                             await s.clock.sleep(1)
@@ -317,3 +320,28 @@ def test_a_stop_while_members_sleep_records_no_later_time():
     # The release at 100 would be recorded only if the clock moved.
     assert [e.kind for e in treated.events] == ["outage", "call"]
     assert all(e.time == 0 for e in treated.events)
+
+
+def test_a_deferral_that_only_a_sleeper_passes_is_ineffective():
+    # R-ATTEMPT-2 (#106): the sleeping member has not finished, so the deferred
+    # call lets it go first, but it records only a note before it finishes. A
+    # note never counts, so the deferral changed nothing.
+    async def workload(s: Session) -> dict[str, int]:
+        async def defers() -> None:
+            await s.call("a", _answer)
+
+        async def sleeps() -> None:
+            await s.clock.sleep(100)
+            s.note("woke")
+
+        await s.gather(defers, sleeps)
+        return {"calls": 1}
+
+    plan = _plan(faults=[{"operation": "a", "kind": "defer"}])
+    control, treated = _go(plan, workload).results
+    assert [(e.kind, e.name, e.exposure) for e in treated.events] == [
+        ("call", "a", None),
+        ("inject", "defer", "ineffective"),
+        ("note", "woke", None),
+    ]
+    assert (treated.outcome, treated.issues) == ("Not Exercised", ("unexposed-1",))

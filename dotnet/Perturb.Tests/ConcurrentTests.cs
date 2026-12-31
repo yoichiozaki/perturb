@@ -79,6 +79,11 @@ public sealed class ConcurrentTests
                     for (int i = 0; i < argument.GetValue<int>(); i++) await t.Clock.SleepAsync(1, ct);
                     continue;
                 }
+                if (step == "mark")
+                {
+                    t.Mark(argument.GetValue<string>(), agent);
+                    continue;
+                }
                 Interlocked.Increment(ref calls);
                 try
                 {
@@ -308,5 +313,27 @@ public sealed class ConcurrentTests
         // The release at 100 would be recorded only if the clock moved.
         Assert.Equal(["outage", "call"], treated.Events.Select(e => e.Kind));
         Assert.All(treated.Events, e => Assert.Equal(0, e.Time));
+    }
+
+    [Fact]
+    public async Task ADeferralThatOnlyASleeperPassesIsIneffective()
+    {
+        // R-ATTEMPT-2 (#106): the sleeping member has not finished, so the deferred call lets it go first, but it
+        // records only a note before it finishes. A note never counts, so the deferral changed nothing.
+        var run = await Go(async (t, _) =>
+        {
+            await t.GatherAsync(
+                ct => t.CallAsync("a", _ => Task.FromResult("ok")),
+                async ct =>
+                {
+                    await t.Clock.SleepAsync(100, ct);
+                    t.Note("woke");
+                });
+            return Calls(1);
+        }, Plan("""{"faults":[{"operation":"a","kind":"defer"}]}"""));
+        var treated = run.Results[1];
+        Assert.Equal([("call", "a", null), ("inject", "defer", "ineffective"), ("note", "woke", null)],
+            treated.Events.Select(e => (e.Kind, e.Name, e.Exposure)));
+        Assert.Equal(("Not Exercised", "unexposed-1"), (treated.Outcome, Assert.Single(treated.Issues)));
     }
 }

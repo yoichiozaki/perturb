@@ -207,10 +207,10 @@ public sealed class A2AWireTests
 
     // What happened to each of the case's later requests: whether the server received it and, when it did not, what
     // the adapter answered.
-    private static async Task<List<(bool Sent, int? Status, JsonNode? Result, JsonNode? Error)>> Then(HttpClient http,
+    private static async Task<List<(bool Sent, int? Status, JsonNode? Result, JsonNode? Error, JsonNode? Stream)>> Then(HttpClient http,
         JsonElement @case, List<JsonElement?> sent, Dictionary<string, string> names, CancellationToken ct)
     {
-        var seen = new List<(bool, int?, JsonNode?, JsonNode?)>();
+        var seen = new List<(bool, int?, JsonNode?, JsonNode?, JsonNode?)>();
         if (!@case.TryGetProperty("then", out var steps)) return seen;
         foreach (var step in steps.EnumerateArray())
         {
@@ -240,13 +240,20 @@ public sealed class A2AWireTests
                 var received = sent.Count > before;
                 if (received || response is null)
                 {
-                    seen.Add((received, null, null, null));
+                    seen.Add((received, null, null, null, null));
                     continue;
                 }
-                var reply = JsonNode.Parse(await response.Content.ReadAsStringAsync(ct), documentOptions: Deep)!;
-                Assert.True(JsonNode.DeepEquals(reply["id"],
-                    JsonNode.Parse(step.GetProperty("request").GetProperty("id").GetRawText())));
-                seen.Add((false, (int)response.StatusCode, reply["result"]?.DeepClone(), reply["error"]?.DeepClone()));
+                var id = JsonNode.Parse(step.GetProperty("request").GetProperty("id").GetRawText());
+                var body = await response.Content.ReadAsStringAsync(ct);
+                if (response.Content.Headers.ContentType?.MediaType == "text/event-stream")
+                {
+                    seen.Add((false, (int)response.StatusCode, null, null, StreamResults(body, id)));
+                    continue;
+                }
+                var reply = JsonNode.Parse(body, documentOptions: Deep)!;
+                Assert.True(JsonNode.DeepEquals(reply["id"], id));
+                seen.Add((false, (int)response.StatusCode, reply["result"]?.DeepClone(), reply["error"]?.DeepClone(),
+                    null));
             }
         }
         return seen;
@@ -276,7 +283,7 @@ public sealed class A2AWireTests
         var ledger = new List<string>();
         var sent = new List<JsonElement?>();
         var seen = new Dictionary<string, object?>();
-        var then = new List<(bool Sent, int? Status, JsonNode? Result, JsonNode? Error)>();
+        var then = new List<(bool Sent, int? Status, JsonNode? Result, JsonNode? Error, JsonNode? Stream)>();
         var run = await Execute(new Fault(fault.GetProperty("operation").GetString()!,
             fault.GetProperty("kind").GetString()!,
             Value: fault.TryGetProperty("value", out var value) ? value.GetString() : null), operations,
@@ -397,6 +404,7 @@ public sealed class A2AWireTests
             JsonNode? Stated(string key) => step.TryGetProperty(key, out var given) ? JsonNode.Parse(given.GetRawText()) : null;
             Assert.True(Bound(Stated("result"), record.Result, bound), $"{step.GetRawText()}: {record.Result?.ToJsonString()}");
             Assert.True(Bound(Stated("rpcError"), record.Error, bound), $"{step.GetRawText()}: {record.Error?.ToJsonString()}");
+            Assert.True(Bound(Stated("stream"), record.Stream, bound), $"{step.GetRawText()}: {record.Stream?.ToJsonString()}");
         }
     }
 
@@ -451,7 +459,7 @@ public sealed class A2AWireTests
             return Task.CompletedTask;
         })).Results[0];
         Assert.Equal("Passed", fine.Outcome);
-        foreach (var kind in new[] { "task_failed", "task_failed_after_commit" })
+        foreach (var kind in new[] { "task_failed", "task_failed_after_commit", "task_canceled", "task_input_required" })
         {
             var outside = await Execute(new Fault("pay", kind),
                 new Dictionary<string, OperationKind> { ["pay"] = OperationKind.Call }, async (trial, _) =>
@@ -529,20 +537,22 @@ public sealed class A2AWireTests
         Assert.DoesNotContain(replies, r => r.Contains("TASK_STATE_FAILED", StringComparison.Ordinal));
     }
 
-    [Fact]
-    public async Task TwoTasksFailedAfterCommitCannotMeetOnOneCall()
+    [Theory]
+    [InlineData("task_failed_after_commit", "task_failed_after_commit")]
+    [InlineData("task_canceled", "task_input_required")]
+    public async Task TwoResponsePhaseA2ARulesCannotMeetOnOneCall(string first, string second)
     {
         var operations = Fixture.GetProperty("operations").EnumerateObject()
             .ToDictionary(p => p.Name, p => Kind(p.Value.GetString()!));
         var started = 0;
         var refused = await Assert.ThrowsAsync<FormatException>(() => Execute(
-            [new Fault("issue_refund", "task_failed_after_commit"), new Fault("issue_refund", "task_failed_after_commit")],
+            [new Fault("issue_refund", first), new Fault("issue_refund", second)],
             operations, (_, _) =>
             {
                 started++;
                 return Task.CompletedTask;
             }, Experiment.V3));
-        Assert.StartsWith("Faults 1 (task_failed_after_commit) and 2 (task_failed_after_commit) can act in the " +
+        Assert.StartsWith($"Faults 1 ({first}) and 2 ({second}) can act in the " +
             "response phase of one call of 'issue_refund'", refused.Message);
         Assert.Equal(0, started);
     }

@@ -313,6 +313,9 @@ class FaultTransport(Generic[Req, Resp]):
         self._error_note = None if error_note is None else label(error_note)
         self._proposal = proposal
         self._retry_after = retry_after
+        # The function calls repeated_call added to Responses answers, which the
+        # service never stored (ADR 0071).
+        self._copies: list[dict[str, str]] = []
 
     async def _send(self, request: Req) -> Resp:
         try:
@@ -345,6 +348,8 @@ class FaultTransport(Generic[Req, Resp]):
                 raise self._port.defect(
                     RuntimeError("Expected a model request")
                 ) from None
+        if self._copies and flight.api == "responses":
+            request = await self._restate(request)
         token = _SENDING.set(flight)
         try:
             try:
@@ -478,6 +483,10 @@ class FaultTransport(Generic[Req, Resp]):
                     f"{error}"
                 )
             ) from None
+        if changed and flight.effect == "repeated_call" and flight.api == "responses":
+            for copy in _copies(media, body):
+                if copy not in self._copies:
+                    self._copies.append(copy)
         # The body is decoded and has a new length.
         headers = [
             (name, value)
@@ -497,6 +506,39 @@ class FaultTransport(Generic[Req, Resp]):
                 ),
             ),
             changed,
+        )
+
+    async def _restate(self, request: Req) -> Req:
+        """A Responses request whose input answers a call repeated_call added
+        without stating it, as a client that continues a stored response sends
+        it, with that call stated before its first answer; any other passes
+        unchanged (ADR 0071)."""
+        real: Any = request
+        try:
+            document = json.loads(await real.aread())
+        except (ValueError, RecursionError):
+            return request
+        items = document.get("input") if isinstance(document, dict) else None
+        if not isinstance(items, list):
+            return request
+        restated = _restated(items, self._copies)
+        if restated is None:
+            return request
+        document["input"] = restated
+        headers = [
+            (name, value)
+            for name, value in real.headers.multi_items()
+            if name.lower() not in ("content-length", "transfer-encoding")
+        ]
+        return cast(
+            Req,
+            _library(request).Request(
+                real.method,
+                real.url,
+                headers=headers,
+                content=json.dumps(document).encode(),
+                extensions=real.extensions,
+            ),
         )
 
     async def _cut(self, request: Req, response: Resp) -> Resp:
@@ -1744,6 +1786,70 @@ def _repeated_events(blocks: list[_Block]) -> list[_Block]:
         if block.data is not None and type(block.data.get("sequence_number")) is int:
             block.data["sequence_number"] += 2
     return [*blocks[:at], *copies, *blocks[at:]]
+
+
+_STATED = ("call_id", "name", "arguments")
+
+
+def _copies(media: str, body: bytes) -> list[dict[str, str]]:
+    """The function calls a rewritten Responses answer states whose call id is
+    another stated call's with _perturb after it: the copies repeated_call
+    added, each as a client states it again, by its call id, name and arguments.
+    A stream states its calls in its done items and its final responses."""
+    items: list[Any] = []
+    if media.partition(";")[0].strip().lower() == "application/json":
+        items = _output_list(_object(json.loads(body)))
+    else:
+        for block in (_Block(text) for text in _split(body.decode("utf-8"))):
+            if block.data is None:
+                continue
+            if block.type == "response.output_item.done":
+                items.append(block.data.get("item"))
+            elif block.type in ("response.completed", "response.incomplete"):
+                response = block.data.get("response")
+                if isinstance(response, dict) and isinstance(
+                    response.get("output"), list
+                ):
+                    items.extend(response["output"])
+    calls = [
+        {"type": "function_call", **{key: item[key] for key in _STATED}}
+        for item in items
+        if _function_call(item) and all(isinstance(item.get(k), str) for k in _STATED)
+    ]
+    ids = {call["call_id"] for call in calls}
+    found: list[dict[str, str]] = []
+    for call in calls:
+        original = call["call_id"].removesuffix(_COPY)
+        if original != call["call_id"] and original in ids and call not in found:
+            found.append(call)
+    return found
+
+
+def _restated(items: list[Any], copies: list[dict[str, str]]) -> list[Any] | None:
+    """A Responses input with each copy that one of its function call outputs
+    answers, and none of its function calls states, inserted before the first
+    output that answers the copy or the call it copies; None when no copy is
+    missing."""
+
+    def answering(item: object, *ids: str) -> bool:
+        return (
+            isinstance(item, dict)
+            and item.get("type") == "function_call_output"
+            and item.get("call_id") in ids
+        )
+
+    stated = {item.get("call_id") for item in items if _function_call(item)}
+    restated = list(items)
+    for copy in copies:
+        call = copy["call_id"]
+        if call in stated or not any(answering(item, call) for item in items):
+            continue
+        original = call.removesuffix(_COPY)
+        at = next(
+            n for n, item in enumerate(restated) if answering(item, call, original)
+        )
+        restated.insert(at, dict(copy))
+    return None if len(restated) == len(items) else restated
 
 
 def _refused_completion(document: dict[str, Any]) -> dict[str, Any]:

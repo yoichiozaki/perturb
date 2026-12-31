@@ -121,6 +121,8 @@ refund main to broken: violation; 1 new, 0 persisting, 0 masked, 0 unsearched, 0
 perturb-gate/changes
 ```
 
+The agents on a framework call their model through the model seam, so the search also asks for the refund twice in one model answer (`repeated_call`), and the framework runs both calls before the model can check anything. Their main variant's refund is idempotent, as a payment service's is under an idempotency key, and the broken one's gate prints a second new finding first: `new finding-1: repeated_call on model #2 by refunds`, then `new finding-2: response_loss on issue_refund #1 by refunds`.
+
 The TypeScript host comes with the TypeScript harness ([#89](https://github.com/yoichiozaki/perturb/issues/89)).
 
 ## Retry filters

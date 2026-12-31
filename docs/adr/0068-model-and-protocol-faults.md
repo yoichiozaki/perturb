@@ -81,7 +81,10 @@ The rules, pinned by `conformance/unknown-tool.json`,
   `response.completed` or `response.incomplete` (else at the end); the copies
   are numbered after the largest earlier sequence number, every later
   integer sequence number grows by two, and the final response holds the
-  copy by the JSON rule.
+  copy by the JSON rule. (Amended by
+  [ADR 0071](0071-repeated-calls-in-stored-conversations.md): a later
+  Responses request that answers the copy without stating it gets the copy
+  stated, since the service stored the answer without it.)
 - **`refusal`.** The refusal is the text "Perturb injected refusal: I'm
   sorry, but I can't help with that." A Chat Completions message with
   non-empty text gets `content: null` and the refusal; its tool calls stay. A

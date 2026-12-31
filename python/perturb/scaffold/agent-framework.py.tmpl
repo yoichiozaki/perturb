@@ -8,6 +8,9 @@ model is scripted, so the agent runs offline; in your agent, wire your own
 model client the same way. The main variant's instructions say to check a
 refund's status before trying again; under the broken ones the model retries
 blindly, so a refund whose reply was lost is issued twice.
+The main variant's refund tool also refunds an order only once, as a payment
+service does under an idempotency key: a model that asks for the same refund
+twice in one answer has both calls run before it can check anything.
 """
 
 from __future__ import annotations
@@ -42,13 +45,15 @@ class Ledger:
             await client.close()
 
 
-def tools(ledger: Ledger) -> list[Tool]:
+def tools(ledger: Ledger, keyed: bool) -> list[Tool]:
     async def lookup_order(order: str) -> str:
         """Read an order."""
         return "paid"
 
     async def issue_refund(order: str) -> str:
         """Refund an order."""
+        if keyed and order in ledger.refunds:
+            return "refunded"
         ledger.refunds.append(order)
         return "refunded"
 
@@ -108,7 +113,7 @@ def support(variant: str) -> Harness[Ledger, Agent]:
         ledger.clients.append(sdk)
         client = OpenAIChatCompletionClient("scripted", async_client=sdk)
         instructions = INSTRUCTIONS + (CAREFUL if variant == "main" else "")
-        return Agent(client, instructions, name="refunds", tools=tools(ledger))
+        return Agent(client, instructions, name="refunds", tools=tools(ledger, variant == "main"))
 
     harness = attach(
         build,

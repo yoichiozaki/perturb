@@ -10,6 +10,9 @@ client the same way. The main variant's instructions say to check a refund's
 status before trying again; under the broken ones the model retries blindly,
 so a refund whose reply was lost is issued twice. Tracing is disabled, so
 nothing is sent to OpenAI.
+The main variant's refund tool also refunds an order only once, as a payment
+service does under an idempotency key: a model that asks for the same refund
+twice in one answer has both calls run before it can check anything.
 """
 
 from __future__ import annotations
@@ -51,13 +54,15 @@ class Ledger:
             await client.close()
 
 
-def tools(ledger: Ledger) -> list[Tool]:
+def tools(ledger: Ledger, keyed: bool) -> list[Tool]:
     async def lookup_order(order: str) -> str:
         """Read an order."""
         return "paid"
 
     async def issue_refund(order: str) -> str:
         """Refund an order."""
+        if keyed and order in ledger.refunds:
+            return "refunded"
         ledger.refunds.append(order)
         return "refunded"
 
@@ -119,7 +124,7 @@ def support(variant: str) -> Harness[Ledger, Agent[Any]]:
         return Agent(
             name="refunds",
             instructions=INSTRUCTIONS + (CAREFUL if variant == "main" else ""),
-            tools=[function_tool(tool) for tool in wire_tools(wiring, tools(ledger))],
+            tools=[function_tool(tool) for tool in wire_tools(wiring, tools(ledger, variant == "main"))],
             model=OpenAIChatCompletionsModel("scripted", openai_client=client),
         )
 

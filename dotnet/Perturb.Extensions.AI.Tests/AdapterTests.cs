@@ -439,15 +439,23 @@ public sealed class AdapterTests
     {
         public List<string> Sent { get; } = [];
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+        // The body of each request the server received.
+        public List<string> Bodies { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
-            lock (Sent) Sent.Add(request.RequestUri!.AbsolutePath);
+            var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
+            lock (Sent)
+            {
+                Sent.Add(request.RequestUri!.AbsolutePath);
+                Bodies.Add(body);
+            }
             var media = (string)@case["type"]!;
-            return Task.FromResult(new HttpResponseMessage((HttpStatusCode)((int?)@case["status"] ?? 200))
+            return new HttpResponseMessage((HttpStatusCode)((int?)@case["status"] ?? 200))
             {
                 Content = new StringContent(Encode(media, @case["body"]), Encoding.UTF8, media),
-            });
+            };
         }
     }
 
@@ -533,20 +541,32 @@ public sealed class AdapterTests
         var media = (string)@case["type"]!;
         var status = (int?)@case["status"] ?? 200;
         var seen = new Dictionary<string, (int Status, string Body)>();
+        var received = new Dictionary<string, List<string>>();
+        var then = @case["then"]?.AsArray().OfType<JsonObject>().ToList() ?? [];
         string Expected(string key) => Normal(media, Encode(media, @case[key]));
-        Task<Run> Rewrite(string version) => Execute(Plan(version, new Fault("model", kind)),
+        // Later requests of the arm are sent unfaulted, to see what the server gets.
+        Task<Run> Rewrite(string version) => Execute(Plan(version, new Fault("model", kind, Invocation: 1)),
             new() { ["model"] = OperationKind.Call }, async (trial, ct) =>
             {
-                using var client = new HttpClient(new FaultHttpHandler(trial, new Served(@case)));
+                var served = new Served(@case);
+                lock (received) received[trial.Arm] = served.Bodies;
+                using var client = new HttpClient(new FaultHttpHandler(trial, served));
+                var url = new Uri("https://offline.invalid" + (string)@case["path"]!);
                 try
                 {
-                    using var response = await client.PostAsync(new Uri("https://offline.invalid" + (string)@case["path"]!),
-                        new StringContent("{}"), ct);
+                    using var response = await client.PostAsync(url, new StringContent("{}"), ct);
                     seen[trial.Arm] = ((int)response.StatusCode, Normal(media, await response.Content.ReadAsStringAsync(ct)));
                 }
                 // A framework may swallow whatever the client sees; a body the fault cannot rewrite still ends the arm
                 // as Infrastructure Error (#55).
-                catch (Exception) { }
+                catch (Exception) { return new Dictionary<string, int> { ["done"] = 1 }; }
+                foreach (var step in then)
+                {
+                    var body = step["request"] is JsonValue text && text.TryGetValue<string>(out var raw)
+                        ? raw
+                        : step["request"]!.ToJsonString();
+                    using var answer = await client.PostAsync(url, new StringContent(body, Encoding.UTF8, "application/json"), ct);
+                }
                 return new Dictionary<string, int> { ["done"] = 1 };
             });
         var run = await Rewrite(Experiment.Version);
@@ -559,9 +579,21 @@ public sealed class AdapterTests
         }
         Assert.Equal("Passed", run.Results[1].Outcome);
         Assert.Equal((status, Expected("rewritten")), seen["treatment"]);
+        foreach (var (arm, member) in new[] { ("control", "request"), ("treatment", "forwarded") })
+        {
+            var got = received[arm].Skip(1).ToList();
+            Assert.Equal(then.Count, got.Count);
+            foreach (var (step, body) in then.Zip(got))
+            {
+                var textual = step["request"] is JsonValue value && value.GetValueKind() == JsonValueKind.String;
+                Assert.Equal(textual ? (string)step[member]! : Canonical(step[member]!.ToJsonString()),
+                    textual ? body : Canonical(body));
+            }
+        }
         // v3alpha1 records whether the rewrite changed the response; one that changed nothing cannot pass, though v1
         // above passes it.
         seen.Clear();
+        received.Clear();
         var treated = (await Rewrite(Experiment.V3)).Results[1];
         var exposure = (string)@case["exposure"]!;
         Assert.Equal(exposure, Assert.Single(treated.Events, e => e.Kind == "inject").Exposure);
@@ -939,6 +971,8 @@ public sealed class AdapterTests
             ["rpc_error"] = FaultPhase.Response,
             ["task_failed"] = FaultPhase.Admit,
             ["task_failed_after_commit"] = FaultPhase.Response,
+            ["task_canceled"] = FaultPhase.Response,
+            ["task_input_required"] = FaultPhase.Response,
         }, kinds);
     }
 

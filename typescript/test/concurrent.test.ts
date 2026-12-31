@@ -64,8 +64,8 @@ function edit(document: Json, edits: readonly Json[]): Json {
 /**
  * The scripted members of the vectors: sleep waits on the arm's clock, loop
  * waits 1 ms that many times, call and write make the call (a write commits),
- * slow makes a call of slow whose action waits that many ms on the clock, and
- * an injected signal is caught.
+ * slow makes a call of slow whose action waits that many ms on the clock, mark
+ * records that mark, and an injected signal is caught.
  */
 function host(members: readonly (readonly [string, string | number][])[]): Scenario {
   return async (s: Session) => {
@@ -80,6 +80,10 @@ function host(members: readonly (readonly [string, string | number][])[]): Scena
           }
           if (step === "loop") {
             for (let n = 0; n < (argument as number); n += 1) await s.clock.sleep(1);
+            continue;
+          }
+          if (step === "mark") {
+            s.mark(argument as string, { agent });
             continue;
           }
           calls += 1;
@@ -317,5 +321,33 @@ describe("members sharing the clock", () => {
       ["outage", "call"],
     );
     assert.ok(treated.events.every((e) => e.time === 0));
+  });
+
+  test("a deferral that only a sleeper passes is ineffective", async () => {
+    // R-ATTEMPT-2 (#106): the sleeping member has not finished, so the
+    // deferred call lets it go first, but it records only a note before it
+    // finishes. A note never counts, so the deferral changed nothing.
+    const workload: Scenario = async (s) => {
+      await s.gather(
+        async () => {
+          await s.call("a", answer);
+        },
+        async () => {
+          await s.clock.sleep(100);
+          s.note("woke");
+        },
+      );
+      return { calls: 1 };
+    };
+    const treated = (await go(workload, { faults: [{ operation: "a", kind: "defer" }] })).results[1] as Row;
+    assert.deepEqual(
+      treated.events.map((e) => [e.kind, e.name, e.exposure]),
+      [
+        ["call", "a", null],
+        ["inject", "defer", "ineffective"],
+        ["note", "woke", null],
+      ],
+    );
+    assert.deepEqual([treated.outcome, [...treated.issues]], ["Not Exercised", ["unexposed-1"]]);
   });
 });

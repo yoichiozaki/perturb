@@ -863,17 +863,31 @@ def served(case):
 )
 def test_rewriting_faults_change_each_response_as_the_conformance_files_say(kind, case):
     seen = {}
+    received: dict[str, list[str]] = {}
+    then = case.get("then", [])
 
     async def scenario(session):
         arm = "treatment" if session.treatment else "control"
-        transport = FaultTransport(session, httpx2.MockTransport(served(case)))
+        bodies = received.setdefault(arm, [])
+        answer = served(case)
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            bodies.append(request.content.decode("utf-8"))
+            return answer(request)
+
+        transport = FaultTransport(session, httpx2.MockTransport(handler))
+        url = f"https://offline.invalid{case['path']}"
         async with httpx2.AsyncClient(transport=transport) as client:
             try:
-                response = await client.post(
-                    f"https://offline.invalid{case['path']}", json={}
-                )
+                response = await client.post(url, json={})
             except Exception:  # noqa: BLE001 - a framework may swallow the defect
                 return {"done": 1}
+            for step in then:
+                body = step["request"]
+                if isinstance(body, str):
+                    await client.post(url, content=body.encode())
+                else:
+                    await client.post(url, json=body)
         seen[arm] = (response.status_code, decode(case["type"], response.text))
         return {"done": 1}
 
@@ -881,7 +895,8 @@ def test_rewriting_faults_change_each_response_as_the_conformance_files_say(kind
         # A string body is the text sent, compared after parsing it alike.
         return decode(case["type"], encode(case["type"], value).decode())
 
-    plan = replace(PLAN, faults=(Fault("model", kind),))
+    # Later requests of the arm are sent unfaulted, to see what the server gets.
+    plan = replace(PLAN, faults=(Fault("model", kind, invocation=1),))
     control, treated = execute(plan, scenario, {"model": "call"}).results
     status = case.get("status", 200)
     assert (control.outcome, seen["control"]) == (
@@ -895,9 +910,16 @@ def test_rewriting_faults_change_each_response_as_the_conformance_files_say(kind
             "Passed",
             (status, expected(case["rewritten"])),
         )
+    for arm, member in (("control", "request"), ("treatment", "forwarded")):
+        got = received[arm][1:]
+        assert [
+            text if isinstance(step["request"], str) else json.loads(text)
+            for step, text in zip(then, got, strict=True)
+        ] == [step[member] for step in then], arm
     # v3alpha1 records whether the rewrite changed the response; one that changed
     # nothing cannot pass, though v1 above passes it.
     seen.clear()
+    received.clear()
     _, treated = execute(
         replace(plan, api_version=V3), scenario, {"model": "call"}
     ).results
@@ -1080,6 +1102,8 @@ def test_the_adapters_declare_where_their_effects_act():
         "rpc_error": "response",
         "task_failed": "admit",
         "task_failed_after_commit": "response",
+        "task_canceled": "response",
+        "task_input_required": "response",
     }
 
 
@@ -2598,6 +2622,10 @@ async def a2a_then(
         record["sent"] = len(sent) > before
         if not record["sent"] and response is not None:
             record["status"] = response.status_code
+            if response.headers.get("content-type", "").startswith("text/event-stream"):
+                record["stream"] = stream_results(response, step["request"]["id"])
+                seen.append(record)
+                continue
             reply = json.loads(response.text)
             assert reply["id"] == step["request"]["id"]
             key = "rpcError" if "error" in reply else "result"
@@ -2745,7 +2773,7 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
     for step, record in zip(then, seen["then"], strict=True):
         assert record["sent"] is step["sent"], step
         assert record.get("status") == step.get("status"), (step, record)
-        for key in ("result", "rpcError"):
+        for key in ("result", "rpcError", "stream"):
             assert bound(step.get(key), record.get(key), names), (step, record)
 
 
@@ -2974,32 +3002,10 @@ def test_a_task_failed_after_commit_records_whether_the_client_saw_it(
     assert "TASK_STATE_FAILED" not in json.dumps(replies)
 
 
-@pytest.mark.parametrize("kind", ["task_failed", "task_failed_after_commit"])
-def test_the_a2a_sdk_reads_a_task_that_a_fault_failed_as_a_task_the_agent_failed(kind):
-    """Through WireTransport, the A2A SDK's client reads a task that the fault
-    failed as the A2A SDK's server answers about a task that the agent itself
-    failed, while the agent knows the task as it is: completed, or not at all."""
-    from a2a.client import ClientConfig, create_client
-    from a2a.server.request_handlers import DefaultRequestHandler
-    from a2a.server.routes import create_jsonrpc_routes
-    from a2a.server.tasks import InMemoryTaskStore
-    from a2a.types import (
-        AgentCapabilities,
-        AgentCard,
-        AgentInterface,
-        AgentSkill,
-        CancelTaskRequest,
-        GetTaskRequest,
-        Message,
-        Part,
-        Role,
-        SendMessageRequest,
-        SubscribeToTaskRequest,
-        TaskState,
-    )
-    from a2a.utils.errors import A2AError
-    from refund_agent import AGENTS, Delegate
-    from starlette.applications import Starlette
+def refunds_card():
+    """The URL and agent card of a remote refunds agent that streams."""
+    from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
+    from refund_agent import AGENTS
 
     url = f"{AGENTS}/refunds"
     card = AgentCard(
@@ -3021,6 +3027,33 @@ def test_the_a2a_sdk_reads_a_task_that_a_fault_failed_as_a_task_the_agent_failed
             )
         ],
     )
+    return url, card
+
+
+@pytest.mark.parametrize("kind", ["task_failed", "task_failed_after_commit"])
+def test_the_a2a_sdk_reads_a_task_that_a_fault_failed_as_a_task_the_agent_failed(kind):
+    """Through WireTransport, the A2A SDK's client reads a task that the fault
+    failed as the A2A SDK's server answers about a task that the agent itself
+    failed, while the agent knows the task as it is: completed, or not at all."""
+    from a2a.client import ClientConfig, create_client
+    from a2a.server.request_handlers import DefaultRequestHandler
+    from a2a.server.routes import create_jsonrpc_routes
+    from a2a.server.tasks import InMemoryTaskStore
+    from a2a.types import (
+        CancelTaskRequest,
+        GetTaskRequest,
+        Message,
+        Part,
+        Role,
+        SendMessageRequest,
+        SubscribeToTaskRequest,
+        TaskState,
+    )
+    from a2a.utils.errors import A2AError
+    from refund_agent import Delegate
+    from starlette.applications import Starlette
+
+    url, card = refunds_card()
     ledger: list[str] = []
     seen: list[dict[str, object]] = []
 
@@ -3154,16 +3187,241 @@ def test_the_a2a_sdk_reads_a_task_that_a_fault_failed_as_a_task_the_agent_failed
     assert control.outcome == "Passed"
 
 
-def test_two_task_failed_after_commit_rules_cannot_meet_on_one_call():
+@pytest.mark.parametrize("kind", ["task_canceled", "task_input_required"])
+def test_the_a2a_sdk_reads_a_task_that_a_fault_ended_as_the_agent_s_own(kind):
+    """Through WireTransport, the A2A SDK's client reads a task that task_canceled
+    canceled, or that task_input_required left waiting for input, as the A2A SDK's
+    server answers about a task that the agent itself canceled or left waiting,
+    also once the client cancels the waiting task, while the agent knows the task
+    as it is: completed."""
+    from a2a.client import ClientConfig, create_client
+    from a2a.helpers import new_task_from_user_message
+    from a2a.server.request_handlers import DefaultRequestHandler
+    from a2a.server.routes import create_jsonrpc_routes
+    from a2a.server.tasks import InMemoryTaskStore, TaskUpdater
+    from a2a.types import (
+        CancelTaskRequest,
+        GetTaskRequest,
+        Message,
+        Part,
+        Role,
+        SendMessageRequest,
+        SubscribeToTaskRequest,
+        TaskState,
+    )
+    from a2a.utils.errors import A2AError
+    from refund_agent import Delegate
+    from starlette.applications import Starlette
+
+    class Ends(Delegate):
+        """Cancels a task whose text is "cancel", asks for input on one whose
+        text is "ask" and cancels a waiting task without a message."""
+
+        async def execute(self, context, event_queue) -> None:
+            text = context.get_user_input()
+            if text not in ("cancel", "ask"):
+                await super().execute(context, event_queue)
+                return
+            task = new_task_from_user_message(context.message)
+            await event_queue.enqueue_event(task)
+            updater = TaskUpdater(event_queue, task.id, context.context_id)
+            said = updater.new_agent_message([Part(text="which order?")])
+            await (updater.cancel if text == "cancel" else updater.requires_input)(said)
+
+        async def cancel(self, context, event_queue) -> None:
+            await TaskUpdater(event_queue, context.task_id, context.context_id).cancel()
+
+    url, card = refunds_card()
+    ledger: list[str] = []
+    seen: list[dict[str, object]] = []
+
+    async def issue_refund(order_id: str, amount_cents: int) -> str:
+        ledger.append(order_id)
+        return "refunded"
+
+    async def send(client, text: str) -> str:
+        request = SendMessageRequest(
+            message=Message(
+                message_id="m-1", role=Role.ROLE_USER, parts=[Part(text=text)]
+            )
+        )
+        tasks = [
+            r.task.id async for r in client.send_message(request) if r.HasField("task")
+        ]
+        return tasks[0]
+
+    async def error(call, task: str) -> tuple[str, str] | None:
+        try:
+            await call()
+        except A2AError as raised:
+            return type(raised).__name__, str(raised).replace(task, "<task>")
+        return None
+
+    async def look(client, task: str) -> tuple[object, ...]:
+        """The state, the history with and without historyLength 0, and whether
+        the status has a message, as GetTask reads them."""
+        whole = await client.get_task(GetTaskRequest(id=task))
+        short = await client.get_task(GetTaskRequest(id=task, history_length=0))
+        return (
+            TaskState.Name(whole.status.state),
+            len(whole.history),
+            len(short.history),
+            whole.status.HasField("message"),
+        )
+
+    async def ended(client, task: str) -> tuple[object, ...]:
+        async def subscribe() -> None:
+            async for _ in client.subscribe(SubscribeToTaskRequest(id=task)):
+                pass
+
+        return (
+            await look(client, task),
+            await error(lambda: client.cancel_task(CancelTaskRequest(id=task)), task),
+            await error(subscribe, task),
+        )
+
+    async def waiting(client, task: str, subscribe: bool) -> tuple[object, ...]:
+        """What a client reads about a waiting task, then cancels it. The SDK's
+        own subscription to a waiting task stays open, so only the fault's is
+        read."""
+        first = await look(client, task)
+        events = (
+            [
+                TaskState.Name(r.task.status.state)
+                async for r in client.subscribe(SubscribeToTaskRequest(id=task))
+            ]
+            if subscribe
+            else None
+        )
+        canceled = await client.cancel_task(CancelTaskRequest(id=task))
+        return (
+            first,
+            events,
+            (
+                TaskState.Name(canceled.status.state),
+                len(canceled.history),
+                canceled.status.HasField("message"),
+            ),
+            await ended(client, task),
+        )
+
+    async def scenario(session):
+        ledger.clear()
+        handler = DefaultRequestHandler(
+            agent_executor=Ends(issue_refund),
+            task_store=InMemoryTaskStore(),
+            agent_card=card,
+        )
+        app = Starlette(routes=create_jsonrpc_routes(handler, "/agents/refunds"))
+        wire = A2AWireTransport(
+            session,
+            httpx.ASGITransport(app=app),
+            agents={url: "issue_refund"},
+            commits={"issue_refund": lambda: len(ledger)},
+        )
+        config = {"streaming": True}
+        async with (
+            httpx.AsyncClient(transport=wire) as through,
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as direct,
+        ):
+            client = await create_client(
+                card, ClientConfig(httpx_client=through, **config)
+            )
+            agent = await create_client(
+                card, ClientConfig(httpx_client=direct, **config)
+            )
+            refund = json.dumps({"order_id": "order-1", "amount_cents": 3500})
+            task = await send(client, refund)
+            asks = (await look(client, task))[0] == "TASK_STATE_INPUT_REQUIRED"
+            seen.append(
+                {
+                    "client": await (
+                        waiting(client, task, True) if asks else ended(client, task)
+                    ),
+                    "agent": await ended(agent, task),
+                    "own": await (
+                        waiting(agent, await send(agent, "ask"), False)
+                        if kind == "task_input_required"
+                        else ended(agent, await send(agent, "cancel"))
+                    ),
+                    "refunds": len(ledger),
+                }
+            )
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("issue_refund", kind),), api_version=V3)
+    control, treated = asyncio.run(
+        run(
+            plan,
+            scenario,
+            target="adapters",
+            operations=A2A_CASES["operations"],
+            interventions=A2A,
+        )
+    ).results
+    assert [e.kind for e in treated.events] == ["call", "inject", "commit"]
+    assert [e.exposure for e in treated.events if e.kind == "inject"] == ["applied"]
+    canceled = (
+        ("TaskNotCancelableError", "Task cannot be canceled"),
+        (
+            "UnsupportedOperationError",
+            "Task <task> is in terminal state: TASK_STATE_CANCELED",
+        ),
+    )
+    completed = (
+        ("TASK_STATE_COMPLETED", 1, 0, False),
+        ("TaskNotCancelableError", "Task cannot be canceled"),
+        (
+            "UnsupportedOperationError",
+            "Task <task> is in terminal state: TASK_STATE_COMPLETED",
+        ),
+    )
+    _, treatment = seen
+    if kind == "task_canceled":
+        # The agent's own canceled task, which the fault imitates.
+        assert treatment["own"] == (("TASK_STATE_CANCELED", 1, 0, True), *canceled)
+        assert treatment["client"] == treatment["own"]
+    else:
+        # The agent's own waiting task: GetTask, then CancelTask moves the status
+        # message to the history and the task is canceled from then on.
+        own = (
+            ("TASK_STATE_INPUT_REQUIRED", 1, 0, True),
+            None,
+            ("TASK_STATE_CANCELED", 2, False),
+            (("TASK_STATE_CANCELED", 2, 0, False), *canceled),
+        )
+        assert treatment["own"] == own
+        # The fault's subscription gets the task once and ends.
+        assert treatment["client"] == (
+            own[0],
+            ["TASK_STATE_INPUT_REQUIRED"],
+            *own[2:],
+        )
+    # The agent knows otherwise: the write ran and completed.
+    assert treatment["agent"] == completed
+    assert treatment["refunds"] == 1
+    # Without a fault, the client and the agent agree.
+    assert seen[0]["client"] == seen[0]["agent"] == completed
+    assert control.outcome == "Passed"
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("task_failed_after_commit", "task_failed_after_commit"),
+        ("task_canceled", "task_input_required"),
+    ],
+)
+def test_two_response_phase_a2a_rules_cannot_meet_on_one_call(first, second):
     started: list[int] = []
 
     async def scenario(session):
         started.append(1)
         return {"done": 1}
 
-    faults = (Fault("issue_refund", "task_failed_after_commit"),) * 2
+    faults = (Fault("issue_refund", first), Fault("issue_refund", second))
     refusal = (
-        r"Faults 1 \(task_failed_after_commit\) and 2 \(task_failed_after_commit\) "
+        rf"Faults 1 \({first}\) and 2 \({second}\) "
         r"can act in the response phase of one call of 'issue_refund'"
     )
     with pytest.raises(ValueError, match=refusal):

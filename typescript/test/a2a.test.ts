@@ -19,7 +19,7 @@ import {
   type RequestContext,
 } from "@a2a-js/sdk/server";
 
-import { Experiment, ExperimentStopped, ValidationError, explore, run, type Run, type Scenario, type Session } from "../src/index.js";
+import { Experiment, ExperimentStopped, ValidationError, explore, phaseOf, run, type Run, type Scenario, type Session } from "../src/index.js";
 import { INTERVENTIONS, wireFetch, type Fetch, type Fixture } from "../src/a2a.js";
 import type { JsonObject } from "../src/model.js";
 import { ROOT } from "./support.js";
@@ -216,6 +216,7 @@ interface Step {
   status?: number;
   result?: unknown;
   rpcError?: unknown;
+  stream?: unknown[];
 }
 
 interface Seen {
@@ -254,8 +255,15 @@ async function then(send: Fetch, steps: readonly JsonObject[], written: readonly
     const record: Step = { sent: sent.length > before };
     if (!record.sent && response !== null) {
       record.status = response.status;
-      const reply = JSON.parse(await response.text()) as JsonObject;
-      assert.deepStrictEqual(reply["id"], (step["request"] as JsonObject)["id"]);
+      const body = await response.text();
+      const id = (step["request"] as JsonObject)["id"];
+      if ((response.headers.get("content-type") ?? "").startsWith("text/event-stream")) {
+        record.stream = streamResults(body, id);
+        seen.push(record);
+        continue;
+      }
+      const reply = JSON.parse(body) as JsonObject;
+      assert.deepStrictEqual(reply["id"], id);
       if (Object.hasOwn(reply, "error")) record.rpcError = reply["error"];
       else record.result = reply["result"];
     }
@@ -355,7 +363,7 @@ for (const [n, item] of CASES.entries()) {
       const record = seen.then[i] as Step;
       assert.equal(record.sent, step["sent"], JSON.stringify(step));
       assert.equal(record.status, step["status"], JSON.stringify(step));
-      for (const key of ["result", "rpcError"] as const) {
+      for (const key of ["result", "rpcError", "stream"] as const) {
         assert.ok(bound(step[key], record[key], names), `${JSON.stringify(step)} got ${JSON.stringify(record)}`);
       }
     }
@@ -417,7 +425,7 @@ test("wireFetch checks its agents, probes and fixtures", async () => {
   }
 });
 
-for (const kind of ["task_failed", "task_failed_after_commit"]) {
+for (const kind of ["task_failed", "task_failed_after_commit", "task_canceled", "task_input_required"]) {
   test(`${kind} acts only on a message through a wireFetch`, async () => {
     const scenario: Scenario = async (session) => {
       try {
@@ -437,6 +445,15 @@ for (const kind of ["task_failed", "task_failed_after_commit"]) {
     );
   });
 }
+
+test("the A2A adapter declares where its effects act", () => {
+  assert.deepStrictEqual(Object.fromEntries(Object.entries(INTERVENTIONS).map(([kind, h]) => [kind, phaseOf(h)])), {
+    task_failed: "admit",
+    task_failed_after_commit: "response",
+    task_canceled: "response",
+    task_input_required: "response",
+  });
+});
 
 for (const [operation, faults, sends] of [
   // A later rule fails the message before it is sent.
@@ -505,25 +522,30 @@ test("a caller's abort after task_failed_after_commit leaves the effect unknown"
   );
 });
 
-test("two task_failed_after_commit rules cannot meet on one call", async () => {
-  let started = 0;
-  const faults = [
-    { operation: "issue_refund", kind: "task_failed_after_commit" },
-    { operation: "issue_refund", kind: "task_failed_after_commit" },
-  ];
-  await assert.rejects(
-    execute(plan(faults, "perturb.dev/v3alpha1"), async () => {
-      started += 1;
-      return { done: 1 };
-    }),
-    (error: Error) =>
-      error instanceof ValidationError &&
-      error.message.includes(
-        "Faults 1 (task_failed_after_commit) and 2 (task_failed_after_commit) can act in the response phase of one call of 'issue_refund'",
-      ),
-  );
-  assert.equal(started, 0);
-});
+for (const [first, second] of [
+  ["task_failed_after_commit", "task_failed_after_commit"],
+  ["task_canceled", "task_input_required"],
+]) {
+  test(`two response-phase A2A rules cannot meet on one call: ${first} and ${second}`, async () => {
+    let started = 0;
+    const faults = [
+      { operation: "issue_refund", kind: first },
+      { operation: "issue_refund", kind: second },
+    ];
+    await assert.rejects(
+      execute(plan(faults, "perturb.dev/v3alpha1"), async () => {
+        started += 1;
+        return { done: 1 };
+      }),
+      (error: Error) =>
+        error instanceof ValidationError &&
+        error.message.includes(
+          `Faults 1 (${first}) and 2 (${second}) can act in the response phase of one call of 'issue_refund'`,
+        ),
+    );
+    assert.equal(started, 0);
+  });
+}
 
 test("an agent's URL and a request's are compared as endpoints", async () => {
   // A path outside ASCII is escaped as UTF-8 and dot segments are removed, in
@@ -933,15 +955,17 @@ test("exploration fails a remote agent's task unasked", async () => {
       [
         ["passed", "fail 1"],
         ["passed", "timeout 1"],
+        ["passed", "task_canceled 1"],
         ["violation", "task_failed 1"],
         ["passed", "task_failed_after_commit 1"],
+        ["passed", "task_input_required 1"],
       ],
     ],
   );
   const fixed = await search(true);
   assert.deepStrictEqual(
     [fixed.verdict, short(fixed).map(([verdict]) => verdict)],
-    ["passed", ["passed", "passed", "passed", "passed"]],
+    ["passed", ["passed", "passed", "passed", "passed", "passed", "passed"]],
   );
 });
 
@@ -1323,6 +1347,186 @@ for (const kind of ["task_failed", "task_failed_after_commit"]) {
       assert.deepStrictEqual(treatment["agent"], ["JsonRpcTaskNotFoundError"]);
       assert.equal(treatment["refunds"], 0);
     }
+    // Without a fault, the client and the agent agree.
+    assert.deepStrictEqual((seen[0] as Record<string, unknown>)["client"], completed);
+    assert.deepStrictEqual((seen[0] as Record<string, unknown>)["agent"], completed);
+    assert.deepStrictEqual([control?.outcome, treated?.outcome], ["Passed", "Passed"]);
+  });
+}
+
+/**
+ * A remote agent that cancels a task whose text is "cancel", asks for input on
+ * one whose text is "ask", cancels a waiting task without a message, and
+ * otherwise runs the refund tool as Delegate does.
+ */
+class Ends implements AgentExecutor {
+  private readonly delegate: Delegate;
+
+  constructor(tool: (args: JsonObject) => Promise<string>) {
+    this.delegate = new Delegate(tool);
+  }
+
+  async execute(context: RequestContext, bus: ExecutionEventBus): Promise<void> {
+    const { taskId, contextId } = context;
+    const message = context.userMessage;
+    const part = message.parts[0]?.content;
+    const text = part?.$case === "text" ? part.value : "";
+    if (text !== "cancel" && text !== "ask") {
+      await this.delegate.execute(context, bus);
+      return;
+    }
+    bus.publish(
+      AgentEvent.task({
+        id: taskId,
+        contextId,
+        status: { state: TaskState.TASK_STATE_SUBMITTED, message: undefined, timestamp: undefined },
+        artifacts: [],
+        history: [message],
+        metadata: undefined,
+      }),
+    );
+    const said = Message.fromJSON({ messageId: `${taskId}-status`, contextId, taskId, role: "ROLE_AGENT", parts: [{ text: "which order?" }] });
+    const state = text === "cancel" ? TaskState.TASK_STATE_CANCELED : TaskState.TASK_STATE_INPUT_REQUIRED;
+    bus.publish(AgentEvent.statusUpdate({ taskId, contextId, status: { state, message: said, timestamp: undefined }, metadata: undefined }));
+    bus.finished();
+  }
+
+  async cancelTask(taskId: string, bus: ExecutionEventBus): Promise<void> {
+    bus.publish(
+      AgentEvent.statusUpdate({
+        taskId,
+        contextId: "",
+        status: { state: TaskState.TASK_STATE_CANCELED, message: undefined, timestamp: undefined },
+        metadata: undefined,
+      }),
+    );
+    bus.finished();
+  }
+}
+
+/** The state, the history with and without historyLength 0, and whether the status has a message, as GetTask reads them. */
+async function look(client: Client, task: string): Promise<unknown[]> {
+  const whole = await client.getTask(GetTaskRequest.fromJSON({ id: task }));
+  const short = await client.getTask(GetTaskRequest.fromJSON({ id: task, historyLength: 0 }));
+  return [
+    taskStateToJSON(whole.status?.state ?? TaskState.TASK_STATE_UNSPECIFIED),
+    whole.history.length,
+    short.history.length,
+    whole.status?.message !== undefined,
+  ];
+}
+
+/** The class of the error that call raises, or null. */
+async function raised(call: () => Promise<unknown>): Promise<string | null> {
+  try {
+    await call();
+  } catch (error) {
+    return (error as Error).constructor.name;
+  }
+  return null;
+}
+
+/** What a client reads about an ended task: GetTask, and what CancelTask and SubscribeToTask raise. */
+async function ended(client: Client, task: string): Promise<unknown[]> {
+  return [
+    await look(client, task),
+    await raised(() => client.cancelTask({ id: task } as Parameters<Client["cancelTask"]>[0])),
+    await raised(async () => {
+      for await (const _ of client.resubscribeTask({ id: task } as Parameters<Client["resubscribeTask"]>[0])) {
+        // Drain the stream.
+      }
+    }),
+  ];
+}
+
+/**
+ * What a client reads about a waiting task, then cancels it. The SDK's own
+ * subscription to a waiting task stays open, so only the fault's is read.
+ */
+async function waiting(client: Client, task: string, subscribe: boolean): Promise<unknown[]> {
+  const first = await look(client, task);
+  let events: string[] | null = null;
+  if (subscribe) {
+    events = [];
+    for await (const event of client.resubscribeTask({ id: task } as Parameters<Client["resubscribeTask"]>[0])) {
+      const payload = event.payload;
+      events.push(payload?.$case === "task" ? taskStateToJSON(payload.value.status?.state ?? TaskState.TASK_STATE_UNSPECIFIED) : String(payload?.$case));
+    }
+  }
+  const canceled = await client.cancelTask({ id: task } as Parameters<Client["cancelTask"]>[0]);
+  return [
+    first,
+    events,
+    [taskStateToJSON(canceled.status?.state ?? TaskState.TASK_STATE_UNSPECIFIED), canceled.history.length, canceled.status?.message !== undefined],
+    await ended(client, task),
+  ];
+}
+
+for (const kind of ["task_canceled", "task_input_required"]) {
+  test(`the A2A SDK reads a task that ${kind} ended as the agent's own`, async () => {
+    // Through wireFetch, the A2A JavaScript SDK's client reads a task that
+    // task_canceled canceled, or that task_input_required left waiting for
+    // input, also once the client cancels the waiting task, while the agent
+    // knows the task as it is: completed.
+    const ledger: string[] = [];
+    const seen: Array<Record<string, unknown>> = [];
+    const scenario = async (session: Session) => {
+      ledger.length = 0;
+      const tool = async (args: JsonObject): Promise<string> => {
+        ledger.push(String(args["order_id"]));
+        return "refunded";
+      };
+      const agent = endpointOf(new JsonRpcTransportHandler(new DefaultRequestHandler(CARD, new InMemoryTaskStore(), new Ends(tool))));
+      const through = wireFetch(session, agent, { agents: { [AGENT_URL]: "issue_refund" }, commits: { issue_refund: () => ledger.length } });
+      const client = await new ClientFactory({ transports: [new JsonRpcTransportFactory({ fetchImpl: through as typeof fetch })] }).createFromAgentCard(CARD);
+      const direct = await new ClientFactory({ transports: [new JsonRpcTransportFactory({ fetchImpl: agent as typeof fetch })] }).createFromAgentCard(CARD);
+      const task = await sendRefund(client, JSON.stringify({ order_id: "order-1", amount_cents: 3500 }));
+      const asks = (await look(client, task))[0] === "TASK_STATE_INPUT_REQUIRED";
+      seen.push({
+        client: await (asks ? waiting(client, task, true) : ended(client, task)),
+        agent: await ended(direct, task),
+        own: await (kind === "task_input_required" ? waiting(direct, await sendRefund(direct, "ask"), false) : ended(direct, await sendRefund(direct, "cancel"))),
+        refunds: ledger.length,
+      });
+      return { done: 1 };
+    };
+    const [control, treated] = (await execute(plan([{ operation: "issue_refund", kind }], "perturb.dev/v3alpha1"), scenario)).results;
+    assert.deepStrictEqual(
+      treated?.events.map((e) => e.kind),
+      ["call", "inject", "commit"],
+    );
+    assert.deepStrictEqual(
+      treated?.events.filter((e) => e.kind === "inject").map((e) => e.exposure),
+      ["applied"],
+    );
+    const errors = ["JsonRpcTaskNotCancelableError", "JsonRpcUnsupportedOperationError"];
+    const completed = [["TASK_STATE_COMPLETED", 1, 0, false], ...errors];
+    // The A2A Python SDK's server, whose answers the adapter gives, refuses to
+    // cancel a canceled task; this SDK's server answers with the task. This
+    // SDK's server also keeps the status message in the history.
+    const [, treatment] = seen as [Record<string, unknown>, Record<string, unknown>];
+    if (kind === "task_canceled") {
+      // The agent's own canceled task, which the fault imitates.
+      assert.deepStrictEqual(treatment["own"], [["TASK_STATE_CANCELED", 2, 0, true], null, errors[1]]);
+      assert.deepStrictEqual(treatment["client"], [["TASK_STATE_CANCELED", 1, 0, true], ...errors]);
+    } else {
+      // The agent's own waiting task: GetTask, then CancelTask moves the status
+      // message to the history and the task is canceled from then on. This
+      // SDK's server holds the status message in the history before already.
+      const own = [["TASK_STATE_INPUT_REQUIRED", 2, 0, true], null, ["TASK_STATE_CANCELED", 2, false]];
+      assert.deepStrictEqual(treatment["own"], [...own, [["TASK_STATE_CANCELED", 2, 0, false], null, errors[1]]]);
+      // The fault's subscription gets the task once and ends, where this SDK's
+      // server keeps it open until the task changes.
+      assert.deepStrictEqual(treatment["client"], [
+        ["TASK_STATE_INPUT_REQUIRED", 1, 0, true],
+        ["TASK_STATE_INPUT_REQUIRED"],
+        own[2],
+        [["TASK_STATE_CANCELED", 2, 0, false], ...errors],
+      ]);
+    }
+    // The agent knows otherwise: the write ran and completed.
+    assert.deepStrictEqual(treatment["agent"], completed);
+    assert.equal(treatment["refunds"], 1);
     // Without a fault, the client and the agent agree.
     assert.deepStrictEqual((seen[0] as Record<string, unknown>)["client"], completed);
     assert.deepStrictEqual((seen[0] as Record<string, unknown>)["agent"], completed);
