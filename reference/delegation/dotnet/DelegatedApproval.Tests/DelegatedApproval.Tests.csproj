@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="10.0.16" />
+    <ProjectReference Include="..\DelegatedApproval\DelegatedApproval.csproj" />
+    <ProjectReference Include="..\..\..\..\dotnet\Perturb\Perturb.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The definitions every language runs, and the summaries the Python reference tests compare against too. -->
+    <None Include="..\..\experiments\*.json" LinkBase="experiments" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\expected\*.txt" LinkBase="expected" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
