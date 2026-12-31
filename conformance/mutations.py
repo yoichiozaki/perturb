@@ -328,6 +328,11 @@ def check():
             "result = fn(session)",
         ),
         (
+            "harness.py",
+            "await _value(await asyncio.to_thread(self._send, agent, prompt))",
+            "await _value(self._send(agent, prompt))",
+        ),
+        (
             "semantic_search.py",
             'json.dumps(r, separators=(",", ":")).encode()',
             "json.dumps(r).encode()",

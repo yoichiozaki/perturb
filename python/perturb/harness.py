@@ -12,6 +12,7 @@ from the record, without the host.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import re
 import time
@@ -411,7 +412,7 @@ def _fixture(
 
 
 Factory = Callable[[E, Wiring[E]], A | Awaitable[A]]
-Send = Callable[[A, str], Awaitable[object]]
+Send = Callable[[A, str], object]
 Instrument = Callable[[A, Wiring[E]], None]
 
 
@@ -1356,7 +1357,10 @@ class Harness(Generic[E, A]):
                 if self._instrument is not None:
                     self._instrument(agent, wiring)
                 try:
-                    await self._send(agent, prompt)
+                    if inspect.iscoroutinefunction(self._send):
+                        await _value(self._send(agent, prompt))
+                    else:
+                        await _value(await asyncio.to_thread(self._send, agent, prompt))
                 except Exception as error:
                     # A fault the agent did not handle fails the arm as
                     # unhandled, however a framework wrapped it.
@@ -1458,7 +1462,8 @@ def attach(
     :func:`perturb.adapters.transport.wire_model` and plain tool functions with
     :func:`perturb.adapters.tools.wire_tools`, unless a framework adapter's
     ``instrument`` wires them. ``send(agent, prompt)`` runs
-    one request. ``commits`` gives each tool that writes a probe that reads the
+    one request; a synchronous send runs in a context-preserving worker thread.
+    ``commits`` gives each tool that writes a probe that reads the
     version of the system of record; ``reads`` names tools that only read;
     ``stale`` gives a read the stale answer it returns under a ``replace``
     fault. Every other tool is an opaque call. An environment may be a context

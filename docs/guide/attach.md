@@ -6,9 +6,11 @@ When the agent already exists, you do not write the scenario: the harness writes
 - `environment()`: a function that builds a fresh system of record, such as an in-memory CRM. It may be a context manager, or have `aclose`/`close` (`IDisposable`/`IAsyncDisposable` in C#); the harness closes it after each arm. The harness follows each environment's and agent's identity and refuses one an earlier arm used; it refuses before any arm one whose identity it cannot follow: in Python a `dict`, a `list`, `None` or an instance with `__slots__` and no `__weakref__`, in C# `null` or a value type. Return an instance of a class of your own that holds it ([ADR 0047](../adr/0047-reproduce-what-is-stated.md));
 - `send(agent, prompt)`: the host's request handler.
 
-Python's `send` must currently return an awaitable; the separate
-`perturb.adapters.sync.scenario` adapter is for manually written scenarios and
-does not yet make `attach`, plain tools or HTTP clients synchronous.
+Python accepts an async or plain `send`. A plain `send` runs in a worker thread
+with the current context. A deadline abandons the worker, not the underlying
+thread: its external effects may continue after the arm ends, so isolate them
+per arm. The plain-tool and HTTP adapters still require asynchronous tools and
+clients.
 
 Then you register the tools and state the rules:
 

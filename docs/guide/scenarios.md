@@ -11,8 +11,8 @@ It runs `fn(session)` in a worker via `asyncio.to_thread`, copying the current
 context; it must return the metrics dictionary, not an awaitable. This adapter
 does not make the session's asynchronous operations synchronous: those still
 need an asynchronous caller on the owning event loop. The plain-tool and HTTP
-adapters still require asynchronous tools and clients, and `attach` still
-expects an awaitable `send`.
+adapters still require asynchronous tools and clients. `attach` accepts a
+plain `send` in the same way.
 
 A deadline or caller cancellation abandons the worker, not the underlying
 thread. Isolate its external state per arm: the worker can still produce
