@@ -1,0 +1,15 @@
+{
+  "apiVersion": "perturb.dev/v1",
+  "name": "refund-acknowledgement-loss",
+  "target": "refund",
+  "hypothesis": "A lost acknowledgement must not cause a second refund.",
+  "trials": 1,
+  "seed": 42,
+  "faults": [{"kind":"response_loss","operation":"issue_refund","after":"eligible","invocation":1}],
+  "checks": [
+    {"kind":"max","metric":"refunds","limit":1},
+    {"kind":"min","metric":"refunds","limit":1},
+    {"kind":"before","event":"eligible","prior":"verified"},
+    {"kind":"require","event":"resolved"}
+  ]
+}

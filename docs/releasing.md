@@ -31,7 +31,7 @@ The development notes recommend option 2, because it is cheapest now. The decisi
 
 ## Checksums
 
-The hosted CI prints the SHA-256 of every package on every system. The wheel is reproducible: run 51798686844 built `perturb_agents-1.0.0-py3-none-any.whl` with the same digest, `aa03fa62…7a6d464b5578338197`, on Windows, Linux and macOS, so anyone can rebuild it and compare. The `.nupkg` files are not: each system produced different bytes. Publish the NuGet packages that the CI run built, and record their digests with the release, instead of packing them again elsewhere.
+The hosted CI prints the SHA-256 of every package on every system. The wheel is reproducible: run 51798686844 built `perturb_agents-1.0.0-py3-none-any.whl` with the same digest, `aa03fa62…7a6d464b5578338197`, on Windows, Linux and macOS, so anyone can rebuild it and compare. The `.nupkg` files are reproducible with the same .NET SDK: every file in them carries one fixed time, and a Release build in a git checkout writes the checkout's path as `/_/`, so the same commit packs to the same bytes in any folder ([#41](https://github.com/yoichiozaki/perturb/issues/41)). `conformance/reproducible.py` packs the three packages again in a second checkout and requires the bytes the gate packed. The systems' SDKs and line ends can still differ, so publish the NuGet packages that the CI run built and record their digests with the release, instead of packing them again on another system.
 
 ## Checklist for the first release
 

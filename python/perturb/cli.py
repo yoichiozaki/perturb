@@ -3,6 +3,7 @@ import asyncio
 import html
 import io
 import json
+import os
 import re
 import signal
 import sys
@@ -14,6 +15,7 @@ from typing import Any, TypeVar
 
 from .engine import Intervention, _assurance, _assurance_text, _required, phase_of, run
 from .exploration import Exploration, _exact, explore
+from .migration import TARGET, migrate
 from .model import (
     LEGACY,
     SDK_VERSION,
@@ -87,6 +89,67 @@ def _definition(path: Path) -> tuple[Experiment, dict[str, Intervention]]:
     target = raw.get("target") if isinstance(raw, dict) else None
     hosted = kinds(target) if isinstance(target, str) else {}
     return Experiment.load(path, custom=frozenset(hosted)), hosted
+
+
+def _migrate(path: Path, check: bool, out: Path | None) -> int:
+    """perturb migrate (ADR 0083). Every definition is read and migrated before
+    anything is written, so an invalid one leaves every file as it was."""
+    if check and out is not None:
+        raise ValueError("--check writes nothing; leave out --out")
+    folder = path.is_dir()
+    # Ordinal order of the names, as validate reads a folder.
+    paths = (
+        sorted((p for p in path.glob("*.json") if p.is_file()), key=lambda p: p.name)
+        if folder
+        else [path]
+    )
+    if not paths:
+        raise ValueError("Provide at least one experiment JSON file")
+    migrations = []
+    for source in paths:
+        with source.open("rb") as stream:
+            data = stream.read(65537)
+        try:
+            found = migrate(data)
+            migrations.append((source, found, found.text()))
+        except ValueError as exc:
+            raise ValueError(f"{source}: {exc}") from None
+    outdated = False
+    for source, found, text in migrations:
+        outdated = outdated or not found.current
+        if check:
+            print(
+                f"Current: {source}"
+                if found.current
+                else f"Outdated: {source} ({found.source})"
+            )
+        elif out is None and found.current:
+            print(f"Current: {source}")
+        else:
+            target = (
+                source
+                if out is None
+                else out / source.name
+                if folder or out.is_dir()
+                else out
+            )
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+            try:
+                temporary.write_text(text, encoding="utf-8")
+                os.replace(temporary, target)
+            except BaseException:
+                temporary.unlink(missing_ok=True)
+                raise
+            head = (
+                f"Current: {source}, copied"
+                if found.current
+                else f"Migrated: {source} ({found.source})"
+            )
+            print(head if out is None else f"{head} to {target}")
+        for change in found.changes:
+            print(f"  {change}")
+    return int(check and outdated)
 
 
 def _strict_int(text: str) -> int:
@@ -262,6 +325,11 @@ def main() -> int:
             child.add_argument(
                 "--out", action=_Once, type=Path, default=Path("perturb-out")
             )
+            child.add_argument(
+                "--sarif",
+                action=_OnceTrue,
+                help="also write report.sarif, SARIF 2.1.0 located at PATH",
+            )
     pooling = commands.add_parser(
         "pool",
         allow_abbrev=False,
@@ -344,6 +412,11 @@ def main() -> int:
         help="stop at the next candidate's next operation once this file exists "
         "(the search ends incomplete)",
     )
+    exploring.add_argument(
+        "--sarif",
+        action=_OnceTrue,
+        help="also write explore.sarif, SARIF 2.1.0 located at PATH",
+    )
     commands.add_parser(
         "verify-search",
         allow_abbrev=False,
@@ -360,10 +433,36 @@ def main() -> int:
     comparing.add_argument(
         "--out", action=_Once, type=Path, default=Path("perturb-changes")
     )
+    comparing.add_argument(
+        "--sarif",
+        action=_OnceTrue,
+        help="also write changes.sarif, SARIF 2.1.0 located at PATH",
+    )
+    migrating = commands.add_parser(
+        "migrate",
+        allow_abbrev=False,
+        help=f"write definitions in a file or directory as {TARGET} and print "
+        "each change that can alter a verdict",
+    )
+    migrating.add_argument("path", type=Path)
+    migrating.add_argument(
+        "--check",
+        action=_OnceTrue,
+        help="write nothing; exit 1 when a definition would change",
+    )
+    migrating.add_argument(
+        "--out",
+        action=_Once,
+        type=Path,
+        metavar="PATH",
+        help="write the file, or each file of the directory, here instead of in place",
+    )
     args = parser.parse_args()
     try:
         if args.command == "semantic":
             return _semantic(args)
+        if args.command == "migrate":
+            return _migrate(args.path, args.check, args.out)
         if args.command == "explore":
             manifest = check_manifest(dict(_pair(item) for item in args.manifest))
             claim(args.out, "exploration")
@@ -385,7 +484,7 @@ def main() -> int:
                 ),
                 args.stop_file,
             )
-            report_exploration(found, args.out)
+            report_exploration(found, args.out, sarif=args.path if args.sarif else None)
             for line in _findings(found):
                 print(line)
             print(args.out / "explore.html")
@@ -398,7 +497,10 @@ def main() -> int:
         if args.command == "compare-search":
             claim(args.out, "comparison")
             changes = report_search_comparison(
-                read_exploration(args.before), read_exploration(args.path), args.out
+                read_exploration(args.before),
+                read_exploration(args.path),
+                args.out,
+                sarif=args.path if args.sarif else None,
             )
             for line in search_lines(changes):
                 print(line)
@@ -575,7 +677,7 @@ def main() -> int:
                 change = comparison(before, result)
                 print("Before:", json.dumps(statistics(before)))
                 print("Change:", json.dumps(change))
-        report(result, args.out, before)
+        report(result, args.out, before, sarif=args.path if args.sarif else None)
         print(
             result.name,
             result.variant,
