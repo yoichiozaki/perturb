@@ -106,6 +106,10 @@ public sealed partial class ScenarioRegistry
                 throw new FormatException($"Fault {n} targets '{fault.Operation}'; register that operation before running.");
             if (fault.Kind == "response_loss" && operation != OperationKind.Write)
                 throw new FormatException($"Fault {n}: response_loss requires a write with a commit receipt.");
+            if (fault.Kind == "late" && operation != OperationKind.Write)
+                throw new FormatException($"Fault {n}: late requires a write with a commit receipt.");
+            if (fault.Kind == "redeliver" && operation != OperationKind.Write)
+                throw new FormatException($"Fault {n}: redeliver requires a write with a commit receipt.");
             if (fault.Kind == "replace" && operation != OperationKind.Read)
                 throw new FormatException($"Fault {n}: replace requires a read boundary returning a label.");
         }

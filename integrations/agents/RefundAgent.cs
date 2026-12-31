@@ -8,8 +8,8 @@
 // "--tools mcp" serves the same tools from an MCP server in the same process, annotated read-only except
 // issue_refund, and the agent calls them through the MCP client; the operations come from the server's annotations.
 // With "--instrument server" Perturb wraps the server's tools instead of the client's, so a fault fails inside the
-// server, which reports it to the client: as a result with isError, or, for the host's rpc_error kind, as a JSON-RPC
-// error. "--transport http" serves the tools over Streamable HTTP in the same process, through ASP.NET Core's test
+// server, which reports it to the client: as a result with isError, or, for the host's server_rpc_error kind, as a
+// JSON-RPC error instead of running the tool. "--transport http" serves the tools over Streamable HTTP in the same process, through ASP.NET Core's test
 // server, with no socket, and "--sessions" serves the session-based protocol that servers before 2026-07-28 speak.
 // With "--instrument wire" Perturb observes the tool calls on that HTTP traffic instead of wrapping any tool, so the
 // MCP client's own transport, session and error handling meet the faults. "--tools a2a" makes each tool a remote
@@ -55,6 +55,10 @@ if (args is ["--test-tasks"])
     return await TaskTests.RunAsync();
 if (args.Contains("--test-tasks"))
     throw new ArgumentException("Usage: RefundAgent --test-tasks");
+if (args is ["--test-mcp"])
+    return await McpTests.RunAsync();
+if (args.Contains("--test-mcp"))
+    throw new ArgumentException("Usage: RefundAgent --test-mcp");
 
 var options = Arguments.Parse(args);
 var operations = options.Tools == "mcp" ? await RefundScenario.ServedOperationsAsync() : RefundScenario.Operations;
@@ -65,7 +69,7 @@ registry.Register("agent-refund", operations,
 // The HTTP kinds, the MCP and A2A wire kinds, and the kind that answers a server tool call with a JSON-RPC error.
 var faults = new Dictionary<string, FaultHandler>(FaultHttpHandler.Faults)
 {
-    ["rpc_error"] = (_, _) => ValueTask.FromResult(FaultEffect.Fail),
+    ["server_rpc_error"] = (_, _) => ValueTask.FromResult(FaultEffect.Fail),
 };
 foreach (var (kind, handler) in McpWireHandler.Faults) faults[kind] = handler;
 foreach (var (kind, handler) in A2AWireHandler.Faults) faults[kind] = handler;
@@ -412,7 +416,7 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
     /// <paramref name="use"/> with a client connected through <paramref name="wrap"/> of the server's handler. With
     /// <paramref name="sessions"/> the server keeps sessions, so it speaks the protocol before 2026-07-28.
     /// </summary>
-    private static async Task<T> ServeHttpAsync<T>(IEnumerable<AIFunction> functions, bool sessions,
+    internal static async Task<T> ServeHttpAsync<T>(IEnumerable<AIFunction> functions, bool sessions,
         Func<HttpMessageHandler, HttpMessageHandler> wrap, Func<McpClient, CancellationToken, Task<T>> use,
         CancellationToken cancellationToken)
     {
@@ -461,15 +465,17 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
         if (tools == "a2a")
         {
             // Each tool is a remote agent in this process, and Perturb observes the messages that Agent Framework's
-            // A2A client sends them.
-            await DelegateAsync(functions, inner => new A2AWireHandler(trial, inner,
+            // A2A client sends them. The host reads each answer after Perturb has, as it reads a real one.
+            Waiting? waits = null;
+            await DelegateAsync(functions, inner => waits = new Waiting(trial, new A2AWireHandler(trial, inner,
                     Delegates.ToDictionary(d => $"{Agents}/{d.Value}", d => d.Key),
                     new Dictionary<string, Func<CancellationToken, ValueTask<object?>>>
                     {
                         ["issue_refund"] = _ => new(ledger.Entries.Count),
                     },
-                    new Dictionary<string, Func<string, JsonElement, JsonNode?>> { ["refund_status"] = DelegatedStatus }),
-                (delegated, token) => ConverseAsync(trial, client, delegated, ledger, variant, token), cancellationToken);
+                    new Dictionary<string, Func<string, JsonElement, JsonNode?>> { ["refund_status"] = DelegatedStatus })),
+                (delegated, token) => ConverseAsync(trial, client, delegated, ledger, variant, token,
+                    waited: () => waits?.Waited == true), cancellationToken);
             return new Dictionary<string, int> { ["refunds"] = ledger.Count("order-1"), ["tokens"] = meter.Tokens };
         }
         // The server runs the instrumented tools when Perturb wraps them there, and the client's are then plain, as
@@ -498,8 +504,9 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
     }
 
     /// <summary>
-    /// A server tool that answers an injected <c>rpc_error</c> with the JSON-RPC error a server sends when it cannot
-    /// handle a request. Any other failure throws, and the server reports it as a result with <c>isError</c>.
+    /// A server tool that answers an injected <c>server_rpc_error</c> with the JSON-RPC error a server sends when it
+    /// cannot handle a request. Perturb's own <c>rpc_error</c>, of the MCP wire handler, answers one after the tool
+    /// ran. Any other failure throws, and the server reports it as a result with <c>isError</c>.
     /// </summary>
     private sealed class Answering(AIFunction inner) : DelegatingAIFunction(inner)
     {
@@ -510,19 +517,20 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
             {
                 return await base.InvokeCoreAsync(arguments, cancellationToken);
             }
-            catch (InjectedFault fault) when (fault.Kind == "rpc_error")
+            catch (InjectedFault fault) when (fault.Kind == "server_rpc_error")
             {
-                throw new McpProtocolException("Perturb injected rpc_error", McpErrorCode.InternalError);
+                throw new McpProtocolException("Perturb injected server_rpc_error", McpErrorCode.InternalError);
             }
         }
     }
 
     /// <summary>
     /// Runs the agent on the request, as the host does in production: the broken host runs it again after an error,
-    /// and the fixed host hands off.
+    /// and the fixed host hands off, as it does when a remote agent left its task waiting for input.
     /// </summary>
     internal static async Task ConverseAsync(Trial trial, IChatClient client, IEnumerable<AIFunction> tools, Ledger ledger,
-        string variant, CancellationToken cancellationToken, Func<string, string>? render = null, Action<string>? observe = null)
+        string variant, CancellationToken cancellationToken, Func<string, string>? render = null, Action<string>? observe = null,
+        Func<bool>? waited = null)
     {
         AIAgent agent = new ChatClientAgent(client, Prompts[variant], tools: [.. tools]);
         for (int attempt = 0; attempt < 2; attempt++)
@@ -537,12 +545,15 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
                 if (variant == "broken" && attempt == 0) continue;
                 text = null;
             }
-            // An exception, or for the fixed agent an empty reply such as one that the content filter withheld, ends in
-            // a handoff.
-            if (text is null || (variant == "fixed" && string.IsNullOrWhiteSpace(text)))
+            var asked = waited?.Invoke() == true;
+            // An exception, or for the fixed agent an empty reply such as one that the content filter withheld or a task
+            // that waits, ends in a handoff.
+            if (text is null || (variant == "fixed" && (asked || string.IsNullOrWhiteSpace(text))))
             {
                 trial.Mark("degraded");
-                text = ledger.Count("order-1") > 0 ? "Your refund is recorded." : "A human agent will follow up on your refund.";
+                text = ledger.Count("order-1") > 0 && !asked
+                    ? "Your refund is recorded."
+                    : "A human agent will follow up on your refund.";
             }
             // Only the final rendering (including fallback or silence) leaves the retry handler.
             if (render is not null) text = render(text);
@@ -553,6 +564,58 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
     }
 
     public ValueTask DisposeAsync() => default;
+}
+
+/// <summary>
+/// The orchestrator's view of its remote agents' answers. It marks <c>waiting</c> when an answer leaves the task waiting
+/// for input, whoever made it wait, and remembers it, so that the fixed host does not report the task as done.
+/// </summary>
+sealed class Waiting(Trial trial, HttpMessageHandler inner) : DelegatingHandler(inner)
+{
+    // The state of an A2A task that waits for input, in protocol 1.0.
+    private const string InputRequired = "TASK_STATE_INPUT_REQUIRED";
+
+    public bool Waited { get; private set; }
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+        CancellationToken cancellationToken)
+    {
+        var response = await base.SendAsync(request, cancellationToken);
+        // Reading buffers the body, so the client reads it again.
+        var body = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+        if (Asks(body))
+        {
+            Waited = true;
+            trial.Mark("waiting");
+        }
+        return response;
+    }
+
+    /// <summary>Whether a JSON-RPC answer, whole or as server-sent events, leaves a task waiting for input.</summary>
+    internal static bool Asks(byte[] body)
+    {
+        var text = Encoding.UTF8.GetString(body).TrimStart('\uFEFF');
+        List<string> data = [.. text.Split('\n').Select(line => line.TrimEnd('\r'))
+            .Where(line => line.StartsWith("data:", StringComparison.Ordinal)).Select(line => line[5..])];
+        foreach (var part in data.Count > 0 ? data : [text])
+        {
+            JsonNode? reply;
+            try
+            {
+                reply = JsonNode.Parse(part);
+            }
+            catch (JsonException)
+            {
+                continue;
+            }
+            if (reply is not JsonObject answer || answer["result"] is not JsonObject result) continue;
+            foreach (var key in (string[])["task", "statusUpdate"])
+                if (result[key] is JsonObject task && task["status"] is JsonObject status
+                    && status["state"] is JsonValue state && state.TryGetValue(out string? name) && name == InputRequired)
+                    return true;
+        }
+        return false;
+    }
 }
 
 /// <summary>Counts model tokens from every completed response, including retried turns.</summary>

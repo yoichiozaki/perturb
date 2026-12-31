@@ -1,0 +1,671 @@
+{
+  "description": "A replacement that changed nothing (ADR 0073). Every run starts from definition and applies changes (a null value removes the field); its members run at once in one session.gather, member i (from 1) as agent mi, each interpreting its script against the target unchanged with the operations given: read reads status, whose real value is ok, through a replacement that raises Unchanged for the label same and returns any other label; call makes the call; an injected signal is caught. The metric stale counts the reads that returned something other than ok, and calls counts the steps. A run states its verdict and results; its forgeries are edits to its record that every reader refuses.",
+  "definition": {
+    "apiVersion": "perturb.dev/v3alpha1",
+    "name": "unchanged",
+    "target": "unchanged",
+    "hypothesis": "The agent acts only on a status it read.",
+    "trials": 1,
+    "seed": 0,
+    "faults": [
+      {
+        "operation": "status",
+        "kind": "replace",
+        "value": "same"
+      }
+    ],
+    "checks": [
+      {
+        "kind": "max",
+        "metric": "stale",
+        "limit": 0
+      }
+    ]
+  },
+  "operations": {
+    "a": "call",
+    "b": "call",
+    "c": "call",
+    "status": "read"
+  },
+  "runs": [
+    {
+      "name": "an-unchanged-replace-reads-the-real-value",
+      "changes": {},
+      "members": [
+        [
+          [
+            "read",
+            "status"
+          ]
+        ]
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 1,
+            "stale": 0
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "status",
+              "agent": "m1",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Not Exercised",
+          "issues": [
+            "unexposed-1"
+          ],
+          "metrics": {
+            "calls": 1,
+            "stale": 0
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "status",
+              "agent": "m1",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "replace",
+              "agent": "m1",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "ineffective"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a-changed-replace-is-applied",
+      "changes": {
+        "faults": [
+          {
+            "operation": "status",
+            "kind": "replace",
+            "value": "old"
+          }
+        ]
+      },
+      "members": [
+        [
+          [
+            "read",
+            "status"
+          ]
+        ]
+      ],
+      "verdict": "violation",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 1,
+            "stale": 0
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "status",
+              "agent": "m1",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Failed",
+          "issues": [
+            "check-1"
+          ],
+          "metrics": {
+            "calls": 1,
+            "stale": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "status",
+              "agent": "m1",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "replace",
+              "agent": "m1",
+              "rule": 1,
+              "call": 1,
+              "stop": true,
+              "exposure": "applied"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "the-next-replace-acts-after-an-unchanged-one",
+      "changes": {
+        "faults": [
+          {
+            "operation": "status",
+            "kind": "replace",
+            "value": "same"
+          },
+          {
+            "operation": "status",
+            "kind": "replace",
+            "value": "old"
+          }
+        ]
+      },
+      "members": [
+        [
+          [
+            "read",
+            "status"
+          ]
+        ]
+      ],
+      "verdict": "violation",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 1,
+            "stale": 0
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "status",
+              "agent": "m1",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Failed",
+          "issues": [
+            "check-1",
+            "unexposed-1"
+          ],
+          "metrics": {
+            "calls": 1,
+            "stale": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "status",
+              "agent": "m1",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "replace",
+              "agent": "m1",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "ineffective"
+            },
+            {
+              "seq": 3,
+              "kind": "inject",
+              "name": "replace",
+              "agent": "m1",
+              "rule": 2,
+              "call": 1,
+              "stop": true,
+              "exposure": "applied"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a-fail-acts-after-an-unchanged-replace",
+      "changes": {
+        "faults": [
+          {
+            "operation": "status",
+            "kind": "replace",
+            "value": "same"
+          },
+          {
+            "operation": "status",
+            "kind": "fail"
+          }
+        ]
+      },
+      "members": [
+        [
+          [
+            "read",
+            "status"
+          ]
+        ]
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 1,
+            "stale": 0
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "status",
+              "agent": "m1",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Not Exercised",
+          "issues": [
+            "unexposed-1"
+          ],
+          "metrics": {
+            "calls": 1,
+            "stale": 0
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "status",
+              "agent": "m1",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "replace",
+              "agent": "m1",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "ineffective"
+            },
+            {
+              "seq": 3,
+              "kind": "inject",
+              "name": "fail",
+              "agent": "m1",
+              "rule": 2,
+              "call": 1,
+              "stop": true,
+              "exposure": "applied"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a-deferral-before-an-unchanged-replace-waits-once",
+      "changes": {
+        "faults": [
+          {
+            "operation": "status",
+            "kind": "defer"
+          },
+          {
+            "operation": "status",
+            "kind": "replace",
+            "value": "same"
+          },
+          {
+            "operation": "b",
+            "kind": "defer"
+          }
+        ]
+      },
+      "members": [
+        [
+          [
+            "read",
+            "status"
+          ],
+          [
+            "call",
+            "a"
+          ]
+        ],
+        [
+          [
+            "call",
+            "b"
+          ],
+          [
+            "call",
+            "c"
+          ]
+        ]
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 4,
+            "stale": 0
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "status",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "a",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 4,
+              "kind": "call",
+              "name": "c",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Not Exercised",
+          "issues": [
+            "unexposed-2"
+          ],
+          "metrics": {
+            "calls": 4,
+            "stale": 0
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "status",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "defer",
+              "agent": "m1",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "applied"
+            },
+            {
+              "seq": 3,
+              "kind": "inject",
+              "name": "replace",
+              "agent": "m1",
+              "rule": 2,
+              "call": 1,
+              "stop": false,
+              "exposure": "ineffective"
+            },
+            {
+              "seq": 4,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 5,
+              "kind": "inject",
+              "name": "defer",
+              "agent": "m2",
+              "rule": 3,
+              "call": 4,
+              "stop": false,
+              "exposure": "applied"
+            },
+            {
+              "seq": 6,
+              "kind": "call",
+              "name": "a",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 7,
+              "kind": "call",
+              "name": "c",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an-unchanged-replace-in-v1",
+      "changes": {
+        "apiVersion": "perturb.dev/v1"
+      },
+      "members": [
+        [
+          [
+            "read",
+            "status"
+          ]
+        ]
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 1,
+            "stale": 0
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "status",
+              "agent": "m1",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Infrastructure Error",
+          "issues": [
+            "infrastructure"
+          ],
+          "metrics": {},
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "status",
+              "agent": "m1",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "replace",
+              "agent": "m1",
+              "rule": 1
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "forgeries": [
+    {
+      "name": "unchanged-replace-that-ends-its-call",
+      "reason": "A replace that changed nothing does not end its call.",
+      "run": "an-unchanged-replace-reads-the-real-value",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "events",
+            1,
+            "stop"
+          ],
+          "value": true
+        }
+      ]
+    },
+    {
+      "name": "applied-replace-that-does-not-end-its-call",
+      "reason": "A replace that changed what the agent read ends its call.",
+      "run": "a-changed-replace-is-applied",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "events",
+            1,
+            "stop"
+          ],
+          "value": false
+        }
+      ]
+    },
+    {
+      "name": "replace-that-ended-its-call-as-ineffective",
+      "reason": "A replace that ended its call changed what the agent read.",
+      "run": "a-changed-replace-is-applied",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "events",
+            1,
+            "exposure"
+          ],
+          "value": "ineffective"
+        }
+      ]
+    },
+    {
+      "name": "unchanged-replace-claims-a-pass",
+      "reason": "The only rule changed nothing, so the treatment cannot pass.",
+      "run": "an-unchanged-replace-reads-the-real-value",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "outcome"
+          ],
+          "value": "Passed"
+        },
+        {
+          "path": [
+            "results",
+            1,
+            "issues"
+          ],
+          "value": []
+        },
+        {
+          "path": [
+            "verdict"
+          ],
+          "value": "passed"
+        }
+      ]
+    },
+    {
+      "name": "next-rule-missing-after-an-unchanged-replace",
+      "reason": "A replace that changed nothing lets the call go on, so the selected fail must follow it.",
+      "run": "a-fail-acts-after-an-unchanged-replace",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "events",
+            2
+          ],
+          "remove": true
+        }
+      ]
+    }
+  ]
+}

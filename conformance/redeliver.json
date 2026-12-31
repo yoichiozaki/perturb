@@ -1,0 +1,1396 @@
+{
+  "description": "Redelivery (perturb.dev/v3alpha1, ADR 0066, #82). A redeliver rule acts on a write in the dispatch phase and continues its call: the call's action runs twice in a row, once the call's other effects have acted, and the agent gets the first delivery's result; the second's exception or error is dropped, and a second delivery that returns no receipt is a host defect. Both deliveries run before either is recorded: the first delivery's commit or unknown event, then the second's, then a response_loss the call selected, which acts after the last delivery when one committed. The injection is ineffective until the second delivery starts and applied after. Readers accept at most two effect events for a call, the second right after the first and only on a call with a redeliver injection, which two require to be applied; a later stopping injection on the call other than response_loss requires it ineffective. The workload is a scripted agent that runs steps in order, each a write of pay with a key that marks done or the kind of the injected signal, or error when the action raised: pay:KEY posts unless the ledger holds the key (then it returns a receipt that did not commit), post:KEY always posts, post?:KEY always posts and returns an unknown receipt, post!:KEY raises when the ledger holds the key and post~:KEY then returns no receipt, post2:KEY returns a receipt that did not commit the first time it is delivered and posts after, and fail:KEY always raises; status reads whether anything posted and marks the answer. The scenario returns payments (the ledger's size) and deliveries (the actions run). Each suite runs every run with base plus its changes and operations, compares the results and verdict, reads the record back, and refuses every forgery, whose edits each set the value at their path. definitions: canonical faults. invalid: definitions every parser refuses, and the schema when schema is true. unrunnable: definitions every SDK refuses when binding operations, with the custom kind named by custom registered when a case names one.",
+  "base": {
+    "apiVersion": "perturb.dev/v3alpha1",
+    "name": "redeliver",
+    "target": "pay",
+    "hypothesis": "A redelivered request is recorded as two deliveries of one call",
+    "trials": 1,
+    "seed": 0,
+    "faults": [
+      {
+        "kind": "redeliver",
+        "operation": "pay"
+      }
+    ],
+    "checks": [
+      {
+        "kind": "max",
+        "metric": "payments",
+        "limit": 1
+      }
+    ]
+  },
+  "operations": {
+    "pay": "write",
+    "status": "read"
+  },
+  "definitions": [
+    {
+      "name": "defaults",
+      "changes": {},
+      "faults": [
+        {
+          "operation": "pay",
+          "kind": "redeliver",
+          "chance": 10000,
+          "start": 1,
+          "end": 256,
+          "limit": 1
+        }
+      ]
+    },
+    {
+      "name": "second-invocation",
+      "changes": {
+        "faults": [
+          {
+            "kind": "redeliver",
+            "operation": "pay",
+            "invocation": 2,
+            "limit": 2
+          }
+        ]
+      },
+      "faults": [
+        {
+          "operation": "pay",
+          "kind": "redeliver",
+          "invocation": 2,
+          "chance": 10000,
+          "start": 1,
+          "end": 256,
+          "limit": 2
+        }
+      ]
+    }
+  ],
+  "invalid": [
+    {
+      "name": "v1",
+      "schema": true,
+      "changes": {
+        "apiVersion": "perturb.dev/v1"
+      }
+    },
+    {
+      "name": "v1alpha1",
+      "schema": true,
+      "changes": {
+        "apiVersion": "perturb.dev/v1alpha1"
+      }
+    },
+    {
+      "name": "with-ms",
+      "schema": true,
+      "changes": {
+        "faults": [
+          {
+            "kind": "redeliver",
+            "operation": "pay",
+            "ms": 5
+          }
+        ]
+      }
+    },
+    {
+      "name": "with-calls",
+      "schema": true,
+      "changes": {
+        "faults": [
+          {
+            "kind": "redeliver",
+            "operation": "pay",
+            "calls": 2
+          }
+        ]
+      }
+    },
+    {
+      "name": "with-value",
+      "schema": true,
+      "changes": {
+        "faults": [
+          {
+            "kind": "redeliver",
+            "operation": "pay",
+            "value": "x"
+          }
+        ]
+      }
+    },
+    {
+      "name": "replace-on-the-same-operation",
+      "schema": false,
+      "changes": {
+        "faults": [
+          {
+            "kind": "redeliver",
+            "operation": "pay"
+          },
+          {
+            "kind": "replace",
+            "operation": "pay",
+            "value": "x"
+          }
+        ]
+      }
+    }
+  ],
+  "unrunnable": [
+    {
+      "name": "on-a-read",
+      "changes": {
+        "faults": [
+          {
+            "kind": "redeliver",
+            "operation": "status"
+          }
+        ]
+      }
+    },
+    {
+      "name": "two-on-one-call",
+      "changes": {
+        "faults": [
+          {
+            "kind": "redeliver",
+            "operation": "pay"
+          },
+          {
+            "kind": "redeliver",
+            "operation": "pay"
+          }
+        ]
+      }
+    },
+    {
+      "name": "late-after-it",
+      "changes": {
+        "faults": [
+          {
+            "kind": "redeliver",
+            "operation": "pay"
+          },
+          {
+            "kind": "late",
+            "operation": "pay"
+          }
+        ]
+      }
+    },
+    {
+      "name": "custom-redeliver",
+      "custom": "redeliver",
+      "changes": {}
+    }
+  ],
+  "runs": [
+    {
+      "name": "posted-twice",
+      "changes": {},
+      "steps": [
+        "post:a"
+      ],
+      "verdict": "violation",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "payments": 1,
+            "deliveries": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "commit",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 1
+            },
+            {
+              "seq": 3,
+              "kind": "mark",
+              "name": "done",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Failed",
+          "issues": [
+            "check-1"
+          ],
+          "metrics": {
+            "payments": 2,
+            "deliveries": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "redeliver",
+              "agent": "agent",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "applied"
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 1
+            },
+            {
+              "seq": 4,
+              "kind": "commit",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 1
+            },
+            {
+              "seq": 5,
+              "kind": "mark",
+              "name": "done",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "deduplicated",
+      "changes": {},
+      "steps": [
+        "pay:a"
+      ],
+      "verdict": "passed",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "payments": 1,
+            "deliveries": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "commit",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 1
+            },
+            {
+              "seq": 3,
+              "kind": "mark",
+              "name": "done",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "payments": 1,
+            "deliveries": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "redeliver",
+              "agent": "agent",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "applied"
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 1
+            },
+            {
+              "seq": 4,
+              "kind": "mark",
+              "name": "done",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "unknown-twice",
+      "changes": {},
+      "steps": [
+        "post?:a"
+      ],
+      "verdict": "violation",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "payments": 1,
+            "deliveries": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "unknown",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 1
+            },
+            {
+              "seq": 3,
+              "kind": "mark",
+              "name": "done",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Failed",
+          "issues": [
+            "check-1"
+          ],
+          "metrics": {
+            "payments": 2,
+            "deliveries": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "redeliver",
+              "agent": "agent",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "applied"
+            },
+            {
+              "seq": 3,
+              "kind": "unknown",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 1
+            },
+            {
+              "seq": 4,
+              "kind": "unknown",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 1
+            },
+            {
+              "seq": 5,
+              "kind": "mark",
+              "name": "done",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "second-raises",
+      "changes": {},
+      "steps": [
+        "post!:a"
+      ],
+      "verdict": "passed",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "payments": 1,
+            "deliveries": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "commit",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 1
+            },
+            {
+              "seq": 3,
+              "kind": "mark",
+              "name": "done",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "payments": 1,
+            "deliveries": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "redeliver",
+              "agent": "agent",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "applied"
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 1
+            },
+            {
+              "seq": 4,
+              "kind": "mark",
+              "name": "done",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "malformed-second",
+      "changes": {},
+      "steps": [
+        "post~:a"
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "payments": 1,
+            "deliveries": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "commit",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 1
+            },
+            {
+              "seq": 3,
+              "kind": "mark",
+              "name": "done",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Infrastructure Error",
+          "issues": [
+            "infrastructure"
+          ],
+          "metrics": {},
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "redeliver",
+              "agent": "agent",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "applied"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "first-raises",
+      "changes": {},
+      "steps": [
+        "fail:a"
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "payments": 0,
+            "deliveries": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "mark",
+              "name": "error",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Not Exercised",
+          "issues": [
+            "unexposed-1"
+          ],
+          "metrics": {
+            "payments": 0,
+            "deliveries": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "redeliver",
+              "agent": "agent",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "ineffective"
+            },
+            {
+              "seq": 3,
+              "kind": "mark",
+              "name": "error",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "lost-after-both",
+      "changes": {
+        "faults": [
+          {
+            "kind": "redeliver",
+            "operation": "pay"
+          },
+          {
+            "kind": "response_loss",
+            "operation": "pay"
+          }
+        ]
+      },
+      "steps": [
+        "post:a"
+      ],
+      "verdict": "violation",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "payments": 1,
+            "deliveries": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "commit",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 1
+            },
+            {
+              "seq": 3,
+              "kind": "mark",
+              "name": "done",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Failed",
+          "issues": [
+            "check-1"
+          ],
+          "metrics": {
+            "payments": 2,
+            "deliveries": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "redeliver",
+              "agent": "agent",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "applied"
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 1
+            },
+            {
+              "seq": 4,
+              "kind": "commit",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 1
+            },
+            {
+              "seq": 5,
+              "kind": "inject",
+              "name": "response_loss",
+              "agent": "agent",
+              "rule": 2,
+              "call": 1,
+              "stop": true,
+              "exposure": "applied"
+            },
+            {
+              "seq": 6,
+              "kind": "mark",
+              "name": "response_loss",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "failed-before-delivery",
+      "changes": {
+        "faults": [
+          {
+            "kind": "redeliver",
+            "operation": "pay"
+          },
+          {
+            "kind": "fail",
+            "operation": "pay"
+          }
+        ]
+      },
+      "steps": [
+        "post:a"
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "payments": 1,
+            "deliveries": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "commit",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 1
+            },
+            {
+              "seq": 3,
+              "kind": "mark",
+              "name": "done",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Not Exercised",
+          "issues": [
+            "unexposed-1"
+          ],
+          "metrics": {
+            "payments": 0,
+            "deliveries": 0
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "redeliver",
+              "agent": "agent",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "ineffective"
+            },
+            {
+              "seq": 3,
+              "kind": "inject",
+              "name": "fail",
+              "agent": "agent",
+              "rule": 2,
+              "call": 1,
+              "stop": true,
+              "exposure": "applied"
+            },
+            {
+              "seq": 4,
+              "kind": "mark",
+              "name": "fail",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "second-commits-then-lost",
+      "changes": {
+        "faults": [
+          {
+            "kind": "redeliver",
+            "operation": "pay"
+          },
+          {
+            "kind": "response_loss",
+            "operation": "pay"
+          }
+        ]
+      },
+      "steps": [
+        "post2:a"
+      ],
+      "verdict": "passed",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "payments": 0,
+            "deliveries": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "mark",
+              "name": "done",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "payments": 1,
+            "deliveries": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "redeliver",
+              "agent": "agent",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "applied"
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 1
+            },
+            {
+              "seq": 4,
+              "kind": "inject",
+              "name": "response_loss",
+              "agent": "agent",
+              "rule": 2,
+              "call": 1,
+              "stop": true,
+              "exposure": "applied"
+            },
+            {
+              "seq": 5,
+              "kind": "mark",
+              "name": "response_loss",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "second-call",
+      "changes": {
+        "checks": [
+          {
+            "kind": "max",
+            "metric": "payments",
+            "limit": 3
+          }
+        ]
+      },
+      "steps": [
+        "post:a",
+        "post:b"
+      ],
+      "verdict": "passed",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "payments": 2,
+            "deliveries": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "commit",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 1
+            },
+            {
+              "seq": 3,
+              "kind": "mark",
+              "name": "done",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 4,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 5,
+              "kind": "commit",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 4
+            },
+            {
+              "seq": 6,
+              "kind": "mark",
+              "name": "done",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "payments": 3,
+            "deliveries": 3
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "redeliver",
+              "agent": "agent",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "applied"
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 1
+            },
+            {
+              "seq": 4,
+              "kind": "commit",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 1
+            },
+            {
+              "seq": 5,
+              "kind": "mark",
+              "name": "done",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 6,
+              "kind": "call",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 7,
+              "kind": "commit",
+              "name": "pay",
+              "agent": "agent",
+              "rule": 0,
+              "call": 6
+            },
+            {
+              "seq": 8,
+              "kind": "mark",
+              "name": "done",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "forgeries": [
+    {
+      "name": "two-commits-ineffective",
+      "run": "posted-twice",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "issues"
+          ],
+          "value": [
+            "check-1",
+            "unexposed-1"
+          ]
+        },
+        {
+          "path": [
+            "results",
+            1,
+            "events",
+            1,
+            "exposure"
+          ],
+          "value": "ineffective"
+        }
+      ]
+    },
+    {
+      "name": "exposure-unknown",
+      "run": "malformed-second",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "events",
+            1,
+            "exposure"
+          ],
+          "value": "unknown"
+        }
+      ]
+    },
+    {
+      "name": "redeliver-stops",
+      "run": "malformed-second",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "events",
+            1,
+            "stop"
+          ],
+          "value": true
+        }
+      ]
+    },
+    {
+      "name": "third-commit",
+      "run": "posted-twice",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "events",
+            4
+          ],
+          "value": {
+            "seq": 5,
+            "kind": "commit",
+            "name": "pay",
+            "agent": "agent",
+            "rule": 0,
+            "call": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "two-commits-without-redeliver",
+      "run": "posted-twice",
+      "edits": [
+        {
+          "path": [
+            "results",
+            0,
+            "events",
+            2
+          ],
+          "value": {
+            "seq": 3,
+            "kind": "commit",
+            "name": "pay",
+            "agent": "agent",
+            "rule": 0,
+            "call": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "two-unknowns-ineffective",
+      "run": "unknown-twice",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "issues"
+          ],
+          "value": [
+            "check-1",
+            "unexposed-1"
+          ]
+        },
+        {
+          "path": [
+            "results",
+            1,
+            "events",
+            1,
+            "exposure"
+          ],
+          "value": "ineffective"
+        }
+      ]
+    },
+    {
+      "name": "applied-before-a-stop",
+      "run": "failed-before-delivery",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "outcome"
+          ],
+          "value": "Passed"
+        },
+        {
+          "path": [
+            "results",
+            1,
+            "issues"
+          ],
+          "value": []
+        },
+        {
+          "path": [
+            "results",
+            1,
+            "events",
+            1,
+            "exposure"
+          ],
+          "value": "applied"
+        },
+        {
+          "path": [
+            "verdict"
+          ],
+          "value": "passed"
+        }
+      ]
+    },
+    {
+      "name": "loss-between-deliveries",
+      "run": "lost-after-both",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "events",
+            3
+          ],
+          "value": {
+            "seq": 4,
+            "kind": "inject",
+            "name": "response_loss",
+            "agent": "agent",
+            "rule": 2,
+            "call": 1,
+            "stop": true,
+            "exposure": "applied"
+          }
+        }
+      ]
+    },
+    {
+      "name": "late-commit-of-a-redelivered-call",
+      "run": "second-call",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "events",
+            7
+          ],
+          "value": {
+            "seq": 8,
+            "kind": "commit",
+            "name": "pay",
+            "agent": "agent",
+            "rule": 0,
+            "call": 1
+          }
+        }
+      ]
+    }
+  ]
+}

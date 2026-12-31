@@ -116,6 +116,16 @@ public sealed class ExperimentStoppedException : Exception
     internal ExperimentStoppedException() : base("The experiment arm was stopped.") { }
 }
 
+/// <summary>
+/// Thrown by a replacement, or the fixture it calls, when the value it would return equals what the real read returns.
+/// A perturb.dev/v3alpha1 record then states the <c>replace</c> ineffective, and the call goes on to its later rules
+/// and its read (ADR 0073); a v1 arm ends as Infrastructure Error.
+/// </summary>
+public sealed class UnchangedException : Exception
+{
+    public UnchangedException() : base("The replacement equals the real value.") { }
+}
+
 internal sealed class Schedule(Experiment experiment, int trial, bool enabled)
 {
     private readonly int[] invocations = new int[experiment.Faults.Count];
@@ -257,25 +267,35 @@ internal sealed class CallFacts(bool concurrent, IReadOnlySet<string> offers)
 
 /// <summary>
 /// Turns for the members of one <see cref="Trial.GatherAsync{T}"/>. An operation of a member starts only when no member
-/// runs code: every member waits for an operation, is deferred or has finished. The lowest-numbered waiting member goes
-/// first; when none waits, deferred members resume in the order they were deferred. So the order of operations does
-/// not depend on timing.
+/// runs code: every member waits for an operation, is deferred, sleeps on the arm's clock or has finished. The
+/// lowest-numbered waiting member goes first; when none waits, the clock advances to the earliest wake-up, ties in the
+/// order the waits began, and that member goes (ADR 0065); when none sleeps, deferred members resume in the order they
+/// were deferred. So the order of operations and the time of every event do not depend on timing.
 /// </summary>
-internal sealed class Group(int size)
+/// <remarks>
+/// The group shares the arm's lock (<paramref name="sync"/>), because waking a sleeper moves the arm's clock and a
+/// wait on the clock reads the wake-ups: one lock cannot be taken in two orders. <paramref name="wake"/> moves the clock
+/// to a wake-up, recording the timed releases it passes; <paramref name="arm"/> is the arm's token, whose cancellation
+/// cancels every wait.
+/// </remarks>
+internal sealed class Group(int size, object sync, CancellationToken arm, Action<int> wake)
 {
-    private enum State { Running, Waiting, Deferred, Done }
+    internal enum State { Running, Waiting, Deferred, Sleeping, Done }
 
     private readonly State[] state = new State[size];
     private readonly bool[] busy = new bool[size];
     private readonly TaskCompletionSource?[] turns = new TaskCompletionSource?[size];
+    private readonly CancellationToken[] tokens = new CancellationToken[size];
     private readonly List<int> deferred = [];
+    // The members that sleep on the arm's clock: (wake-up time, order).
+    private readonly Dictionary<int, (int Time, int Order)> sleeping = [];
 
     internal int Size => state.Length;
 
     // Mark a member busy with an operation; false when it already runs or waits for one.
     internal bool Begin(int member)
     {
-        lock (state)
+        lock (sync)
         {
             if (state[member] != State.Running || busy[member]) return false;
             busy[member] = true;
@@ -285,30 +305,50 @@ internal sealed class Group(int size)
 
     internal void End(int member)
     {
-        lock (state) busy[member] = false;
+        lock (sync) busy[member] = false;
     }
 
-    internal async Task WaitAsync(int member, bool defer, CancellationToken cancellationToken)
+    // Whether every other member has finished, so that a deferral of this member has nothing to let go first (#106).
+    internal bool Alone(int member)
+    {
+        lock (sync)
+        {
+            for (int i = 0; i < state.Length; i++)
+                if (i != member && state[i] != State.Done) return false;
+            return true;
+        }
+    }
+
+    // The earliest time a sleeping member wakes up.
+    internal int? Earliest()
+    {
+        lock (sync) return sleeping.Count == 0 ? null : sleeping.Values.Min(s => s.Time);
+    }
+
+    internal async Task WaitAsync(int member, State kind, CancellationToken cancellationToken,
+        (int Time, int Order)? wakeup = null)
     {
         var turn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        lock (state)
+        lock (sync)
         {
-            state[member] = defer ? State.Deferred : State.Waiting;
+            state[member] = kind;
             turns[member] = turn;
-            if (defer) deferred.Add(member);
+            tokens[member] = cancellationToken;
+            if (kind == State.Deferred) deferred.Add(member);
+            if (wakeup is { } at) sleeping[member] = at;
             Pump();
         }
         try { await turn.Task.WaitAsync(cancellationToken).ConfigureAwait(false); }
         catch (OperationCanceledException)
         {
-            lock (state)
+            lock (sync)
             {
                 if (ReferenceEquals(turns[member], turn))
                 {
                     turns[member] = null;
                     deferred.Remove(member);
-                    if (state[member] is State.Waiting or State.Deferred)
-                        state[member] = State.Running;
+                    sleeping.Remove(member);
+                    if (state[member] == kind) state[member] = State.Running;
                     Pump();
                 }
             }
@@ -318,11 +358,12 @@ internal sealed class Group(int size)
 
     internal void Finish(int member)
     {
-        lock (state)
+        lock (sync)
         {
             state[member] = State.Done;
             turns[member] = null;
             deferred.Remove(member);
+            sleeping.Remove(member);
             Pump();
         }
     }
@@ -331,6 +372,7 @@ internal sealed class Group(int size)
     {
         if (Array.IndexOf(state, State.Running) >= 0) return;
         int member = Array.IndexOf(state, State.Waiting);
+        if (member < 0) member = Woken();
         if (member < 0)
         {
             if (deferred.Count == 0) return;
@@ -342,10 +384,29 @@ internal sealed class Group(int size)
         turns[member] = null;
         turn?.TrySetResult();
     }
+
+    // The sleeping member that wakes first, ties in the order its wait began, once the clock has moved to its wake-up;
+    // -1 when none sleeps. A member whose wait was cancelled leaves by itself.
+    private int Woken()
+    {
+        int earliest = -1;
+        foreach (var (m, at) in sleeping)
+            if (!arm.IsCancellationRequested && !tokens[m].IsCancellationRequested
+                && (earliest < 0 || at.CompareTo(sleeping[earliest]) < 0))
+                earliest = m;
+        if (earliest < 0) return -1;
+        int time = sleeping[earliest].Time;
+        sleeping.Remove(earliest);
+        wake(time);
+        return earliest;
+    }
 }
 
 public sealed class Trial
 {
+    // Waits on an arm's clock beyond this stop the arm, so that a loop of waits ends instead of spinning (ADR 0065).
+    private const int WaitLimit = 4096;
+
     private readonly Experiment experiment;
     private readonly ScenarioRegistry.Target target;
     private readonly IReadOnlyDictionary<string, FaultHandler> handlers;
@@ -371,9 +432,16 @@ public sealed class Trial
     // The calls whose operation has not returned. A task forked inside an operation keeps its call, but names it in a
     // fact only while it runs.
     private readonly HashSet<int> runningCalls = [];
+    // The requests late injections hold, in the order their calls were admitted (ADR 0064).
+    private readonly List<Late> holding = [];
     private readonly AsyncLocal<Membership?> member = new();
     // Whether the running code is a forked task, which cannot wait on the arm's clock outside an operation.
     private readonly AsyncLocal<bool> forked = new();
+    // The gathers running now, whose members can sleep on the clock; how many waits on the clock the arm made; and the
+    // order of the wake-ups registered so far, which breaks ties (ADR 0065).
+    private readonly List<Group> groups = [];
+    private int waits;
+    private int order;
     private int members;
     private bool stopped;
     // The call cap stopped the arm (R-SCHED-10), not the host (#77).
@@ -452,15 +520,40 @@ public sealed class Trial
             foreach (var t in made) Record(t.Kind, experiment.Faults[t.Rule].Domain!, "perturb", t.Rule + 1);
     }
 
-    // Advance the arm's clock, recording each timed release on the way. Past the clock's limit the arm stops.
+    // Advance the arm's clock, recording each timed release on the way. Past the clock's limit the arm stops. Passing
+    // the wake-up of a sleeping gather member is a host defect: that member would wake late (ADR 0065).
     private void Advance(int milliseconds)
     {
         lock (events)
         {
             long target = (long)schedule.Clock + milliseconds;
             if (target > Experiment.ClockLimit) Stop();
+            if (groups.Any(g => g.Earliest() is int wakeup && wakeup < target))
+                throw Fail(new InvalidOperationException(
+                    "A wait on the arm's clock would pass the wake-up of a sleeping gather member."));
+            Wake((int)target);
+        }
+    }
+
+    // Move the clock to target, recording the timed releases it passes at their own times.
+    private void Wake(int target)
+    {
+        lock (events)
+        {
             while (schedule.Due() is { } due && due.Time <= target) Transitions([schedule.Lapse(due.Time, due.Rule)]);
-            schedule.Clock = (int)target;
+            schedule.Clock = target;
+        }
+    }
+
+    // A wake-up milliseconds from now and the order it was registered in. One past the clock's limit stops the arm at
+    // once.
+    private (int Time, int Order) Wakeup(int milliseconds)
+    {
+        lock (events)
+        {
+            long wakeup = (long)schedule.Clock + milliseconds;
+            if (wakeup > Experiment.ClockLimit) Stop();
+            return ((int)wakeup, ++order);
         }
     }
 
@@ -469,13 +562,31 @@ public sealed class Trial
         lock (events) EnsureActive();
         if (milliseconds is < 0 or > Experiment.ClockLimit)
             throw Fail(new ArgumentOutOfRangeException(nameof(milliseconds), $"Wait 0 to {Experiment.ClockLimit} virtual milliseconds."));
+        lock (events)
+            if (++waits > WaitLimit) Stop();
+        // A gather member in a definition with domains sleeps until every member waits: the group then wakes the
+        // earliest (ADR 0065). A forked task could record events while it sleeps, so their times would depend on timing.
+        bool spawned;
+        lock (events) spawned = forked.Value || children.Any(t => !t.IsCompleted);
+        if (executing.Value == 0 && member.Value is { } sleeper && experiment.Timed && !spawned)
+        {
+            var wakeup = Wakeup(milliseconds);
+            using var linked = cancellationToken.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellation, cancellationToken)
+                : null;
+            await sleeper.Group.WaitAsync(sleeper.Index, Group.State.Sleeping, linked?.Token ?? cancellation, wakeup)
+                .ConfigureAwait(false);
+            lock (events) EnsureActive();
+            return;
+        }
         // Outside an operation, other running work could record events before or after the wait, so the time of its
         // events would depend on timing.
         bool running;
         lock (events) running = children.Any(t => !t.IsCompleted) || memberTasks.Any(t => !t.IsCompleted);
         if (executing.Value == 0 && (member.Value is not null || forked.Value || running))
             throw Fail(new InvalidOperationException(
-                "Wait on the arm's clock outside an operation only when no forked task or gather member can run."));
+                "Wait on the arm's clock outside an operation only when no forked task can run, from a gather member " +
+                "only in a definition with domains, and from the scenario only when no gather member can run."));
         Advance(milliseconds);
         await Task.Yield();
         lock (events) EnsureActive();
@@ -506,6 +617,22 @@ public sealed class Trial
                 throw Fail(new InvalidOperationException(
                     $"No injection of rule {rule} into attempt {attempt} waits for its exposure."));
             Exposed(index, applied ? "applied" : "ineffective");
+        }
+    }
+
+    // Expose unless the arm has ended, reached its deadline or is stopping: then the report is dropped and the effect
+    // stays unknown.
+    internal bool TryExpose(int attempt, int rule, bool applied)
+    {
+        lock (events)
+        {
+            // The arm's token is cancelled at its deadline, at a stop and at the caller's cancellation, before the arm
+            // ends: a body disposed as the token cancels is dropped too.
+            if (completed || cancellation.IsCancellationRequested) return false;
+            if (stopped || Environment.GetEnvironmentVariable("PERTURB_STOP") == "1" || stop?.Invoke() == true)
+                return false;
+            Expose(attempt, rule, applied);
+            return true;
         }
     }
 
@@ -592,12 +719,20 @@ public sealed class Trial
             if (children.Count + members + works.Length > 256) Stop();
             members += works.Length;
         }
-        var group = new Group(works.Length);
+        var group = new Group(works.Length, events, cancellation, Wake);
         var tasks = new Task<T>[works.Length];
-        for (int i = 0; i < works.Length; i++) tasks[i] = MemberAsync(group, i, works[i]);
-        lock (events) memberTasks.AddRange(tasks);
-        try { await Task.WhenAll(tasks).ConfigureAwait(false); }
-        catch (Exception) { }
+        lock (events) groups.Add(group);
+        try
+        {
+            for (int i = 0; i < works.Length; i++) tasks[i] = MemberAsync(group, i, works[i]);
+            lock (events) memberTasks.AddRange(tasks);
+            try { await Task.WhenAll(tasks).ConfigureAwait(false); }
+            catch (Exception) { }
+        }
+        finally
+        {
+            lock (events) groups.Remove(group);
+        }
         lock (events)
             if (stopped || tasks.Any(t => t.Exception?.InnerException is ExperimentStoppedException)) Stop();
         foreach (var task in tasks) await task.ConfigureAwait(false);
@@ -613,6 +748,31 @@ public sealed class Trial
             await work(ct).ConfigureAwait(false);
             return true;
         })).ToArray());
+    }
+
+    // What a port needs to run the tool calls of one model answer as a gather (ADR 0067): the arm's lock, the running
+    // code's membership, and a group that joins the gathers running now.
+    internal object Sync => events;
+
+    internal Membership? Membership
+    {
+        get => member.Value;
+        set => member.Value = value;
+    }
+
+    internal Group Join(int size)
+    {
+        lock (events)
+        {
+            var group = new Group(size, events, cancellation, Wake);
+            groups.Add(group);
+            return group;
+        }
+    }
+
+    internal void Leave(Group group)
+    {
+        lock (events) groups.Remove(group);
     }
 
     private async Task<T> MemberAsync<T>(Group group, int index, Func<CancellationToken, Task<T>> work)
@@ -766,20 +926,21 @@ public sealed class Trial
         try
         {
             if (membership is { } turn)
-                await turn.Group.WaitAsync(turn.Index, defer: false, effective).ConfigureAwait(false);
+                await turn.Group.WaitAsync(turn.Index, Group.State.Waiting, effective).ConfigureAwait(false);
             await gate.WaitAsync(effective).ConfigureAwait(false);
             bool held = true;
             // A deferral waits after every injection of the call, right before the call ends: its action, its
             // replacement or its injected failure.
             List<int> deferrals = [];
 
-            // Let the other members of the group go first, releasing the gate so that they can. Outside a gather
-            // nothing else is in flight. The deferral is applied when any event but a note or an outage transition was
+            // Let the other members of the group go first, releasing the gate so that they can. Outside a gather, and
+            // in one whose other members have all finished, the call keeps the gate, so that a spawned task cannot go
+            // first either (R-GATHER-2, #106). The deferral is applied when any event but a note or an outage transition was
             // recorded while it waited: a mark or an event of another call, an unknown effect included. Notes never
             // count, so observing cannot change exposure; a transition counts through the mark or call that caused it.
             async Task HoldAsync()
             {
-                if (deferrals.Count == 0 || membership is not { } later) return;
+                if (deferrals.Count == 0 || membership is not { } later || later.Group.Alone(later.Index)) return;
                 // Count from before the release: a waiter on the gate may record its call at once.
                 int start;
                 lock (events) start = events.Count;
@@ -787,7 +948,7 @@ public sealed class Trial
                 held = false;
                 try
                 {
-                    await later.Group.WaitAsync(later.Index, defer: true, effective).ConfigureAwait(false);
+                    await later.Group.WaitAsync(later.Index, Group.State.Deferred, effective).ConfigureAwait(false);
                     await gate.WaitAsync(effective).ConfigureAwait(false);
                     held = true;
                 }
@@ -802,9 +963,44 @@ public sealed class Trial
                 effective.ThrowIfCancellationRequested();
             }
 
+            // A delay at a call of a gather member in a definition with domains: the call sleeps on the arm's clock,
+            // releasing the gate so that the other members can run until it wakes (ADR 0065).
+            async Task ParkAsync(Membership sleeper, (int Time, int Order) wakeup)
+            {
+                gate.Release();
+                held = false;
+                await sleeper.Group.WaitAsync(sleeper.Index, Group.State.Sleeping, effective, wakeup).ConfigureAwait(false);
+                await gate.WaitAsync(effective).ConfigureAwait(false);
+                held = true;
+                lock (events) EnsureActive();
+            }
+
             int admitted = 0;
             try
             {
+                bool waiting;
+                lock (events) waiting = holding.Count > 0;
+                if (waiting)
+                {
+                    lock (events)
+                    {
+                        EnsureActive();
+                        if (schedule.Calls == experiment.MaxCalls || events.Count > 2028)
+                        {
+                            capped = true;
+                            Stop();
+                        }
+                    }
+                    // The late requests due at this call complete before it, and before the outage transitions of its
+                    // window.
+                    await DueAsync(effective).ConfigureAwait(false);
+                    lock (events)
+                        if (events.Count > 2028)
+                        {
+                            capped = true;
+                            Stop();
+                        }
+                }
                 var (eligible, call, attempt, struck) = Enter(operation, agent, membership is { Group.Size: > 1 }, offers);
                 executing.Value = attempt;
                 lock (events) runningCalls.Add(attempt);
@@ -812,6 +1008,8 @@ public sealed class Trial
                 if (struck) throw Signal("outage");
                 // Whether a cancelled request would leave the call owing an injection (#48).
                 bool owed = false;
+                // The redeliver injection whose action runs twice (ADR 0066).
+                int? again = null;
                 try
                 {
                     for (int position = 0; position < eligible.Count; position++)
@@ -820,12 +1018,19 @@ public sealed class Trial
                         var fault = experiment.Faults[index];
                         if (fault.Kind == "response_loss") continue;
                         bool later = eligible.Skip(position + 1).Any(i => experiment.Faults[i].Kind != "response_loss");
+                        // A delay at a call of a gather member in a definition with domains puts the call to sleep on
+                        // the arm's clock (ADR 0065).
+                        var sleeper = fault.Kind == "delay" && experiment.Timed && call.Concurrent ? membership : null;
+                        (int Time, int Order)? wakeup = null;
                         int injection;
                         lock (events)
                         {
                             injection = Apply(index, agent, attempt);
-                            // A delay advances the clock with its injection, so nothing is recorded between them.
-                            if (fault.Kind == "delay") Advance(fault.Ms!.Value);
+                            // A delay advances the clock with its injection, so nothing is recorded between them. One
+                            // that puts its call to sleep registers the wake-up instead, past the limit stopping the arm
+                            // while the call holds the gate.
+                            if (sleeper is not null) wakeup = Wakeup(fault.Ms!.Value);
+                            else if (fault.Kind == "delay") Advance(fault.Ms!.Value);
                         }
                         switch (fault.Kind)
                         {
@@ -834,7 +1039,8 @@ public sealed class Trial
                                 break;
                             case "delay":
                                 owed = later;
-                                if (experiment.Timed) await Task.Yield();
+                                if (sleeper is not null && wakeup is { } at) await ParkAsync(sleeper, at).ConfigureAwait(false);
+                                else if (experiment.Timed) await Task.Yield();
                                 else await Task.Delay(fault.Ms!.Value, effective).ConfigureAwait(false);
                                 break;
                             case "replace":
@@ -845,16 +1051,45 @@ public sealed class Trial
                                 {
                                     return replace!(fault.Value!);
                                 }
+                                catch (UnchangedException) when (experiment.ApiVersion == Experiment.V3) { }
+                                catch (UnchangedException)
+                                {
+                                    throw Fail(new InvalidOperationException(
+                                        $"Unchanged needs apiVersion {Experiment.V3}."));
+                                }
                                 catch (Exception error)
                                 {
                                     Fail(error, authored: false);
                                     throw;
                                 }
+                                // The replacement changed nothing: the call goes on to its later rules and its read, and
+                                // its deferrals have waited (ADR 0073).
+                                Resume(injection);
+                                Exposed(injection, "ineffective");
+                                deferrals.Clear();
+                                break;
                             case "timeout" or "fail":
                                 owed = true;
                                 await HoldAsync().ConfigureAwait(false);
                                 effective.ThrowIfCancellationRequested();
                                 throw Signal(fault.Kind);
+                            case "late":
+                                // The request goes on without the agent: the engine keeps the action, and the agent
+                                // sees a timeout.
+                                owed = true;
+                                lock (events)
+                                    holding.Add(new Late(attempt, index + 1, operation, agent, async ct =>
+                                    {
+                                        var receipt = await invoke(ct).ConfigureAwait(false);
+                                        return (receipt.IsUnknown, receipt.Committed);
+                                    }, fault.Calls, fault.Ms is { } wait ? schedule.Clock + wait : null, injection));
+                                await HoldAsync().ConfigureAwait(false);
+                                effective.ThrowIfCancellationRequested();
+                                throw Signal("timeout");
+                            case "redeliver":
+                                // The action runs twice once the call's other effects have acted (ADR 0066).
+                                again = injection;
+                                break;
                             default:
                                 var context = new FaultContext(fault, Number, index + 1, schedule.Calls, agent)
                                 {
@@ -902,27 +1137,25 @@ public sealed class Trial
                 // A v1 record cannot say what a failed write did.
                 if (receipt.Error is { } failure && experiment.ApiVersion != Experiment.V3)
                     ExceptionDispatchInfo.Throw(failure);
-                if (receipt.IsUnknown)
+                if (receipt is { IsUnknown: true, Committed: true })
+                    throw Fail(new InvalidOperationException(
+                        $"The receipt of write '{operation}' cannot be both committed and unknown."));
+                // Both deliveries run before either is recorded (ADR 0066).
+                var copy = again is int redelivery
+                    ? await RedeliverAsync(operation, invoke, redelivery, effective).ConfigureAwait(false)
+                    : null;
+                if (receipt.IsUnknown && experiment.ApiVersion != Experiment.V3)
+                    throw Fail(new InvalidOperationException(
+                        $"Receipt.Unknown for write '{operation}' needs apiVersion {Experiment.V3}."));
+                lock (events)
                 {
-                    if (receipt.Committed)
-                        throw Fail(new InvalidOperationException(
-                            $"The receipt of write '{operation}' cannot be both committed and unknown."));
-                    if (experiment.ApiVersion != Experiment.V3)
-                        throw Fail(new InvalidOperationException(
-                            $"Receipt.Unknown for write '{operation}' needs apiVersion {Experiment.V3}."));
-                    lock (events) Record("unknown", operation, agent, call: attempt);
-                }
-                else if (receipt.Committed)
-                {
-                    lock (events)
+                    Delivered(operation, agent, attempt, receipt.IsUnknown, receipt.Committed, call);
+                    if (copy is { } second) Delivered(operation, agent, attempt, second.IsUnknown, second.Committed, call);
+                    // The reply is lost after the last delivery when one committed.
+                    if (call.Committed && schedule.Lost(eligible) is int index)
                     {
-                        Record("commit", operation, agent, call: attempt);
-                        call.Committed = true;
-                        if (schedule.Lost(eligible) is int index)
-                        {
-                            Apply(index, agent, attempt);
-                            throw Signal("response_loss");
-                        }
+                        Apply(index, agent, attempt);
+                        throw Signal("response_loss");
                     }
                 }
                 if (receipt.Error is { } thrown) ExceptionDispatchInfo.Throw(thrown);
@@ -939,6 +1172,43 @@ public sealed class Trial
         {
             if (membership is { } done) done.Group.End(done.Index);
         }
+    }
+
+    // Deliver a write's request a second time, right after the first (ADR 0066). The redelivery is applied once its
+    // action runs. The agent gets the first result, so the second's exception, or its error, is dropped; its receipt,
+    // if any, is what it did.
+    private async Task<(bool IsUnknown, bool Committed)?> RedeliverAsync<T>(string operation,
+        Func<CancellationToken, Task<Receipt<T>>> invoke, int injection, CancellationToken cancellationToken)
+    {
+        Exposed(injection, "applied");
+        Receipt<T> copy;
+        try
+        {
+            copy = await invoke(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception)
+        {
+            lock (events) EnsureActive();
+            return null;
+        }
+        lock (events) EnsureActive();
+        if (copy is { IsUnknown: true, Committed: true })
+            throw Fail(new InvalidOperationException(
+                $"The receipt of write '{operation}' cannot be both committed and unknown, each time it is delivered."));
+        return (copy.IsUnknown, copy.Committed);
+    }
+
+    // Record what one delivery of a write did.
+    private void Delivered(string operation, string agent, int attempt, bool unknown, bool committed, CallFacts call)
+    {
+        lock (events)
+            if (unknown) Record("unknown", operation, agent, call: attempt);
+            else if (committed)
+            {
+                Record("commit", operation, agent, call: attempt);
+                call.Committed = true;
+            }
     }
 
     private (List<int> Eligible, CallFacts Call, int Attempt, bool Struck) Enter(string operation, string agent,
@@ -969,21 +1239,22 @@ public sealed class Trial
     }
 
     // Records an injection and returns its index in the trace. A custom effect ends the call unless its handler
-    // returns Continue, which Resume then records. A deferral changes nothing until another call goes first; a custom
-    // effect is unknown until it fails or an adapter reports.
+    // returns Continue, which Resume then records. A deferral changes nothing until another call goes first, a late
+    // request until it completes and a redelivery until the second delivery runs; a custom effect is unknown until it
+    // fails or an adapter reports.
     private int Apply(int index, string agent, int attempt)
     {
         schedule.Applications[index]++;
         string kind = experiment.Faults[index].Kind;
         string exposure = kind switch
         {
-            "defer" => "ineffective",
+            "defer" or "late" or "redeliver" => "ineffective",
             "delay" or "replace" or "timeout" or "fail" or "response_loss" or "outage" => "applied",
             _ => "unknown"
         };
         lock (events)
         {
-            Record("inject", kind, agent, index + 1, attempt, kind is not ("delay" or "defer"), exposure);
+            Record("inject", kind, agent, index + 1, attempt, kind is not ("delay" or "defer" or "redeliver"), exposure);
             return events.Count - 1;
         }
     }
@@ -1000,7 +1271,7 @@ public sealed class Trial
         lock (events)
         {
             if (events.Count == 2048) Stop();
-            TraceEvent e = schedule.AtCommit && kind is "inject" or "commit" or "unknown"
+            TraceEvent e = schedule.AtCommit && kind is "inject" or "commit" or "unknown" or "complete"
                 ? new(events.Count + 1, kind, name, agent, rule)
                 {
                     Call = call,
@@ -1036,13 +1307,140 @@ public sealed class Trial
     // handler that had not answered, or a failure or replacement that a deferral held (#48). The record cannot show
     // what the call did, so the arm ends as Infrastructure Error and records no more work. A cancellation of the arm
     // itself, by its stop, deadline or caller or when it ends, is not one.
-    private void Interrupt()
+    private void Interrupt(string message = "A request was cancelled before its call recorded its selected injections.")
     {
         lock (events)
         {
             if (completed || cancellation.IsCancellationRequested) return;
             interrupted = true;
-            Fail(new InvalidOperationException("A request was cancelled before its call recorded its selected injections."));
+            Fail(new InvalidOperationException(message));
+        }
+    }
+
+    // A write request that a late injection ended (ADR 0064): the engine keeps its action and runs it once, after
+    // Remaining later calls of the arm, once the virtual clock reaches Due, or when the host settles.
+    private sealed class Late(int call, int rule, string name, string agent,
+        Func<CancellationToken, Task<(bool Unknown, bool Committed)>> action, int? remaining, int? due, int injection)
+    {
+        public int Call { get; } = call;
+        public int Rule { get; } = rule;
+        public string Name { get; } = name;
+        public string Agent { get; } = agent;
+        public Func<CancellationToken, Task<(bool Unknown, bool Committed)>> Action { get; } = action;
+        public int? Remaining { get; set; } = remaining;
+        public int? Due { get; } = due;
+        public int Injection { get; } = injection;
+    }
+
+    // Before a call is admitted: count it for every held late request and complete those it makes due, in the order
+    // their calls were admitted. A request timed by ms is due once the clock has reached its time.
+    private async Task DueAsync(CancellationToken cancellationToken)
+    {
+        List<Late> due = [];
+        lock (events)
+        {
+            int clock = schedule.Clock;
+            foreach (var item in holding)
+            {
+                if (item.Remaining is { } remaining)
+                {
+                    item.Remaining = remaining - 1;
+                    if (remaining == 1) due.Add(item);
+                }
+                else if (item.Due is { } time && time <= clock) due.Add(item);
+            }
+        }
+        foreach (var item in due)
+        {
+            lock (events) holding.Remove(item);
+            await LandAsync(item, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    // Run a held request once, under the operation gate, as the call it belongs to, and record what it did. Its
+    // injection is then applied. Its reply and its error reach nobody: the agent saw a timeout long ago.
+    private async Task LandAsync(Late item, CancellationToken cancellationToken)
+    {
+        lock (events)
+        {
+            Record("complete", item.Name, item.Agent, item.Rule, item.Call);
+            Exposed(item.Injection, "applied");
+            runningCalls.Add(item.Call);
+        }
+        int outer = executing.Value;
+        executing.Value = item.Call;
+        try
+        {
+            (bool Unknown, bool Committed) receipt;
+            try
+            {
+                receipt = await item.Action(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // The record cannot show what the request did.
+                Interrupt("A request was cancelled while a late request completed.");
+                throw;
+            }
+            catch (Exception error) when (error is not ExperimentStoppedException)
+            {
+                // Nobody can receive the error, so the record could not show what the request did: a host defect.
+                Fail(error, authored: false);
+                throw;
+            }
+            if (receipt is { Unknown: true, Committed: true })
+                throw Fail(new InvalidOperationException(
+                    $"The receipt of write '{item.Name}' cannot be both committed and unknown."));
+            lock (events)
+            {
+                if (receipt.Unknown) Record("unknown", item.Name, item.Agent, call: item.Call);
+                else if (receipt.Committed)
+                {
+                    Record("commit", item.Name, item.Agent, call: item.Call);
+                    facts[item.Call].Committed = true;
+                }
+            }
+        }
+        finally
+        {
+            lock (events) runningCalls.Remove(item.Call);
+            executing.Value = outer;
+        }
+    }
+
+    /// <summary>
+    /// Complete every request that a <c>late</c> injection still holds, in the order their calls were admitted
+    /// (<see cref="Experiment.V3"/>, ADR 0064). Call it when the agent has finished and before measuring: a request that
+    /// never completes leaves its injection ineffective, so the arm is Not Exercised. It does nothing when nothing is
+    /// held. Calling it inside an operation, or while a forked task or a gather member can run, is a host defect: the
+    /// arm ends as Infrastructure Error.
+    /// </summary>
+    public async Task SettleAsync()
+    {
+        lock (events) EnsureActive();
+        bool running;
+        lock (events) running = children.Any(t => !t.IsCompleted) || memberTasks.Any(t => !t.IsCompleted);
+        if (executing.Value != 0 || member.Value is not null || forked.Value || running)
+            throw Fail(new InvalidOperationException(
+                "Settle outside an operation, when no spawned task or gather member can run."));
+        await gate.WaitAsync(cancellation).ConfigureAwait(false);
+        try
+        {
+            while (true)
+            {
+                Late item;
+                lock (events)
+                {
+                    if (holding.Count == 0) break;
+                    item = holding[0];
+                    holding.RemoveAt(0);
+                }
+                await LandAsync(item, cancellation).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            gate.Release();
         }
     }
 

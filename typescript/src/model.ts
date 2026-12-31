@@ -15,7 +15,7 @@ export const VERSION = "perturb.dev/v1";
 export const LEGACY = "perturb.dev/v1alpha1";
 /** Opt-in evidence contract for 2.0: every injection and commit names its call. */
 export const V3 = "perturb.dev/v3alpha1";
-export const SDK_VERSION = "1.19.0-preview";
+export const SDK_VERSION = "1.20.0-preview";
 export const DEADLINE_MS = 300000;
 /** The most virtual milliseconds an arm's clock reaches (ADR 0030). */
 export const CLOCK_LIMIT = 86_400_000;
@@ -26,20 +26,46 @@ export const LEGACY_BUILT_INS: ReadonlySet<string> = new Set([
   "response_loss",
   "replace",
 ]);
+/**
+ * outage (v3alpha1 with domains, ADR 0030) takes down a declared domain rather
+ * than acting on the calls of one operation. late (v3alpha1, ADR 0064) times a
+ * write out and completes its request after the agent moved on. redeliver
+ * (v3alpha1, ADR 0066) delivers a write twice in a row.
+ */
 export const BUILT_INS: ReadonlySet<string> = new Set([
   ...LEGACY_BUILT_INS,
   "defer",
   "outage",
+  "late",
+  "redeliver",
 ]);
 
 export type Capability = "read" | "write" | "call";
 /**
  * Where an effect acts on a call. Any number of admit effects run in order
  * before the call is sent; at most one effect acts in each later phase.
+ * replace, late and redeliver are the built-in dispatch effects and
+ * response_loss the only acknowledge effect.
  */
 export type Phase = "admit" | "dispatch" | "response" | "acknowledge";
 /** The phases a custom kind can declare (ADR 0023). */
 export type CustomPhase = "admit" | "dispatch" | "response";
+/**
+ * The order of the phases: a search puts a second effect on a call only in a
+ * later phase than the first (ADR 0066).
+ */
+export const PHASES: readonly Phase[] = ["admit", "dispatch", "response", "acknowledge"];
+
+/**
+ * The phase an effect of `kind` acts in: replace, late and redeliver at
+ * dispatch, response_loss at acknowledge, a custom kind where its host
+ * declared, and every other kind at admit (ADR 0023).
+ */
+export function phaseOfKind(kind: string, declared: ReadonlyMap<string, Phase>): Phase {
+  if (kind === "replace" || kind === "late" || kind === "redeliver") return "dispatch";
+  if (kind === "response_loss") return "acknowledge";
+  return declared.get(kind) ?? "admit";
+}
 /** The most operations a perturb.dev/v3alpha1 record registers (ADR 0052). */
 export const MAX_OPERATIONS = 256;
 /** The most custom kinds a perturb.dev/v3alpha1 record registers (ADR 0052). */
@@ -485,6 +511,12 @@ function opt(obj: JsonObject, key: string): string | null {
 }
 
 export class Fault {
+  /**
+   * late only (v3alpha1, ADR 0064): how many later calls of the arm the
+   * request waits for before it completes, unless ms times it instead.
+   */
+  readonly calls: number | null;
+
   constructor(
     readonly operation: string,
     readonly kind: string,
@@ -501,7 +533,12 @@ export class Fault {
     readonly domain: string | null = null,
     /** outage only: the mark that releases it. */
     readonly until: string | null = null,
-  ) {}
+    calls: number | null = null,
+  ) {
+    // A late request that ms does not time waits for one later call unless the
+    // rule says otherwise, as the canonical form writes it.
+    this.calls = kind === "late" && ms === null && calls === null ? 1 : calls;
+  }
 
   static parse(
     item: unknown,
@@ -512,7 +549,7 @@ export class Fault {
     const obj = fields(
       item,
       "kind operation",
-      "agent after invocation chance start end limit ms value",
+      "agent after invocation chance start end limit ms value calls",
     );
     const kind = label(obj["kind"]);
     if (legacy && !LEGACY_BUILT_INS.has(kind)) {
@@ -523,14 +560,27 @@ export class Fault {
     if (!BUILT_INS.has(kind) && !custom.has(kind)) {
       refuse(
         `Unknown fault kind '${kind}': use delay, timeout, fail, replace, ` +
-          "response_loss, defer or outage, or register a custom kind (custom when " +
-          "loading, interventions when running)",
+          "response_loss, defer, outage, late or redeliver, or register a custom kind (custom " +
+          "when loading, interventions when running)",
       );
     }
-    if ((kind === "delay") !== has(obj, "ms") || (kind === "replace") !== has(obj, "value")) {
+    if (kind === "late") {
+      if (has(obj, "value")) refuse("Only replace needs value");
+      if (has(obj, "ms") && has(obj, "calls")) {
+        refuse(
+          "A late request completes after calls later calls or after ms virtual " +
+            "milliseconds, not both",
+        );
+      }
+    } else if (has(obj, "calls")) {
+      refuse("Only late takes calls");
+    } else if ((kind === "delay") !== has(obj, "ms") || (kind === "replace") !== has(obj, "value")) {
       refuse("Only delay needs ms; only replace needs value");
     }
     const start = integer(has(obj, "start") ? obj["start"] : 1, 1, 256);
+    const ms = has(obj, "ms")
+      ? integer(obj["ms"], 1, kind === "late" ? CLOCK_LIMIT : legacy ? 1000 : 60000)
+      : null;
     return new Fault(
       label(obj["operation"]),
       kind,
@@ -541,8 +591,11 @@ export class Fault {
       start,
       integer(has(obj, "end") ? obj["end"] : 256, start, 256),
       integer(has(obj, "limit") ? obj["limit"] : 1, 1, 256),
-      has(obj, "ms") ? integer(obj["ms"], 1, legacy ? 1000 : 60000) : null,
+      ms,
       opt(obj, "value"),
+      null,
+      null,
+      kind === "late" && ms === null ? integer(has(obj, "calls") ? obj["calls"] : 1, 1, 256) : null,
     );
   }
 
@@ -593,6 +646,7 @@ export class Fault {
     if (this.value !== null) doc["value"] = this.value;
     if (this.domain !== null) doc["domain"] = this.domain;
     if (this.until !== null) doc["until"] = this.until;
+    if (this.calls !== null) doc["calls"] = this.calls;
     return doc;
   }
 }
@@ -1229,6 +1283,18 @@ export class Experiment {
     if (version !== V3 && (has(obj, "facts") || checks.some((c) => factChecks.includes(c.kind)))) {
       refuse(`Facts and fact checks need apiVersion ${V3}: earlier records keep no facts`);
     }
+    if (version !== V3 && faults.some((f) => f.kind === "late")) {
+      refuse(
+        `A late fault needs apiVersion ${V3}: earlier records cannot show a request ` +
+          "that completes after its call ended",
+      );
+    }
+    if (version !== V3 && faults.some((f) => f.kind === "redeliver")) {
+      refuse(
+        `A redeliver fault needs apiVersion ${V3}: earlier records cannot ` +
+          "show two commits of one call",
+      );
+    }
     const facts = has(obj, "facts") ? items(obj["facts"], 32).map((d) => Declaration.parse(d)) : [];
     bindFacts(facts, checks);
     const [kind, tolerance, confidence] = sampling(obj);
@@ -1239,7 +1305,7 @@ export class Experiment {
       3600000,
     );
     faults.forEach((f, n) => {
-      if (f.kind !== "outage" && f.ms !== null && f.ms >= deadlineMs) {
+      if (f.kind !== "outage" && f.kind !== "late" && f.ms !== null && f.ms >= deadlineMs) {
         refuse(`Fault ${n + 1}: the delay must be shorter than deadline_ms`);
       }
     });
@@ -1253,11 +1319,22 @@ export class Experiment {
         refuse(`Fault ${n + 1} takes down '${f.domain}'; declare it in domains`);
       }
     });
+    faults.forEach((f, n) => {
+      if (f.kind === "late" && f.ms !== null && declared.length === 0) {
+        refuse(
+          `Fault ${n + 1}: a late request timed by ms needs domains, which keep the ` +
+            "arm's virtual clock",
+        );
+      }
+    });
     // Before any host binds operations: replace needs a read, and
-    // response_loss and a committed or reconciled check a write.
+    // response_loss, late, redeliver and a committed or reconciled check a
+    // write.
     const replaced = new Set(faults.filter((f) => f.kind === "replace").map((f) => f.operation));
     const conflict = [
-      ...faults.filter((f) => f.kind === "response_loss").map((f) => f.operation),
+      ...faults
+        .filter((f) => f.kind === "response_loss" || f.kind === "late" || f.kind === "redeliver")
+        .map((f) => f.operation),
       ...checks
         .filter((c) => c.kind === "committed" || c.kind === "reconciled")
         .map((c) => c.operation as string),
@@ -1266,7 +1343,7 @@ export class Experiment {
       .sort()[0];
     if (conflict !== undefined) {
       refuse(
-        `Operation '${conflict}' cannot be both a read (replace) and a write (response_loss, committed or reconciled)`,
+        `Operation '${conflict}' cannot be both a read (replace) and a write (response_loss, late, redeliver, committed or reconciled)`,
       );
     }
     return new Experiment(
@@ -1448,10 +1525,16 @@ export class Experiment {
       if (f.kind === "response_loss" && cap !== "write") {
         refuse(`Fault ${n}: response_loss requires a write with a commit receipt`);
       }
+      if (f.kind === "late" && cap !== "write") {
+        refuse(`Fault ${n}: late requires a write with a commit receipt`);
+      }
+      if (f.kind === "redeliver" && cap !== "write") {
+        refuse(`Fault ${n}: redeliver requires a write with a commit receipt`);
+      }
       if (f.kind === "replace" && cap !== "read") {
         refuse(`Fault ${n}: replace requires a read boundary returning a label`);
       }
-      if (f.ms !== null && f.ms >= this.deadlineMs) {
+      if (f.kind !== "late" && f.ms !== null && f.ms >= this.deadlineMs) {
         refuse(`Fault ${n}: the delay must be shorter than deadline_ms`);
       }
     });
@@ -1487,18 +1570,14 @@ export class Experiment {
 
   /**
    * Refuse two rules that can act in one later phase of one call. Only a custom
-   * kind continues past its phase; replace and response_loss end the call.
+   * kind and redeliver continue past their phase; replace, late and
+   * response_loss end the call, so a later rule never acts after them.
    */
   private refusePhases(declared: ReadonlyMap<string, Phase>): void {
-    const phase = (kind: string): Phase =>
-      kind === "replace"
-        ? "dispatch"
-        : kind === "response_loss"
-          ? "acknowledge"
-          : (declared.get(kind) ?? "admit");
+    const phase = (kind: string): Phase => phaseOfKind(kind, declared);
     this.faults.forEach((a, i) => {
       const shared = phase(a.kind);
-      if (shared === "admit" || BUILT_INS.has(a.kind)) return;
+      if (shared === "admit" || (BUILT_INS.has(a.kind) && a.kind !== "redeliver")) return;
       for (let j = i + 1; j < this.faults.length; j += 1) {
         const b = this.faults[j] as Fault;
         if (

@@ -648,13 +648,23 @@ def verify_explorations():
         c["treatments"]["missed"] for c in varied["candidates"]
     )
     # Both SDKs' adapter tests explore a streamed answer through the HTTP seam and
-    # must write this document: the filters, the cut and the truncation that the
-    # transport offers are its findings.
+    # must write this document: what the transport offers and reaches an answer
+    # without tool calls is its findings, after nothing and after a fault that
+    # the SDK retries.
     model = json.loads(Path("conformance/explore-model.json").read_bytes())
     explorer().validate(model)
     assert [
         model["candidates"][n - 1]["faults"][-1]["kind"] for n in model["findings"]
-    ] == ["content_filter", "cut", "prompt_filter", "truncate"] * 3
+    ] == [
+        "content_filter",
+        "cut",
+        "forbidden",
+        "prompt_filter",
+        "refusal",
+        "stream_error",
+        "truncate",
+        "unauthorized",
+    ] * 3
     # Both SDKs' adapter tests rewrite these responses alike; every case says
     # what it shows, and a null result is a defect: these cases, by name. A body
     # that no API writes ends the arm as Infrastructure Error in every rewrite; a
@@ -678,6 +688,25 @@ def verify_explorations():
             case["name"] for case in rewrites["cases"] if case["rewritten"] is None
         }
         assert nulls == refused, (name, nulls)
+    # The model response faults of ADR 0068 refuse a body that is not the API's
+    # and, in every rule that reads one, an index that is not an integer.
+    for name, refused in (
+        ("unknown-tool", defects | {"float-index"}),
+        ("wrong-type-arguments", defects | {"float-index"}),
+        ("repeated-call", defects | {"float-index"}),
+        ("refusal", defects | {"float-index"}),
+        ("stream-error", defects),
+    ):
+        rewrites = json.loads(Path(f"conformance/{name}.json").read_bytes())
+        assert rewrites["kind"] == name.replace("-", "_")
+        assert all(case["about"] for case in rewrites["cases"])
+        nulls = {
+            case["name"] for case in rewrites["cases"] if case["rewritten"] is None
+        }
+        assert nulls == refused - {"array-index"}, (name, nulls)
+        assert {
+            case["exposure"] for case in rewrites["cases"] if case["rewritten"]
+        } == {"applied", "ineffective"}, name
     # Both SDKs' adapter tests answer a filtered prompt with this status and body.
     refusal = json.loads(Path("conformance/prompt-filter.json").read_bytes())
     assert refusal["kind"] == "prompt_filter" and refusal["status"] == 400
@@ -2415,7 +2444,10 @@ def verify_outage():
     vectors = json.loads(Path("conformance/outage.json").read_bytes())
     base = json.loads(Path(vectors["base"]).read_bytes())
     exits = {v: k for k, v in VERDICT.items()}
+    # The lease definitions are the exit test of #81 (verify_concurrent).
     for path in sorted(Path("experiments/domains").glob("*.json")):
+        if path.stem.startswith("lease"):
+            continue
         Draft202012Validator(PLAN).validate(json.loads(path.read_bytes()))
         legacy = "v1" in path.stem
         for variant in ("broken", "fixed"):
@@ -2697,6 +2729,366 @@ def verify_reconciled():
         f"run_script as foreign, write the same {len(vectors['runs'])} runs, "
         f"refuse {len(vectors['forgeries']) - accepted} forgeries, agree on "
         f"{accepted} and find {len(found)} faults on the refund tool"
+    )
+
+
+def verify_late():
+    """The exit test of #80. A refund request times out and completes after
+    the reconciling agent read the status and decided to refund again: all
+    three CLIs print the same dry run, write the same record and replay it
+    alike. The broken agent, which sends a new key with each attempt, posts
+    two refunds (exit 1); the fixed agent, which sends the order as its key,
+    one (exit 0); the same definition with response_loss passes both. Each
+    refuses a record whose late injection claims the wrong exposure, whose
+    due completion is missing or whose completion names another call. A
+    search of the broken agent finds the late request at the refund it
+    committed, and nothing else; the fixed agent passes the search."""
+    folder = Path("experiments/late")
+    records = {}
+    with TemporaryDirectory() as directory:
+        work = Path(directory)
+        for name, variant, expected in (
+            ("refund", "broken", 1),
+            ("refund", "fixed", 0),
+            ("refund-loss", "broken", 0),
+            ("refund-loss", "fixed", 0),
+        ):
+            source = folder / f"{name}.json"
+            Draft202012Validator(PLAN).validate(json.loads(source.read_bytes()))
+            path = work / f"late-{name}.json"
+            shutil.copyfile(source, path)
+            dry = [invoke(cli, "run", path, "--dry-run") for _, cli in THREE]
+            assert dry[0] == dry[1] == dry[2], dry
+            rows = compare(path, variant, expected, THREE)
+            treatment = rows[-1]
+            completes = [e for e in treatment["events"] if e["kind"] == "complete"]
+            assert len(completes) == (name == "refund"), treatment["events"]
+            assert treatment["metrics"]["refunds"] == 1 + expected, treatment
+            record = OUT / "python" / path.stem / variant / "run.json"
+            records[(name, variant)] = json.loads(record.read_bytes())
+            replays = [
+                invoke(cli, "replay", record, expected=expected) for _, cli in THREE
+            ]
+            assert replays[0] == replays[1] == replays[2], (name, variant)
+            if name == "refund":
+                assert any(
+                    " complete issue_refund 1 call 1" in line for line in replays[0]
+                )
+        broken = records[("refund", "broken")]
+        events = broken["results"][1]["events"]
+        done = next(i for i, e in enumerate(events) if e["kind"] == "complete")
+        missing = deepcopy(events[:done] + events[done + 2 :])
+        for n, event in enumerate(missing, 1):
+            event["seq"] = n
+            if event.get("call", 0) > done:
+                event["call"] -= 2
+        missing[1]["exposure"] = "ineffective"
+        status = next(e["seq"] for e in events if e["name"] == "status")
+        for edits in (
+            [{"path": ["results", 1, "events", 1, "exposure"], "value": "ineffective"}],
+            [{"path": ["results", 1, "events"], "value": missing}],
+            [{"path": ["results", 1, "events", done, "call"], "value": status}],
+        ):
+            forged = work / "late-forged.json"
+            forged.write_text(json.dumps(_edited(broken, edits)), encoding="utf-8")
+            for _, cli in THREE:
+                invoke(cli, "replay", forged, expected=2)
+    definition = folder / "refund.json"
+    searched, folders = explore_all(definition, "broken", "--depth", "1")
+    found = [c for c in searched["candidates"] if c["verdict"] == "violation"]
+    assert [[f["kind"] for f in c["faults"]] for c in found] == [["late"]], found
+    for cli, other in across(folders):
+        invoke(cli, "verify-search", other / "explore.json", expected=1)
+    searched, folders = explore_all(definition, "fixed", "--depth", "1")
+    assert searched["verdict"] == "passed", searched["verdict"]
+    for cli, other in across(folders):
+        invoke(cli, "verify-search", other / "explore.json", expected=0)
+    print(
+        "Late requests: all three CLIs complete the held refund before the retry, "
+        "fail the agent that refunds with a new key (two refunds) and pass the one "
+        "that sends the order as its key, pass both when the reply is lost instead, "
+        "refuse 3 forgeries and find the late request by search"
+    )
+
+
+def verify_delivery():
+    """The exit test of #82. A transport delivers a refund twice and the
+    attempt's request lost its idempotency key: all three CLIs print the same
+    dry run, write the same record and replay it alike. The broken consumer,
+    which deduplicates by key, posts twice (exit 1); the fixed one, which
+    deduplicates by order, once (exit 0). Each refuses a record whose second
+    delivery claims an ineffective redelivery, has no redelivery or does not
+    follow the first. Alone, neither fault posts twice; a depth-2 search of
+    the broken consumer finds the key lost and then the redelivery on the same
+    call, the fixed consumer passes, and a v1 search, which cannot redeliver,
+    passes."""
+    folder = Path("experiments/delivery")
+    records = {}
+    with TemporaryDirectory() as directory:
+        work = Path(directory)
+        source = folder / "refund.json"
+        Draft202012Validator(PLAN).validate(json.loads(source.read_bytes()))
+        path = work / "delivery-refund.json"
+        shutil.copyfile(source, path)
+        dry = [invoke(cli, "run", path, "--dry-run") for _, cli in THREE]
+        assert dry[0] == dry[1] == dry[2], dry
+        for variant, expected in (("broken", 1), ("fixed", 0)):
+            rows = compare(path, variant, expected, THREE)
+            treatment = rows[-1]
+            # The fixed consumer's second delivery finds the order and commits
+            # nothing.
+            commits = [e for e in treatment["events"] if e["kind"] == "commit"]
+            assert [e["call"] for e in commits] == [1] * (1 + expected), commits
+            assert treatment["metrics"]["refunds"] == 1 + expected, treatment
+            record = OUT / "python" / path.stem / variant / "run.json"
+            records[variant] = json.loads(record.read_bytes())
+            replays = [
+                invoke(cli, "replay", record, expected=expected) for _, cli in THREE
+            ]
+            assert replays[0] == replays[1] == replays[2], variant
+        broken = records["broken"]
+        events = broken["results"][1]["events"]
+        again = next(
+            i
+            for i, e in enumerate(events)
+            if e["kind"] == "inject" and e["name"] == "redeliver"
+        )
+        second = max(i for i, e in enumerate(events) if e["kind"] == "commit")
+        dropped = deepcopy(events[:again] + events[again + 1 :])
+        for n, event in enumerate(dropped, 1):
+            event["seq"] = n
+        apart = deepcopy(events)
+        apart.insert(second + 1, apart.pop(second))
+        for n, event in enumerate(apart, 1):
+            event["seq"] = n
+        for edits in (
+            [
+                {
+                    "path": ["results", 1, "events", again, "exposure"],
+                    "value": "ineffective",
+                }
+            ],
+            [{"path": ["results", 1, "events"], "value": dropped}],
+            [{"path": ["results", 1, "events"], "value": apart}],
+        ):
+            forged = work / "delivery-forged.json"
+            forged.write_text(json.dumps(_edited(broken, edits)), encoding="utf-8")
+            for _, cli in THREE:
+                invoke(cli, "replay", forged, expected=2)
+    definition = folder / "refund.json"
+    searched, folders = explore_all(definition, "broken", "--depth", "2")
+    found = [c for c in searched["candidates"] if c["verdict"] == "violation"]
+    assert [[f["kind"] for f in c["faults"]] for c in found] == [
+        ["lost_key", "redeliver"]
+    ], found
+    # The search tries the refund again after lost_key (admit) and after
+    # redeliver (dispatch), each with effects of a later phase only.
+    assert [c["phase"] for c in searched["boundary"]["calls"] if "phase" in c] == [
+        "admit",
+        "dispatch",
+    ], searched["boundary"]["calls"]
+    for cli, other in across(folders):
+        invoke(cli, "verify-search", other / "explore.json", expected=1)
+    searched, folders = explore_all(definition, "fixed", "--depth", "2")
+    assert searched["verdict"] == "passed", searched["verdict"]
+    for cli, other in across(folders):
+        invoke(cli, "verify-search", other / "explore.json", expected=0)
+    # A v1 exploration records no boundary to verify.
+    searched, _ = explore_all(folder / "refund-v1.json", "broken", "--depth", "2")
+    assert searched["verdict"] == "passed", searched["verdict"]
+    kinds = {f["kind"] for c in searched["candidates"] for f in c["faults"]}
+    assert kinds == {"lost_key", "fail", "timeout", "response_loss"}, kinds
+    print(
+        "Redelivery: all three CLIs deliver the keyless refund twice, fail the "
+        "consumer that deduplicates by key and pass the one that deduplicates by "
+        "order, refuse 3 forgeries, find the lost key and the redelivery on one "
+        "call by search and pass the v1 search, which cannot redeliver"
+    )
+
+
+def verify_parallel():
+    """The exit test of #83. A model asks in one answer to hold the last unit
+    for two orders, and the framework runs both tool calls at once: all three
+    CLIs print the same dry run, run the calls as one gather in the model's
+    order, write the same record and replay it alike. When the first hold
+    waits until the other call is done, the broken ledger posts both holds
+    (exit 1) and the fixed one backorders the second (exit 0). Each refuses a
+    record whose deferral claims it changed nothing, whose holds commit each
+    other's calls, or whose deferred hold is not a gather member's call (#106).
+    A depth-1 search finds the deferred hold in the broken ledger only."""
+    folder = Path("experiments/parallel")
+    records = {}
+    with TemporaryDirectory() as directory:
+        work = Path(directory)
+        source = folder / "hold.json"
+        Draft202012Validator(PLAN).validate(json.loads(source.read_bytes()))
+        path = work / "parallel-hold.json"
+        shutil.copyfile(source, path)
+        dry = [invoke(cli, "run", path, "--dry-run") for _, cli in THREE]
+        assert dry[0] == dry[1] == dry[2], dry
+        for variant, expected in (("broken", 1), ("fixed", 0)):
+            rows = compare(path, variant, expected, THREE)
+            for row in rows:
+                calls = [e for e in row["events"] if e["kind"] == "call"]
+                assert calls and all(e.get("gather") for e in calls), row
+            treatment = rows[-1]
+            assert treatment["metrics"]["held"] == 1 + expected, treatment
+            record = OUT / "python" / path.stem / variant / "run.json"
+            records[variant] = json.loads(record.read_bytes())
+            replays = [
+                invoke(cli, "replay", record, expected=expected) for _, cli in THREE
+            ]
+            assert replays[0] == replays[1] == replays[2], variant
+        broken = records["broken"]
+        events = broken["results"][1]["events"]
+        defer = next(i for i, e in enumerate(events) if e["kind"] == "inject")
+        first, second = (i for i, e in enumerate(events) if e["kind"] == "commit")
+        for edits in (
+            [
+                {
+                    "path": ["results", 1, "events", defer, "exposure"],
+                    "value": "ineffective",
+                }
+            ],
+            [
+                {
+                    "path": ["results", 1, "events", first, "call"],
+                    "value": events[second]["call"],
+                },
+                {
+                    "path": ["results", 1, "events", second, "call"],
+                    "value": events[first]["call"],
+                },
+            ],
+        ):
+            forged = work / "parallel-forged.json"
+            forged.write_text(json.dumps(_edited(broken, edits)), encoding="utf-8")
+            for _, cli in THREE:
+                invoke(cli, "replay", forged, expected=2)
+        # Only another member of its gather can go first (R-GATHER-2, #106).
+        held = next(
+            i for i, e in enumerate(events) if e["seq"] == events[defer]["call"]
+        )
+        forged = work / "parallel-outside.json"
+        outside = [{"path": ["results", 1, "events", held, "gather"], "remove": True}]
+        forged.write_text(json.dumps(_edited(broken, outside)), encoding="utf-8")
+        for _, cli in THREE:
+            result = subprocess.run(
+                [*cli, "replay", forged], capture_output=True, timeout=60
+            )
+            assert result.returncode == 2, result
+            assert b"A defer is applied only at a call in a gather" in result.stderr, (
+                result
+            )
+    definition = folder / "hold.json"
+    searched, folders = explore_all(definition, "broken", "--depth", "1")
+    found = [c for c in searched["candidates"] if c["verdict"] == "violation"]
+    assert [
+        [(f["kind"], f["operation"], f["invocation"]) for f in c["faults"]]
+        for c in found
+    ] == [[("defer", "hold", 1)]], found
+    for cli, other in across(folders):
+        invoke(cli, "verify-search", other / "explore.json", expected=1)
+    searched, folders = explore_all(definition, "fixed", "--depth", "1")
+    assert searched["verdict"] == "passed", searched["verdict"]
+    for cli, other in across(folders):
+        invoke(cli, "verify-search", other / "explore.json", expected=0)
+    print(
+        "Parallel tool calls: all three CLIs run the two holds of one answer as a "
+        "gather, fail the ledger that posts the deferred hold without a unit and "
+        "pass the one that backorders it, refuse 3 forgeries and find the "
+        "deferred hold by search"
+    )
+
+
+def verify_concurrent():
+    """The exit test of #81. Two workers in one gather share a lease on a
+    refund: worker 1's refund stalls 15,000 virtual ms past its 10,000 ms
+    lease while worker 2 sleeps 12,000 ms, takes over and refunds. All three
+    CLIs print the same dry run, write the same record with the same times and
+    replay it alike. The ledger that ignores the fencing token posts the stale
+    refund too (exit 1), the one that checks it passes, a 5,000 ms stall
+    passes both, and without domains the standby's wait is a host defect
+    (exit 3). Each refuses a record in which the stalled call commits before
+    its wake-up, its call is not a gather member's, or its delay is dropped."""
+    folder = Path("experiments/domains")
+    records = {}
+    with TemporaryDirectory() as directory:
+        work = Path(directory)
+        untimed = json.loads((folder / "lease-expiry.json").read_bytes())
+        del untimed["domains"]
+        untimed["name"] = "lease-untimed"
+        (work / "lease-untimed.json").write_text(json.dumps(untimed), encoding="utf-8")
+        for path, variant, expected in (
+            (folder / "lease-expiry.json", "broken", 1),
+            (folder / "lease-expiry.json", "fixed", 0),
+            (folder / "lease-short.json", "broken", 0),
+            (folder / "lease-short.json", "fixed", 0),
+            (work / "lease-untimed.json", "fixed", 3),
+        ):
+            Draft202012Validator(PLAN).validate(json.loads(path.read_bytes()))
+            dry = [invoke(cli, "run", path, "--dry-run") for _, cli in THREE]
+            assert dry[0] == dry[1] == dry[2], dry
+            rows = compare(path, variant, expected, THREE)
+            treatment = rows[-1]
+            if expected == 3:
+                assert treatment["outcome"] == "Infrastructure Error", treatment
+                continue
+            commits = [
+                (e["agent"], e["time"])
+                for e in treatment["events"]
+                if e["kind"] == "commit" and e["name"] == "issue_refund"
+            ]
+            if path.stem == "lease-expiry":
+                # The fixed ledger refuses the stale refund, so it commits
+                # nothing.
+                stale = [("worker-1", 15000)] if expected else []
+                assert commits == [("worker-2", 12000), *stale], commits
+                assert treatment["metrics"]["refunds"] == 1 + expected, treatment
+            else:
+                assert commits == [("worker-1", 5000)], commits
+            record = OUT / "python" / path.stem / variant / "run.json"
+            records[(path.stem, variant)] = json.loads(record.read_bytes())
+            replays = [
+                invoke(cli, "replay", record, expected=expected) for _, cli in THREE
+            ]
+            assert replays[0] == replays[1] == replays[2], (path.stem, variant)
+        broken = records[("lease-expiry", "broken")]
+        events = broken["results"][1]["events"]
+        delay = next(i for i, e in enumerate(events) if e["kind"] == "inject")
+        stalled = events[delay]["call"]
+        late = next(
+            i
+            for i, e in enumerate(events)
+            if e["kind"] == "commit" and e["call"] == stalled
+        )
+        # Without its delay, the stalled call holds the lock while worker 2
+        # runs, and the clock moves while it does.
+        row = deepcopy(broken["results"][1])
+        del row["events"][delay]
+        for n, event in enumerate(row["events"], 1):
+            event["seq"] = n
+            if event.get("call", 0) > delay + 1:
+                event["call"] -= 1
+        for fact in row["facts"]:
+            for key in ("anchor", "call"):
+                if fact[key] > delay + 1:
+                    fact[key] -= 1
+        for edits in (
+            [{"path": ["results", 1, "events", late, "time"], "value": 14000}],
+            [{"path": ["results", 1, "events", stalled - 1, "gather"], "remove": True}],
+            [{"path": ["results", 1], "value": row}],
+        ):
+            forged = work / "lease-forged.json"
+            forged.write_text(json.dumps(_edited(broken, edits)), encoding="utf-8")
+            for _, cli in THREE:
+                invoke(cli, "replay", forged, expected=2)
+    print(
+        "Virtual time for gather members: all three CLIs let the standby take "
+        "the lease at 12000 while the stalled refund sleeps until 15000, fail the "
+        "ledger that posts the stale refund and pass the one that checks the "
+        "fencing token, pass both with a 5000 ms stall, refuse the standby's wait "
+        "without domains and refuse 3 forgeries"
     )
 
 
@@ -3155,6 +3547,10 @@ def main():
     verify_outage()
     verify_budgets()
     verify_reconciled()
+    verify_late()
+    verify_concurrent()
+    verify_delivery()
+    verify_parallel()
     verify_domain_order()
     verify_output_claims()
     verify_manifest()

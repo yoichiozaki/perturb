@@ -2,8 +2,8 @@
 
 :class:`ScriptedModel` is an async httpx- or httpx2-compatible transport that
 answers Chat Completions and Responses requests as a model would, from a script:
-a function of what the model has seen so far that returns its next tool call or
-its final answer. A client of the real SDK built on it runs the SDK's own
+a function of what the model has seen so far that returns its next tool call,
+several tool calls in one answer, or its final answer. A client of the real SDK built on it runs the SDK's own
 parsing, retries and error handling, so faults on its HTTP traffic reach the
 agent as a real model's would. It imports neither library.
 """
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import importlib
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -48,7 +48,7 @@ class ToolCall:
     arguments: Mapping[str, object] = field(default_factory=dict)
 
 
-Script = Callable[[Turn], "ToolCall | str"]
+Script = Callable[[Turn], "ToolCall | Sequence[ToolCall] | str"]
 
 
 def _library(request: object) -> Any:
@@ -109,13 +109,22 @@ class ScriptedModel:
     async def aclose(self) -> None:
         return None
 
-    def _step(self, turn: Turn) -> ToolCall | str:
+    def _step(self, turn: Turn) -> tuple[ToolCall, ...] | str:
+        """The script's next step: a final answer, or the tool calls of one
+        answer, which a framework may run at once (ADR 0067)."""
         step = self._script(turn)
-        if not isinstance(step, (ToolCall, str)):
-            raise TypeError(
-                f"A script returns a ToolCall or a str, not {type(step).__name__}"
-            )
-        return step
+        if isinstance(step, (ToolCall, str)):
+            return (step,) if isinstance(step, ToolCall) else step
+        if (
+            isinstance(step, (list, tuple))
+            and step
+            and all(isinstance(call, ToolCall) for call in step)
+        ):
+            return tuple(step)
+        raise TypeError(
+            "A script returns a ToolCall, a non-empty list of ToolCalls or a str, "
+            f"not {type(step).__name__}"
+        )
 
     def _completion(self, body: Mapping[str, Any]) -> dict[str, Any]:
         messages = body["messages"]
@@ -148,15 +157,18 @@ class ScriptedModel:
             message: dict[str, object] = {"role": "assistant", "content": step}
             finish = "stop"
         else:
-            call = {
-                "id": f"call_{len(results) + 1}",
-                "type": "function",
-                "function": {
-                    "name": step.name,
-                    "arguments": json.dumps(dict(step.arguments)),
-                },
-            }
-            message = {"role": "assistant", "content": None, "tool_calls": [call]}
+            calls = [
+                {
+                    "id": f"call_{len(results) + 1 + n}",
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": json.dumps(dict(call.arguments)),
+                    },
+                }
+                for n, call in enumerate(step)
+            ]
+            message = {"role": "assistant", "content": None, "tool_calls": calls}
             finish = "tool_calls"
         return {
             "id": f"chatcmpl-{self.requests}",
@@ -206,34 +218,41 @@ class ScriptedModel:
         if body.get("tool_choice") == "none" and not isinstance(step, str):
             step = ""
         number = len(self._stored) + 1
-        output: dict[str, object]
+        output: list[dict[str, object]]
         if isinstance(step, str):
-            output = {
-                "type": "message",
-                "id": f"msg_{number}",
-                "role": "assistant",
-                "status": "completed",
-                "content": [{"type": "output_text", "text": step, "annotations": []}],
-            }
+            output = [
+                {
+                    "type": "message",
+                    "id": f"msg_{number}",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [
+                        {"type": "output_text", "text": step, "annotations": []}
+                    ],
+                }
+            ]
         else:
-            output = {
-                "type": "function_call",
-                "id": f"fc_{number}",
-                "call_id": f"call_{len(turn.results) + 1}",
-                "name": step.name,
-                "arguments": json.dumps(dict(step.arguments)),
-                "status": "completed",
-            }
+            output = [
+                {
+                    "type": "function_call",
+                    "id": f"fc_{number}" if n == 0 else f"fc_{number}_{n + 1}",
+                    "call_id": f"call_{len(turn.results) + 1 + n}",
+                    "name": call.name,
+                    "arguments": json.dumps(dict(call.arguments)),
+                    "status": "completed",
+                }
+                for n, call in enumerate(step)
+            ]
         response = f"resp_{number}"
-        self._stored[response] = [*items, output]
+        self._stored[response] = [*items, *output]
         return {
             "id": response,
             "object": "response",
             "created_at": 0,
             "status": "completed",
             "model": self._model,
-            "output": [output],
-            "parallel_tool_calls": False,
+            "output": output,
+            "parallel_tool_calls": len(output) > 1,
             "tool_choice": "auto",
             "tools": [],
             "usage": {

@@ -1,0 +1,15 @@
+{
+  "apiVersion": "perturb.dev/v3alpha1",
+  "name": "delivery-refund",
+  "target": "delivery",
+  "hypothesis": "A refund message that the transport delivers twice, the second time after its key was lost, posts one refund.",
+  "trials": 1,
+  "seed": 82,
+  "faults": [
+    {"kind":"lost_key","operation":"send_refund"},
+    {"kind":"redeliver","operation":"send_refund"}
+  ],
+  "checks": [
+    {"kind":"max","metric":"refunds","limit":1}
+  ]
+}

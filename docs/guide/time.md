@@ -48,4 +48,34 @@ perturb replay out/run.json
 # 28 agent call issue_refund 0 at 33000
 ```
 
-Wait inside an operation or from the scenario's own task: a wait outside an operation from a gather member or a spawned task, or while one can still run, ends the arm as Infrastructure Error, because the times in the record would then depend on scheduling. The arm's deadline stays on the real clock, and nothing reports virtual time as latency. A domain that names an unregistered operation is refused before any arm runs. Exploration places each outage rule from each call into its domain and keeps the declared domains, so its candidates run in virtual time ([ADR 0061](../adr/0061-failures-that-last-in-the-search.md)).
+Wait inside an operation, from the scenario's own task or from a gather member: a wait outside an operation from a spawned task, or while one can still run, ends the arm as Infrastructure Error, because the times in the record would then depend on scheduling. The arm's deadline stays on the real clock, and nothing reports virtual time as latency. A domain that names an unregistered operation is refused before any arm runs. Exploration places each outage rule from each call into its domain and keeps the declared domains, so its candidates run in virtual time ([ADR 0061](../adr/0061-failures-that-last-in-the-search.md)).
+
+## Concurrent workers
+
+With `domains`, the members of one gather share the clock ([contract](../../spec/contract.md#virtual-time-for-gather-members), [ADR 0065](../adr/0065-virtual-time-for-gather-members.md)). A member that waits, or whose call a `delay` holds, sleeps while the others run; when every member waits, the clock moves to the earliest wake-up and that member goes on. A stalled write therefore lets a standby take over in the same virtual timeline:
+
+```python
+async def worker(name: str, wait: int) -> None:
+    if wait:
+        await session.clock.sleep(wait)    # the standby sleeps; the other worker runs
+    token = await session.write("acquire", grant, agent=name)
+    ...
+    await session.write("issue_refund", post, agent=name)
+
+await session.gather(lambda: worker("worker-1", 0), lambda: worker("worker-2", 12_000))
+```
+
+```sh
+perturb run experiments/domains/lease-expiry.json --variant broken   # exit 1
+#   trial 1 treatment: Failed check-1 (count refund per subject max 1: excess at fact 2 (refund), after fact 1 (refund)) check-3 (max refunds 1, observed 2)
+perturb replay out/run.json
+# 4 worker-1 call issue_refund 0 gather at 0
+# 5 worker-1 inject delay 1 call 4 at 0
+# 6 worker-2 call acquire 0 gather at 12000
+# 10 worker-2 commit issue_refund 0 call 9 at 12000
+# 12 worker-1 commit issue_refund 0 call 4 at 15000
+```
+
+[`lease-expiry.json`](../../experiments/domains/lease-expiry.json) delays worker 1's refund by 15,000 ms, past its 10,000 ms lease. Worker 2 wakes at 12,000, takes the lease and refunds; worker 1's refund lands at 15,000. A ledger that ignores the lease's fencing token posts two refunds; one that refuses a stale token passes. With a 5,000 ms stall ([`lease-short.json`](../../experiments/domains/lease-short.json)) both pass, so the definition tests the takeover and nothing else.
+
+Spawned tasks do not share the clock: Perturb cannot tell when the task that spawned them waits for them, so their waits outside operations stay refused, and so does a member's wait while one can run. A wait inside an operation that would pass a sleeping member's wake-up is a host defect. More than 4,096 waits in one arm stop it.

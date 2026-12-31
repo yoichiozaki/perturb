@@ -13,31 +13,43 @@ namespace Perturb.Adapters;
 public static class McpTools
 {
     /// <summary>
-    /// The operations for <paramref name="tools"/>, a <c>tools/list</c> result or its <c>tools</c> array as JSON, after
-    /// those in <paramref name="registered"/>: <see cref="OperationKind.Read"/> for a tool annotated
-    /// <c>readOnlyHint: true</c> and <see cref="OperationKind.Write"/> for any other. A result with a
-    /// <c>nextCursor</c> is one page of several and is refused; pass every page's tools. A tool that
-    /// <paramref name="registered"/> names as a <see cref="OperationKind.Call"/> stays one, as for a write whose effect
-    /// the host cannot observe; one that it names as the other of read and write is refused.
+    /// The operations for <paramref name="tools"/>, as JSON a <c>tools/list</c> result, an array of every page of one
+    /// in order, or its <c>tools</c> array, after those in <paramref name="registered"/>:
+    /// <see cref="OperationKind.Read"/> for a tool annotated <c>readOnlyHint: true</c> and
+    /// <see cref="OperationKind.Write"/> for any other. A page is an object with <c>tools</c> and no <c>name</c>; an
+    /// array is every page only when each of its items is one. Every page but the last states a <c>nextCursor</c> and
+    /// the last states none, so a single result with a <c>nextCursor</c> is one page of several and is refused; pass
+    /// every page. A tool's name appears once across the pages. A tool that <paramref name="registered"/> names as a
+    /// <see cref="OperationKind.Call"/> stays one, as for a write whose effect the host cannot observe; one that it
+    /// names as the other of read and write is refused.
     /// </summary>
-    /// <exception cref="FormatException">The list is not a tool list, a tool's name is not an operation name or appears
-    /// twice, a <c>readOnlyHint</c> is not a boolean, or <paramref name="registered"/> names a tool with the other
-    /// capability.</exception>
+    /// <exception cref="FormatException">The list is not a tool list or its pages are not every page in order, a
+    /// tool's name is not an operation name or appears twice, a <c>readOnlyHint</c> is not a boolean, or
+    /// <paramref name="registered"/> names a tool with the other capability.</exception>
     public static IReadOnlyDictionary<string, OperationKind> Operations(JsonElement tools,
         IReadOnlyDictionary<string, OperationKind>? registered = null)
     {
-        var list = tools;
-        if (tools.ValueKind == JsonValueKind.Object)
+        List<(bool Cursor, JsonElement Tools)> pages;
+        if (Page(tools) is { } single) pages = [single];
+        else if (tools.ValueKind == JsonValueKind.Array)
         {
-            if (tools.TryGetProperty("nextCursor", out var cursor) && cursor.ValueKind != JsonValueKind.Null)
-                throw new FormatException("A tools/list result with nextCursor is one page of several.");
-            if (!tools.TryGetProperty("tools", out list))
-                throw new FormatException("Expected a tools/list result or a list of MCP tools.");
+            var each = tools.EnumerateArray().Select(Page).ToList();
+            pages = each.Count > 0 && each.All(p => p is not null)
+                ? [.. each.Select(p => p!.Value)]
+                : [(false, tools)];
         }
-        if (list.ValueKind != JsonValueKind.Array)
-            throw new FormatException("Expected a tools/list result or a list of MCP tools.");
+        else pages = [(false, tools)];
+        List<JsonElement> listed = [];
+        for (int n = 1; n <= pages.Count; n++)
+        {
+            var (cursor, page) = pages[n - 1];
+            Paged(cursor, n, pages.Count);
+            if (page.ValueKind != JsonValueKind.Array)
+                throw new FormatException("Expected a tools/list result or a list of MCP tools.");
+            listed.AddRange(page.EnumerateArray());
+        }
         List<(string Name, bool? ReadOnlyHint)> parsed = [];
-        foreach (var tool in list.EnumerateArray())
+        foreach (var tool in listed)
         {
             int n = parsed.Count + 1;
             if (tool.ValueKind != JsonValueKind.Object) throw new FormatException($"MCP tool {n} is not an object.");
@@ -92,6 +104,49 @@ public static class McpTools
             merged[name] = kind;
         }
         return merged.AsReadOnly();
+    }
+
+    /// <summary>
+    /// The operations for <paramref name="pages"/>, every page of a <c>tools/list</c> result in order, each its
+    /// <c>nextCursor</c> and its tools' names and <c>readOnlyHint</c>s, after those in <paramref name="registered"/>.
+    /// Every page but the last states a cursor and the last states none. For the pages that an <c>McpClient</c> lists:
+    /// <c>McpTools.Operations(pages.Select(p =&gt; (p.NextCursor, p.Tools.Select(t =&gt; (t.Name, t.Annotations?.ReadOnlyHint)))))</c>.
+    /// </summary>
+    /// <exception cref="FormatException">The pages are not every page in order, a tool's name is not an operation name
+    /// or appears twice, or <paramref name="registered"/> names a tool with the other capability.</exception>
+    public static IReadOnlyDictionary<string, OperationKind> Operations(
+        IEnumerable<(string? NextCursor, IEnumerable<(string Name, bool? ReadOnlyHint)> Tools)> pages,
+        IReadOnlyDictionary<string, OperationKind>? registered = null)
+    {
+        ArgumentNullException.ThrowIfNull(pages);
+        var listed = pages.ToList();
+        List<(string Name, bool? ReadOnlyHint)> found = [];
+        for (int n = 1; n <= listed.Count; n++)
+        {
+            var (cursor, tools) = listed[n - 1];
+            Paged(cursor is not null, n, listed.Count);
+            ArgumentNullException.ThrowIfNull(tools, nameof(pages));
+            found.AddRange(tools);
+        }
+        return Operations(found, registered);
+    }
+
+    // The nextCursor and tools of a tools/list result, or null for anything else: a result has tools and no name.
+    private static (bool Cursor, JsonElement Tools)? Page(JsonElement page)
+    {
+        if (page.ValueKind != JsonValueKind.Object || !Wire.Find(page, "tools", out var tools) ||
+            Wire.Find(page, "name", out _))
+            return null;
+        return (Wire.Find(page, "nextCursor", out var cursor) && cursor.ValueKind != JsonValueKind.Null, tools);
+    }
+
+    // Every page but the last states a cursor, and the last states none.
+    private static void Paged(bool cursor, int n, int count)
+    {
+        if (cursor && n == count)
+            throw new FormatException("A tools/list result with nextCursor is one page of several.");
+        if (!cursor && n < count)
+            throw new FormatException("Only the last page of a tools/list result has no nextCursor.");
     }
 
     private static string Name(string? name, int n)

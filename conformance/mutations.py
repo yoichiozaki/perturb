@@ -68,8 +68,8 @@ SHARED = [
         ),
         (
             "Trial.cs",
-            "if (schedule.Calls == experiment.MaxCalls ||",
-            "if (schedule.Calls == experiment.MaxCalls + 1 ||",
+            "            EnsureActive();\n            if (schedule.Calls == experiment.MaxCalls ||",
+            "            EnsureActive();\n            if (schedule.Calls == experiment.MaxCalls + 1 ||",
         ),
     ),
     (
@@ -175,6 +175,10 @@ ORACLE = "|".join(
         "GlobalApprovalAndOnePostingCannotDistinguishWrongSubject",
         "ExperimentCreateTests",
         "AttemptTests",
+        "LateTests",
+        "RedeliverTests",
+        "RedeliverConsoleTests",
+        "ConcurrentTests",
         "PhaseTests",
         "PortTests",
         "BoundaryTests",
@@ -187,6 +191,7 @@ ORACLE = "|".join(
         "ScriptTests",
         "A2AWireTests",
         "McpWireTests",
+        "McpToolsTests",
         "Perturb.Tests.HarnessTests",
         "SearchComparisonTests",
         "RegisteredTests",
@@ -200,6 +205,8 @@ ORACLE = "|".join(
         "HostTests",
         "BudgetTests",
         "ReconciledTests",
+        "ParallelTests",
+        "UnchangedTests",
     )
 )
 
@@ -342,9 +349,17 @@ def check():
             'json.dumps(r, separators=(",", ":")).encode()',
             "json.dumps(r).encode()",
         ),
-        ("engine.py", "if result.committed:", "if not result.committed:"),
+        (
+            "engine.py",
+            'elif result.committed:\n                    self._emit("commit", name, agent, call=call)',
+            'elif not result.committed:\n                    self._emit("commit", name, agent, call=call)',
+        ),
         ("engine.py", "metrics[c.metric] <= c.limit", "metrics[c.metric] < c.limit"),
-        ("scenarios.py", "key = order if fixed else", "key = order if True else"),
+        (
+            "scenarios.py",
+            'return "eligible" if 0 < amount <= 5000 and age <= 30 else "review"\n\n    async def issue() -> bool:\n        nonlocal attempts\n        attempts += 1\n        key = order if fixed else',
+            'return "eligible" if 0 < amount <= 5000 and age <= 30 else "review"\n\n    async def issue() -> bool:\n        nonlocal attempts\n        attempts += 1\n        key = order if True else',
+        ),
         (
             "semantic_policy.py",
             "f.subject, f.role, f.value, f.unit",
@@ -355,7 +370,11 @@ def check():
             "if _scope(item) != scope:",
             "if _scope(item)[3:] != scope[3:]:",
         ),
-        ("reporting.py", "or event.call not in eligible", "or False"),
+        (
+            "reporting.py",
+            "or (event.call not in eligible and not redelivery)",
+            "or False",
+        ),
         (
             "engine.py",
             "and (not self.at_commit or self.hits[idx] < f.limit)",
@@ -392,7 +411,7 @@ def check():
         ("model.py", "self._phases(declared)", "None"),
         (
             "model.py",
-            'if shared == "admit" or a.kind in BUILT_INS:',
+            'if shared == "admit" or (a.kind in BUILT_INS and a.kind != "redeliver"):',
             'if shared == "admit":',
         ),
         ("model.py", "and a.after == b.after", ""),
@@ -823,10 +842,14 @@ def check():
         ),
         (
             "engine.py",
-            "or any(not t.done() for t in (*self._children, *self._members))",
-            "or False",
+            "spawned = self._forked.get() or any(not t.done() for t in self._children)",
+            "spawned = self._forked.get()",
         ),
-        ("engine.py", "if target > CLOCK_LIMIT:", "if target < 0:"),
+        (
+            "engine.py",
+            "        if target > CLOCK_LIMIT:\n            self.stop()\n        if any(",
+            "        if target < 0:\n            self.stop()\n        if any(",
+        ),
         ("engine.py", "not 0 <= ms <= CLOCK_LIMIT", "not -1 <= ms <= CLOCK_LIMIT"),
         (
             "engine.py",
@@ -1190,7 +1213,11 @@ def check():
             "return made < int(c.max or 0)",
         ),
         ("engine.py", "and (c.agent is None or e.agent == c.agent)", "and True"),
-        ("engine.py", "            self._capped = True\n", ""),
+        (
+            "engine.py",
+            "            self._capped = True\n            self.stop()\n",
+            "            self.stop()\n",
+        ),
         (
             "engine.py",
             'session._capped and session._failure is None and issues == ("aborted",)',
@@ -1381,8 +1408,8 @@ def check():
         ),
         (
             "reporting.py",
-            "            fact.call not in calls or fact.anchor >= ends.get(fact.call, 2049)\n",
-            "            fact.anchor >= ends.get(fact.call, 2049)\n",
+            "            fact.call not in calls\n            or (\n",
+            "            (\n",
         ),
         (
             "reporting.py",
@@ -1549,7 +1576,11 @@ def check():
             "        if self._interrupted:\n            raise self._fail(",
             "        if self._interrupted and self._closed:\n            raise self._fail(",
         ),
-        ("engine.py", "owed = later", "owed = later and False"),
+        (
+            "engine.py",
+            "                    elif f.ms is not None:\n                        owed = later\n",
+            "                    elif f.ms is not None:\n                        owed = later and False\n",
+        ),
         (
             "engine.py",
             "        finally:\n            # A cancelled request ends its call here, as the deferral has held\n",
@@ -1682,12 +1713,14 @@ def check():
             "cli.py",
             "                    budget=args.budget,\n"
             "                    stop=stop,\n"
+            "                    interventions=hosted,\n"
             "                    manifest=manifest,\n"
             "                    alone=args.alone,\n"
             "                ),\n"
             "                args.stop_file,\n",
             "                    budget=args.budget,\n"
             "                    stop=stop,\n"
+            "                    interventions=hosted,\n"
             "                    manifest=manifest,\n"
             "                    alone=args.alone,\n"
             "                ),\n"
@@ -1769,8 +1802,8 @@ def check():
         ),
         (
             "reporting.py",
-            'floor > CLOCK_LIMIT and row.issues != ("aborted",):',
-            "False:",
+            '    if ((floor is not None and floor > CLOCK_LIMIT) or beyond) and row.issues != (\n        "aborted",\n    ):',
+            "    if False:",
         ),
         (
             "reporting.py",
@@ -1779,7 +1812,7 @@ def check():
         ),
         (
             "model.py",
-            ' | {\n            str(c.operation) for c in checks if c.kind in ("committed", "reconciled")\n        }',
+            ' | {str(c.operation) for c in checks if c.kind in ("committed", "reconciled")}',
             "",
         ),
         (
@@ -1892,9 +1925,11 @@ def check():
         ),
         (
             "engine.py",
-            "replacement(f.value)\n                        except Exception as exc:\n"
+            "                                ) from None\n"
+            "                        except Exception as exc:\n"
             "                            self._fail(exc, authored=False)",
-            "replacement(f.value)\n                        except Exception as exc:\n"
+            "                                ) from None\n"
+            "                        except Exception as exc:\n"
             "                            self._fail(exc)",
         ),
         (
@@ -2021,6 +2056,631 @@ def check():
             '+ name.partition(\n        "["\n    )[0]',
             "+ name",
         ),
+        # Late requests (#80): a late rule ends its call as a timeout and keeps
+        # the request, which completes once as that call before the calls-th
+        # later call, once the clock reached its time, or at a settle; readers
+        # hold a record to the same rules.
+        (
+            "engine.py",
+            '                        if f.kind in ("defer", "late", "redeliver")\n',
+            '                        if f.kind in ("defer", "redeliver")\n',
+        ),
+        ("engine.py", '        self._exposed(item.injection, "applied")\n', ""),
+        (
+            "engine.py",
+            "                if item.remaining == 0:",
+            "                if item.remaining < 0:",
+        ),
+        (
+            "engine.py",
+            "elif item.due is not None and item.due <= clock:",
+            "elif item.due is not None and item.due < clock:",
+        ),
+        (
+            "engine.py",
+            "token = self._executing.set(item.call)",
+            "token = self._executing.set(0)",
+        ),
+        (
+            "engine.py",
+            '                        raise self._signal("timeout")\n',
+            '                        raise self._signal("late")\n',
+        ),
+        (
+            "engine.py",
+            "                                f.calls,\n",
+            "                                1,\n",
+        ),
+        (
+            "engine.py",
+            "None if f.ms is None else self._schedule.clock + f.ms,",
+            "None if f.ms is None else self._schedule.clock + f.ms + 1,",
+        ),
+        (
+            "engine.py",
+            "            if result.committed is None:\n"
+            '                self._emit("unknown", item.name, item.agent, call=item.call)',
+            "            if False:\n"
+            '                self._emit("unknown", item.name, item.agent, call=item.call)',
+        ),
+        (
+            "engine.py",
+            "await self._complete(self._held.pop(0))",
+            "await self._complete(self._held.pop())",
+        ),
+        (
+            "engine.py",
+            "        if self._held:\n"
+            "            # The late requests due at this call complete before it, and\n"
+            "            # before the outage transitions of its window.\n"
+            "            await self._due()\n"
+            "            if len(self._events) > 2028:\n"
+            "                self._capped = True\n"
+            "                self.stop()\n"
+            "        self._transitions(self._schedule.entering())\n",
+            "        self._transitions(self._schedule.entering())\n"
+            "        if self._held:\n"
+            "            await self._due()\n"
+            "            if len(self._events) > 2028:\n"
+            "                self._capped = True\n"
+            "                self.stop()\n",
+        ),
+        (
+            "reporting.py",
+            "                if left == 1 or (at is not None and at <= admission):",
+            "                if left == 1:",
+        ),
+        (
+            "reporting.py",
+            "                if left == 1 or (at is not None and at <= admission):",
+            "                if at is not None and at <= admission:",
+        ),
+        (
+            "reporting.py",
+            "if group != group_held and not (admitted and group == group_due):",
+            "if group != group_held and not admitted:",
+        ),
+        (
+            "reporting.py",
+            '        if (exposure == "applied") != (c in finished):',
+            "        if False:",
+        ),
+        ("reporting.py", "                or event.rule != entry[0] + 1\n", ""),
+        (
+            "reporting.py",
+            "            del held[event.call]\n",
+            "            held[event.call] = (entry[0], 2049, None)\n",
+        ),
+        (
+            "reporting.py",
+            "            or (\n"
+            "                fact.anchor >= ends.get(fact.call, 2049)\n"
+            "                and not start <= fact.anchor < stop\n"
+            "            )",
+            "            or fact.anchor >= ends.get(fact.call, 2049)",
+        ),
+        (
+            "reporting.py",
+            '    "late": ("applied", "ineffective"),\n',
+            '    "late": ("applied", "ineffective", "unknown"),\n',
+        ),
+        ("reporting.py", '                    and fault.kind != "late"\n', ""),
+        (
+            "model.py",
+            '            if f.kind == "late" and f.ms is not None and not domains:',
+            "            if False:",
+        ),
+        (
+            "model.py",
+            '        elif "calls" in obj:\n            raise ValueError("Only late takes calls")',
+            '        elif False:\n            raise ValueError("Only late takes calls")',
+        ),
+        (
+            "model.py",
+            'if obj["apiVersion"] != V3 and any(f.kind == "late" for f in faults):',
+            "if False:",
+        ),
+        (
+            "model.py",
+            '            if f.kind == "late" and cap != "write":',
+            "            if False:",
+        ),
+        (
+            "exploration.py",
+            '        if self.kind in ("response_loss", "late", "redeliver"):',
+            '        if self.kind in ("response_loss", "redeliver"):',
+        ),
+        (
+            "exploration.py",
+            '    if fault.calls is not None:\n        exact["calls"] = fault.calls\n',
+            "",
+        ),
+        (
+            "reporting.py",
+            'hint = "; call settle() before measuring" if f.kind == "late" else ""',
+            'hint = ""',
+        ),
+        (
+            "harness.py",
+            "                await session.settle()\n                metrics: dict[str, int] = {}",
+            "                metrics: dict[str, int] = {}",
+        ),
+        (
+            "scenarios.py",
+            'resolved = state == "paid" or await issue()',
+            'resolved = state == "paid"',
+        ),
+        # Virtual time for gather members (#81): members sleep on the arm's
+        # clock until every member waits, the earliest wake-up goes first, a
+        # delay at a concurrent call sleeps without the lock, and readers hold
+        # a sleeping call to its wake-up and the injections it owes.
+        (
+            "engine.py",
+            "member = min(awake, key=self._sleeping.__getitem__)",
+            "member = max(awake, key=self._sleeping.__getitem__)",
+        ),
+        (
+            "engine.py",
+            "        self._order += 1\n        return target, self._order",
+            "        self._order += 1\n        return target, -self._order",
+        ),
+        (
+            "engine.py",
+            "elif awake := [m for m in self._sleeping if not self._turns[m].done()]:",
+            "elif awake := list(self._sleeping):",
+        ),
+        (
+            "engine.py",
+            "            wake, _ = self._sleeping.pop(member)\n            self._advance(wake)\n",
+            "            wake, _ = self._sleeping.pop(member)\n",
+        ),
+        (
+            "engine.py",
+            "(w := g.earliest()) is not None and w < target for g in self._groups",
+            "(w := g.earliest()) is not None and w < 0 for g in self._groups",
+        ),
+        (
+            "engine.py",
+            "        target = self._schedule.clock + ms\n        if target > CLOCK_LIMIT:\n            self.stop()\n        self._order += 1",
+            "        target = self._schedule.clock + ms\n        self._order += 1",
+        ),
+        (
+            "engine.py",
+            "        if self._waits > WAIT_LIMIT:",
+            "        if self._waits > WAIT_LIMIT + 1:",
+        ),
+        (
+            "engine.py",
+            "if member is not None and self._plan.timed and not spawned:",
+            "if member is not None and not spawned:",
+        ),
+        (
+            "engine.py",
+            "if member is not None and self._plan.timed and not spawned:",
+            "if member is not None and self._plan.timed:",
+        ),
+        (
+            "engine.py",
+            "                or spawned\n                or any(not t.done() for t in self._members)",
+            "                or spawned",
+        ),
+        (
+            "engine.py",
+            "if self._plan.timed and facts.concurrent and member:",
+            "if False and member:",
+        ),
+        (
+            "engine.py",
+            "        wake = self._wakeup(ms)\n        self._lock.release()",
+            "        wake = self._wakeup(0)\n        self._lock.release()",
+        ),
+        (
+            "engine.py",
+            "        return min((w for w, _ in self._sleeping.values()), default=None)",
+            "        return None",
+        ),
+        (
+            "engine.py",
+            "return min((w for w, _ in self._sleeping.values()), default=None)",
+            "return max((w for w, _ in self._sleeping.values()), default=None)",
+        ),
+        (
+            "reporting.py",
+            "            if (event.time or 0) < wake:\n",
+            "            if False:\n",
+        ),
+        (
+            "reporting.py",
+            '            if pending or (owes and event.kind != "inject"):',
+            "            if pending:",
+        ),
+        (
+            "reporting.py",
+            "                current, pending = own, owes",
+            "                current, pending = own, []",
+        ),
+        (
+            "reporting.py",
+            'if timed and fault.kind == "delay" and source.gather:',
+            'if timed and fault.kind == "delay":',
+        ),
+        (
+            "reporting.py",
+            "                pending.clear()\n                deferred.add(source.seq)\n",
+            "                pending.clear()\n",
+        ),
+        # #106: a deferral releases the lock only while another member of its
+        # gather is unfinished, and a reader refuses one applied elsewhere.
+        (
+            "engine.py",
+            "if member is None or not deferrals or member[0].alone(member[1]):",
+            "if member is None or not deferrals:",
+        ),
+        (
+            "engine.py",
+            'return all(s == "done" for i, s in enumerate(self.state) if i != member)',
+            'return all(s != "running" for i, s in enumerate(self.state) if i != member)',
+        ),
+        (
+            "reporting.py",
+            'if event.exposure == "applied" and not source.gather:',
+            'if event.exposure == "unknown" and not source.gather:',
+        ),
+        (
+            "reporting.py",
+            "                parked[source.seq] = (wake, pending[:])\n",
+            "                parked[source.seq] = (wake, [])\n",
+        ),
+        (
+            "reporting.py",
+            "if ((floor is not None and floor > CLOCK_LIMIT) or beyond) and",
+            "if (floor is not None and floor > CLOCK_LIMIT) and",
+        ),
+        (
+            "reporting.py",
+            "        bool(pending) or owed is not None or bool(queue) or bool(before) or owing\n",
+            "        bool(pending) or owed is not None or bool(queue) or bool(before)\n",
+        ),
+        (
+            "scenarios.py",
+            "            if fixed and token != current:",
+            "            if fixed and token < 0:",
+        ),
+        (
+            "scenarios.py",
+            '            if holder not in ("", name) and until > now:',
+            '            if holder not in ("", name) and until > now - 5000:',
+        ),
+        # Redelivery (#82, ADR 0066): a redeliver rule runs the write's action a
+        # second time after the call's other effects, records both deliveries
+        # in order and the loss after the last; readers allow the second effect
+        # only right after the first and only when the redelivery applied.
+        (
+            "engine.py",
+            "                    if again is not None\n",
+            "                    if False\n",
+        ),
+        (
+            "engine.py",
+            '        elif copy.committed:\n            self._emit("commit", name, agent, call=call)\n',
+            "        elif copy.committed:\n",
+        ),
+        (
+            "engine.py",
+            "            facts.committed = True\n\n    def instrument(",
+            "            pass\n\n    def instrument(",
+        ),
+        ("engine.py", "        if copy.committed is None:\n", "        if False:\n"),
+        (
+            "engine.py",
+            '        self._exposed(injection, "applied")\n        try:\n            copy = await action()\n',
+            "        try:\n            copy = await action()\n",
+        ),
+        (
+            "engine.py",
+            '                        if f.kind in ("defer", "late", "redeliver")\n',
+            '                        if f.kind in ("defer", "late")\n',
+        ),
+        (
+            "engine.py",
+            'f.kind not in ("delay", "defer", "redeliver"),',
+            'f.kind not in ("delay", "defer"),',
+        ),
+        (
+            "engine.py",
+            "        except Exception:\n            self._guard()\n            return None\n",
+            "        except Exception:\n            raise\n",
+        ),
+        (
+            "engine.py",
+            '            raise self._fail(\n                TypeError(\n                    f"The action for write {name!r} must return Receipt(value, "\n                    "committed), each time it is delivered"',
+            '            return None\n            raise self._fail(\n                TypeError(\n                    f"The action for write {name!r} must return Receipt(value, "\n                    "committed), each time it is delivered"',
+        ),
+        (
+            "engine.py",
+            '                if copy is not None:\n                    self._redelivered(name, agent, call, copy, facts)\n                if facts.committed:\n                    # The reply is lost after the last delivery when one\n                    # committed.\n                    lost = self._schedule.lost(rules)\n                    if lost is not None:\n                        self._schedule.hits[lost] += 1\n                        self._emit(\n                            "inject",\n                            "response_loss",\n                            agent,\n                            lost + 1,\n                            call,\n                            True,\n                            "applied",\n                        )\n                        raise self._signal("response_loss")\n',
+            '                if facts.committed:\n                    # The reply is lost after the last delivery when one\n                    # committed.\n                    lost = self._schedule.lost(rules)\n                    if lost is not None:\n                        self._schedule.hits[lost] += 1\n                        self._emit(\n                            "inject",\n                            "response_loss",\n                            agent,\n                            lost + 1,\n                            call,\n                            True,\n                            "applied",\n                        )\n                        raise self._signal("response_loss")\n                if copy is not None:\n                    self._redelivered(name, agent, call, copy, facts)\n',
+        ),
+        (
+            "reporting.py",
+            'redelivery = event.kind in ("commit", "unknown") and event.call == second',
+            "redelivery = False",
+        ),
+        (
+            "reporting.py",
+            'if redelivery and again[event.call] != "applied":',
+            "if False:",
+        ),
+        (
+            "reporting.py",
+            '        redelivery = event.kind in ("commit", "unknown") and event.call == second\n        second = 0\n',
+            '        redelivery = event.kind in ("commit", "unknown") and event.call == second\n',
+        ),
+        (
+            "reporting.py",
+            "            if event.call in again and not redelivery:",
+            "            if event.call in again:",
+        ),
+        (
+            "reporting.py",
+            '                and again.get(source.seq) == "applied"\n',
+            "                and False\n",
+        ),
+        (
+            "reporting.py",
+            '                and fault.kind != "response_loss"\n                and again.get',
+            "                and again.get",
+        ),
+        (
+            "reporting.py",
+            '    "redeliver": ("applied", "ineffective"),',
+            '    "redeliver": ("applied", "ineffective", "unknown"),',
+        ),
+        ("reporting.py", '    "redeliver": False,\n', ""),
+        (
+            "reporting.py",
+            "            and not redelivery\n        ):\n",
+            "        ):\n",
+        ),
+        (
+            "reporting.py",
+            "or (event.call not in eligible and not redelivery)",
+            "or event.call not in eligible",
+        ),
+        (
+            "reporting.py",
+            '_PHASES[_choice(obj["phase"], tuple(_PHASES))] if "phase" in obj else None',
+            "None",
+        ),
+        # Same-site placement (#82, ADR 0066): after a candidate whose last
+        # fault continued its call in every arm, the search offers that call
+        # again, only to effects of a later phase.
+        ("exploration.py", "            and not injections[-1].stop\n", ""),
+        (
+            "exploration.py",
+            '            and (timed or injections[-1].name != "delay")\n',
+            "",
+        ),
+        (
+            "exploration.py",
+            "                        and PHASES.index(e.phase) <= PHASES.index(site.phase)",
+            "                        and PHASES.index(e.phase) < PHASES.index(site.phase)",
+        ),
+        (
+            "exploration.py",
+            "                all(f.committed for _, f in kept),\n",
+            "                True,\n",
+        ),
+        (
+            "exploration.py",
+            '        if self.kind in ("response_loss", "late", "redeliver"):',
+            '        if self.kind in ("response_loss", "late"):',
+        ),
+        (
+            "exploration.py",
+            "    phases = stated.kinds if stated is not None else None\n",
+            "    phases = None\n",
+        ),
+        ("exploration.py", "                    phase=phase(f.kind),\n", ""),
+        (
+            "exploration.py",
+            "    if same and (only := same[0]) is not None and None not in same:\n",
+            "    if same and (only := same[0]) is not None:\n",
+        ),
+        (
+            "model.py",
+            'if obj["apiVersion"] != V3 and any(f.kind == "redeliver" for f in faults):',
+            "if False:",
+        ),
+        # Redeliver binds to one write in v3alpha1, in dispatch; the delivery
+        # target's host registers lost_key with every command.
+        (
+            "model.py",
+            '            if f.kind == "redeliver" and cap != "write":',
+            "            if False:",
+        ),
+        (
+            "model.py",
+            'if shared == "admit" or (a.kind in BUILT_INS and a.kind != "redeliver"):',
+            'if shared == "admit" or a.kind in BUILT_INS:',
+        ),
+        (
+            "model.py",
+            'if kind in ("replace", "late", "redeliver"):',
+            'if kind in ("replace", "late"):',
+        ),
+        (
+            "model.py",
+            '            if f.kind in ("response_loss", "late", "redeliver")\n',
+            '            if f.kind in ("response_loss", "late")\n',
+        ),
+        (
+            "cli.py",
+            "    hosted = kinds(target) if isinstance(target, str) else {}\n",
+            "    hosted = {}\n",
+        ),
+        (
+            "cli.py",
+            "                    stop=stop,\n                    interventions=hosted,\n                    manifest=manifest,\n                ),\n",
+            "                    stop=stop,\n                    manifest=manifest,\n                ),\n",
+        ),
+        (
+            "scenarios.py",
+            "        key = None if attempt in lost else order\n",
+            "        key = order\n",
+        ),
+        (
+            "scenarios.py",
+            "        duplicate = order in orders if fixed else key is not None and key in keys\n",
+            "        duplicate = key is not None and key in keys\n",
+        ),
+        # Parallel tool calls run as a gather (#83).
+        (
+            "engine.py",
+            '            ("count", count, 256),\n',
+            '            ("count", count, 257),\n',
+        ),
+        (
+            "engine.py",
+            '            low = 1 if name == "count" else 0\n',
+            "            low = 0\n",
+        ),
+        (
+            "engine.py",
+            "            if not isinstance(value, int) or isinstance(value, bool):\n"
+            '                raise self.defect(TypeError(f"A tool call\'s {name} is an integer"))',
+            "            if not isinstance(value, int):\n"
+            '                raise self.defect(TypeError(f"A tool call\'s {name} is an integer"))',
+        ),
+        (
+            "engine.py",
+            "        if count == 1 or session._member.get() is not None:\n            return await work()",
+            "        if count == 1:\n            return await work()",
+        ),
+        (
+            "engine.py",
+            "            batch.positions = {index: n for n, index in enumerate(order)}",
+            "            batch.positions = {index: len(order) - 1 - n for n, index in enumerate(order)}",
+        ),
+        (
+            "engine.py",
+            "        if len(order) > 1:\n            batch.group = _Group(",
+            "        if len(order) > 2:\n            batch.group = _Group(",
+        ),
+        (
+            "engine.py",
+            "        elif batch.count != count:\n            raise self.defect(",
+            "        elif False:\n            raise self.defect(",
+        ),
+        (
+            "engine.py",
+            "        if index in batch.arrived:\n            raise self.defect(",
+            "        if False:\n            raise self.defect(",
+        ),
+        (
+            "engine.py",
+            "            token = session._member.set((group, batch.positions[index]))",
+            "            token = session._member.set(None)",
+        ),
+        (
+            "engine.py",
+            "                batch.arrived.discard(index)\n",
+            "                pass\n",
+        ),
+        (
+            "engine.py",
+            "            if batch.started:\n                self._finish(turn, batch, index)\n            else:",
+            "            if False:\n                self._finish(turn, batch, index)\n            else:",
+        ),
+        (
+            "engine.py",
+            "                if not batch.arrived and self._batches.get(turn) is batch:\n"
+            "                    del self._batches[turn]",
+            "                if False:\n                    del self._batches[turn]",
+        ),
+        (
+            "engine.py",
+            "            if self._batches.get(turn) is batch:\n"
+            "                del self._batches[turn]\n\n    def defect",
+            "            if False:\n                del self._batches[turn]\n\n    def defect",
+        ),
+        (
+            "scenarios.py",
+            "    def call(actor: int) -> Callable[[], Awaitable[None]]:\n"
+            '        async def level() -> int:\n            return ledger["stock"]\n\n'
+            "        async def hold() -> Receipt[bool]:\n"
+            '            if fixed and ledger["stock"] <= 0:',
+            "    def call(actor: int) -> Callable[[], Awaitable[None]]:\n"
+            '        async def level() -> int:\n            return ledger["stock"]\n\n'
+            "        async def hold() -> Receipt[bool]:\n"
+            '            if fixed and ledger["stock"] < 0:',
+        ),
+        (
+            "scenarios.py",
+            "        asyncio.create_task(port.member(turn, index, len(calls), call))",
+            "        asyncio.create_task(port.member(turn, 0, 1, call))",
+        ),
+        # A tools/list result given as every page in order (#84 slice C),
+        # caught by test_mcp.py and mcp-tools.json's paging cases.
+        (
+            "adapters/mcp.py",
+            "if cursor is not None and n == len(pages):",
+            "if cursor is not None and n > len(pages):",
+        ),
+        ("adapters/mcp.py", "if cursor is None and n < len(pages):", "if False:"),
+        (
+            "adapters/mcp.py",
+            "pages = stated if items and len(stated) == len(items) else [(None, items)]",
+            "pages = stated if stated else [(None, items)]",
+        ),
+        (
+            "adapters/mcp.py",
+            'return (cursor if cursor is not None else getattr(page, "nextCursor", None)), (',
+            "return cursor, (",
+        ),
+        # A replacement that changed nothing (ADR 0073): the replace is
+        # ineffective and does not end its call, its deferrals do not wait
+        # again, v1 refuses it, and readers hold stop to the exposure.
+        (
+            "engine.py",
+            "                        except Unchanged:\n"
+            "                            if self._plan.api_version != V3:\n"
+            "                                raise self._fail(\n"
+            '                                    ValueError(f"Unchanged needs apiVersion {V3}")\n'
+            "                                ) from None\n",
+            "",
+        ),
+        (
+            "engine.py",
+            "                            if self._plan.api_version != V3:\n"
+            "                                raise self._fail(\n"
+            '                                    ValueError(f"Unchanged needs apiVersion',
+            "                            if False:\n"
+            "                                raise self._fail(\n"
+            '                                    ValueError(f"Unchanged needs apiVersion',
+        ),
+        (
+            "engine.py",
+            'self._events[injection], stop=False, exposure="ineffective"',
+            'self._events[injection], stop=False, exposure="applied"',
+        ),
+        (
+            "engine.py",
+            'self._events[injection], stop=False, exposure="ineffective"',
+            'self._events[injection], stop=True, exposure="ineffective"',
+        ),
+        ("engine.py", "deferrals.clear()", "pass"),
+        (
+            "reporting.py",
+            '                    fault.kind == "replace"\n'
+            '                    and event.stop != (event.exposure == "applied")',
+            "                    False",
+        ),
+        (
+            "reporting.py",
+            '"replace": ("applied", "ineffective"),',
+            '"replace": ("applied",),',
+        ),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -2055,6 +2715,12 @@ def check():
             "host",
             "budgets",
             "reconciled",
+            "late",
+            "concurrent",
+            "redeliver",
+            "parallel",
+            "mcp",
+            "unchanged",
         )
     ]
 
@@ -2087,7 +2753,10 @@ def check():
                     cwd=scratch,
                     env={**os.environ, "PYTHONPATH": scratch},
                     capture_output=True,
-                    timeout=90,
+                    # The whole suite takes 32 s alone on a workstation and ran
+                    # past 90 s on a Windows runner with four of them side by
+                    # side; a hanging test still prints its stacks after 60 s.
+                    timeout=300,
                 )
 
             baseline = verify()
@@ -2107,16 +2776,14 @@ def check():
             yield trial
 
     _mutate("Python", cases, worker)
+    check_approval_python()
 
 
 # A2A tasks that fail after the work (#39, slice A). The adapter's tests need httpx
 # and Agent Framework, so conformance/adapters.py runs these in the agents
 # environment; check_dotnet holds the C# half.
 A2A = [
-    (
-        '_AFTER_COMMIT: phased("response", _fail_after_commit),',
-        "_AFTER_COMMIT: _fail_after_commit,",
-    ),
+    ('    return phased("response", mark)', "    return mark"),
     ('    return "continue"', '    return "fail"'),
     ("ids = _remote(response) if flight.sent else None", "ids = _remote(response)"),
     (
@@ -2143,18 +2810,18 @@ A2A = [
     ("if not _writable(body):", "if not _writable({}):"),
     # Task methods that agree with the failed task (#39, slice C).
     (
-        '                self._failed[endpoint, result["task"]["id"]] = result["task"]\n'
+        '                self._tasks[endpoint, result["task"]["id"]] = result["task"]\n'
         "                return cast(Resp, reply)",
         "                return cast(Resp, reply)",
     ),
     (
-        '        self._failed[endpoint, result["task"]["id"]] = result["task"]\n'
+        '        self._tasks[endpoint, result["task"]["id"]] = result["task"]\n'
         "        self._session.expose(*flight.after, True)",
         "        self._session.expose(*flight.after, True)",
     ),
     (
-        "failed = self._failed.get((endpoint, task_id))",
-        "failed = {k[1]: v for k, v in self._failed.items()}.get(task_id)",
+        "task = self._tasks.get((endpoint, task_id))",
+        "task = {k[1]: v for k, v in self._tasks.items()}.get(task_id)",
     ),
     (
         '_TASK_METHODS = frozenset({"GetTask", "CancelTask", "SubscribeToTask"})',
@@ -2166,8 +2833,8 @@ A2A = [
     ("type(history) is int", "isinstance(history, int)"),
     ('"code": -32002', '"code": -32001'),
     (
+        "f\"Task {task['id']} is in terminal state: {state}\"",
         "f\"Task {task['id']} is in terminal state: TASK_STATE_FAILED\"",
-        "f\"Task {task['id']} is in terminal state: TASK_STATE_COMPLETED\"",
     ),
     (
         '        or "id" not in body\n        or not _writable(body)\n',
@@ -2192,6 +2859,39 @@ A2A = [
         "    parts = urlsplit(url)\n    port = parts.port\n",
     ),
     ('plain = not any(c <= " " or c == "\\x7f" for c in url)', "plain = True"),
+    # Tasks that a fault canceled or left waiting for input (#84, slice D).
+    ("    _CANCELED: _after(_CANCELED),\n", ""),
+    ('    _CANCELED: "TASK_STATE_CANCELED",', '    _CANCELED: "TASK_STATE_FAILED",'),
+    (
+        '    _INPUT: "TASK_STATE_INPUT_REQUIRED",\n}',
+        '    _INPUT: "TASK_STATE_WORKING",\n}',
+    ),
+    ("        flight.state = kind\n", "        flight.state = _AFTER_COMMIT\n"),
+    (
+        'if method == "CancelTask" and task["status"]["state"] == _WAITING:',
+        "if False:",
+    ),
+    (
+        'moved = [*task["history"], task["status"]["message"]]',
+        'moved = task["history"]',
+    ),
+    (
+        'task = {**task, "status": {"state": _ENDED}, "history": moved}',
+        'task = {**task, "status": {**task["status"], "state": _ENDED}, "history": moved}',
+    ),
+    ("                self._tasks[endpoint, task_id] = task\n", ""),
+    ('elif method == "SubscribeToTask" and state == _WAITING:', "elif False:"),
+    (
+        'if method in ("SendStreamingMessage", "SubscribeToTask"):',
+        'if method == "SendStreamingMessage":',
+    ),
+    ('_ENDED = "TASK_STATE_CANCELED"', '_ENDED = "TASK_STATE_FAILED"'),
+    # A message that a late injection held goes after its call ended as a copy
+    # (#105, ADR 0064), caught by the A2A wire vectors' fields.
+    (
+        "                    response = await (self._complete(request) if held else send())",
+        "                    response = await send()",
+    ),
 ]
 
 
@@ -2211,7 +2911,10 @@ HTTP = [
     ),
     ("            _read(blocks)\n", ""),
     # What both SDKs read alike.
-    ("            if level > _DEPTH:", "            if level > _DEPTH + 1:"),
+    (
+        "            if level > _DEPTH:\n                raise ValueError",
+        "            if level > _DEPTH + 1:\n                raise ValueError",
+    ),
     (
         '            item.encode("utf-8")',
         '            item.encode("utf-8", "surrogatepass")',
@@ -2296,6 +2999,93 @@ REWRITE = [
     ('            message.pop("function_call", None)\n', ""),
 ]
 
+# The model and protocol faults of ADR 0068 (#84), caught by their rewrite
+# vectors, the SDK reads, the statuses and their retry headers, and the
+# exploration of a streamed answer.
+MODEL_FAULTS = [
+    ('    "forbidden": 403,', '    "forbidden": 500,'),
+    (
+        "if self._retry_after and fault.kind not in _FINAL",
+        "if fault.kind not in _FINAL",
+    ),
+    (
+        '{"retry-after": "0", "retry-after-ms": "1"}',
+        '{"retry-after": "0", "retry-after-ms": "0"}',
+    ),
+    (
+        '            named[0][1]["name"] = _UNKNOWN_TOOL',
+        '            named[-1][1]["name"] = _UNKNOWN_TOOL',
+    ),
+    (
+        "                if chosen.setdefault(index, key) == key:",
+        "                if True:",
+    ),
+    (
+        '            item["name"] = _UNKNOWN_TOOL\n            break\n',
+        '            item["name"] = _UNKNOWN_TOOL\n',
+    ),
+    (
+        "    other = str(len(json.loads(token))) if token.startswith('\"') else f'\"{token}\"'",
+        "    other = str(len(token) - 2) if token.startswith('\"') else f'\"{token}\"'",
+    ),
+    ('            if after < end and text[after] == ":":', "            if False:"),
+    (
+        "            if level > _DEPTH:\n                return True",
+        "            if level > _DEPTH + 1:\n                return True",
+    ),
+    (
+        "            arguments, parse_constant=_constant, parse_int=str",
+        "            arguments, parse_int=str",
+    ),
+    (
+        '            calls.append(_copied(first, "id"))',
+        "            calls.append(deepcopy(first))",
+    ),
+    # repeated_call: a later Responses request that answers a copy without
+    # stating it states the copy before its first answer (ADR 0071).
+    ('        if self._copies and flight.api == "responses":', "        if False:"),
+    ("        original = call.removesuffix(_COPY)\n", "        original = call\n"),
+    ("if call in stated or not any(", "if not any("),
+    (
+        'if original != call["call_id"] and original in ids and call not in found:',
+        "if original in ids and call not in found:",
+    ),
+    ("restated.insert(at, dict(copy))", "restated.insert(0, dict(copy))"),
+    (
+        '        call: dict[str, Any] = {"index": state.top + 1}',
+        '        call: dict[str, Any] = {"index": state.top}',
+    ),
+    (
+        "        at = _done(blocks) if state.finish is None else state.finish",
+        "        at = _done(blocks)",
+    ),
+    (
+        '            block.data["sequence_number"] += 2',
+        '            block.data["sequence_number"] += 1',
+    ),
+    (
+        "zip(parts, _spread(texts, _REFUSAL), strict=True)",
+        "zip(parts, [_REFUSAL] * len(texts), strict=True)",
+    ),
+    (
+        '        if not "".join(texts):\n            continue\n        for delta, share',
+        "        for delta, share",
+    ),
+    (
+        '            data.pop("logprobs", None)\n        elif kind == "response.output_text.done":',
+        '            pass\n        elif kind == "response.output_text.done":',
+    ),
+    ("blocks[: events[len(events) // 2]]", "blocks[: events[(len(events) + 1) // 2]]"),
+    (
+        '        "sequence_number": max(numbers) + 1 if numbers else 0,',
+        '        "sequence_number": max(numbers) if numbers else 0,',
+    ),
+    (
+        "        read(document)\n        return document",
+        "        read(document)\n        return {}",
+    ),
+]
+
 # What the MCP wire adapter reads alike in a request (#43), caught by the MCP
 # wire cases; check_dotnet holds the C# half.
 MCP = [
@@ -2305,10 +3095,10 @@ MCP = [
     ("if named is not None and named in self._lost:", "if False:"),
     ("                self._lost.add(named)", "                pass"),
     (
-        "                    self._session.expose(*flight.lost, False)\n",
-        "                    self._session.expose(*flight.lost, False)\n"
-        "                    if named is not None:\n"
-        "                        self._lost.add(named)\n",
+        "                        self._session.expose(*injection, False)\n",
+        "                        self._session.expose(*injection, False)\n"
+        "                        if named is not None and injection is flight.lost:\n"
+        "                            self._lost.add(named)\n",
     ),
     (
         "    if len(values) != 1:\n        return None",
@@ -2326,6 +3116,62 @@ MCP = [
     ("host = _ipv4(host) or host", "host = host"),
     ('host = f"[{ipaddress.IPv6Address(host)}]"', 'host = f"[{host}]"'),
     ('        if "%" in host:\n            return None\n', ""),
+    # rpc_error (#84 slice C) swaps the server's JSON-RPC result for an error,
+    # caught by the MCP wire cases and the mcp client's own test.
+    (
+        "                for injection in (flight.lost, flight.erred):",
+        "                for injection in (flight.lost,):",
+    ),
+    (
+        "            if flight.erred is not None:\n"
+        "                self._session.expose(*flight.erred, False)\n"
+        "            if named is not None:",
+        "            if named is not None:",
+    ),
+    ("            if flight.replaced:", "            if False:"),
+    (
+        '        if reply == "error":\n            return response, False\n        body = error',
+        "        body = error",
+    ),
+    (
+        "        if swapped is None:\n            return response, False\n        body = swapped",
+        "        body = swapped if swapped is not None else error",
+    ),
+    (
+        "        raise ValueError(f\"an answer of type {media or 'none'!r}\")",
+        "        return response, False",
+    ),
+    (
+        '            raise ValueError("the JSON answer is not a JSON-RPC response")',
+        "            return response, False",
+    ),
+    (
+        '        if reply == "error":\n            return None\n        kept',
+        "        kept",
+    ),
+    (
+        "        if reply is None:\n            continue",
+        "        if reply is None:\n            return None",
+    ),
+    (
+        '{"jsonrpc": "2.0", "id": rpc_id, "error"',
+        '{"jsonrpc": "2.0", "id": None, "error"',
+    ),
+    ('kept.append("data: " + error)', 'kept.append("data:" + error)'),
+    ("    if not _within(message, _DEPTH):\n        return None\n", ""),
+    # A tool call that a late injection held goes after its call ended as a
+    # copy, and a copy in a session that session_lost ended is answered 404
+    # unsent (#105, ADR 0064), caught by the MCP wire vectors.
+    (
+        "                    response = await (self._complete(request) if held else send())",
+        "                    response = await send()",
+    ),
+    (
+        "        if named is not None and named in self._lost:\n"
+        "            return cast(Resp, _library(request).Response(404, request=request))\n"
+        "        copy = _detached(request)",
+        "        copy = _detached(request)",
+    ),
 ]
 
 # The harness's Agent Framework driver, scripted model and model wiring (ADR
@@ -2410,6 +3256,17 @@ WIRE = [
         "out.append(c)",
     ),
     (" or (base == 10 and len(digits) > 10)", ""),
+    # The copy that completes a late write (#105, ADR 0064) drops the fields of
+    # one connection and those that its Connection field names.
+    (
+        "        if name.lower() not in _HOP and name.lower() not in named",
+        "        if name.lower() not in named",
+    ),
+    (
+        "        if name.lower() not in _HOP and name.lower() not in named",
+        "        if name.lower() not in _HOP",
+    ),
+    ("        token.strip().lower()\n", "        token.lower()\n"),
     # A write that raised after the server took it (#51): the adapter probes
     # once more, and a probe that fails too leaves the effect unknown.
     (
@@ -2428,10 +3285,38 @@ WIRE = [
     ("            pending.extend(item.keys())\n", ""),
 ]
 
+# Parallel tool calls through Agent Framework (#83): the answers' middleware
+# places each call of an answer and the tool middleware runs it as a member; the
+# scripted model gives each call of one answer its own id.
+GATHER = [
+    ("            context.stream_result_hooks.append(place)", "            _ = place"),
+    (
+        '        place = self._answers.placed.pop(str(context.metadata.get("call_id")), None)',
+        "        place = None",
+    ),
+    (
+        "            self.placed[call] = (self._turn, index, len(calls))",
+        "            self.placed[call] = (self._turn, 0, 1)",
+    ),
+    ("        self._turn += 1\n", ""),
+    ("    wiring.gather()\n", ""),
+]
+SCRIPTED_GATHER = [
+    ('"id": f"call_{len(results) + 1 + n}",', '"id": f"call_{len(results) + 1}",'),
+    (
+        '"call_id": f"call_{len(turn.results) + 1 + n}",',
+        '"call_id": f"call_{len(turn.results) + 1}",',
+    ),
+]
+
 # Each Python adapter's controls, with the adapter tests that must catch them.
 ADAPTER_CONTROLS = [
     ("adapters/a2a.py", "a2a or task_failed", A2A),
-    ("adapters/mcp.py", "wire_faults_meet_mcp or a_lost_session", MCP),
+    (
+        "adapters/mcp.py",
+        "wire_faults_meet_mcp or a_lost_session or rpc_error_reaches",
+        MCP,
+    ),
     (
         "adapters/_wire.py",
         "a2a or task_failed or wire_faults_meet_mcp or a_lost_session",
@@ -2439,10 +3324,71 @@ ADAPTER_CONTROLS = [
     ),
     ("adapters/transport.py", "proposal", HTTP),
     ("adapters/transport.py", "rewriting_faults", REWRITE),
+    (
+        "adapters/transport.py",
+        "rewriting_faults or reads_each_model_response or native_sdk_errors"
+        " or retried_statuses",
+        MODEL_FAULTS,
+    ),
+    (
+        "adapters/transport.py",
+        "exploration_cuts",
+        [
+            (
+                "_MODEL_OFFERS = _OFFERS | _MODEL_KINDS | _FINAL",
+                "_MODEL_OFFERS = _OFFERS | _MODEL_KINDS",
+            )
+        ],
+    ),
+    # A cut the client never read (ADR 0072): reported only when the client
+    # reads up to it or closes the body, never after the arm or while it stops,
+    # and the effects before it at once.
+    (
+        "adapters/transport.py",
+        "cut_is_applied_only or cut_closed_while or before_a_cut",
+        [
+            (
+                "                port.try_expose(attempt, rule, applied)",
+                "                port.expose(attempt, rule, applied)",
+            ),
+            (
+                "            async def aclose(self) -> None:\n                report(False)",
+                "            async def aclose(self) -> None:\n                pass",
+            ),
+            (
+                "                report(True)\n                raise lib.RemoteProtocolError(",
+                "                raise lib.RemoteProtocolError(",
+            ),
+            (
+                "        for before in earlier:\n"
+                "            self._session.expose(*before, False)\n",
+                "",
+            ),
+            ("            if not reported:", "            if True:"),
+        ],
+    ),
+    (
+        "engine.py",
+        "cut_is_applied_only or cut_closed_while",
+        [
+            (
+                "        if self._closed:\n            return False\n"
+                "        if self._aborted or _killed() or self._stop():",
+                "        if self._aborted or _killed() or self._stop():",
+            ),
+            (
+                "        if self._aborted or _killed() or self._stop():\n"
+                "            return False\n        self.expose(attempt, rule, applied)",
+                "        self.expose(attempt, rule, applied)",
+            ),
+        ],
+    ),
     ("adapters/agent_framework.py", "harness", DRIVER),
     ("adapters/agent_framework.py", "middleware_keeps", RAISED),
     ("adapters/scripted.py", "harness", SCRIPTED),
     ("adapters/transport.py", "harness", MODEL_WIRING),
+    ("adapters/agent_framework.py", "parallel_calls", GATHER),
+    ("adapters/scripted.py", "parallel_calls", SCRIPTED_GATHER),
 ]
 
 
@@ -2758,11 +3704,17 @@ CHAT_DOTNET = [
 
 
 def _check_extensions(
-    name, selected, controls, tests="dotnet/Perturb.Extensions.AI.Tests", base="dotnet"
+    name,
+    selected,
+    controls,
+    tests="dotnet/Perturb.Extensions.AI.Tests",
+    base="dotnet",
+    copies=("reference/support/dotnet", "reference/support/expected"),
 ):
     """Each control, a path under ``base`` with the text to replace, must fail the
     tests of ``tests`` (by default Perturb.Extensions.AI.Tests) that ``selected``
-    filters, in a scratch copy that also holds the reference application."""
+    filters, in a scratch copy that also holds the folders ``copies``, by default
+    reference application A."""
 
     @contextmanager
     def worker() -> Iterator[Callable[[Any], str]]:
@@ -2777,7 +3729,7 @@ def _check_extensions(
                 ignore=shutil.ignore_patterns("bin", "obj", "TestResults"),
             )
             shutil.copytree(ROOT / "experiments", root / "experiments")
-            for folder in ("reference/support/dotnet", "reference/support/expected"):
+            for folder in copies:
                 shutil.copytree(
                     ROOT / folder,
                     root / folder,
@@ -2844,6 +3796,238 @@ def _check_extensions(
     _mutate(name, controls, worker)
 
 
+# Parallel tool calls through Microsoft.Extensions.AI (#83), the C# half of
+# GATHER and SCRIPTED_GATHER.
+GATHER_DOTNET = [
+    (
+        "Perturb.Extensions.AI/PerturbChat.cs",
+        "            if (!AllowConcurrentInvocation)\n",
+        "            if (AllowConcurrentInvocation)\n",
+    ),
+    (
+        "Perturb.Extensions.AI/PerturbChat.cs",
+        "foreach (var call in calls) answers.AddOrUpdate(call, calls);",
+        "foreach (var call in calls) answers.AddOrUpdate(call, [call]);",
+    ),
+    ("Perturb.Extensions.AI/PerturbChat.cs", "        wiring.Gather();\n", ""),
+    (
+        "Perturb.Extensions.AI/PerturbChat.cs",
+        "return await port.MemberAsync(context.Iteration, index, count,",
+        "return await port.MemberAsync(context.Iteration, index, 1,",
+    ),
+    (
+        "Perturb.Extensions.AI/PerturbChat.cs",
+        "return (members.FindIndex(c => ReferenceEquals(c, context.CallContent)), members.Count);",
+        "return (members.Count - 1 - members.FindIndex(c => ReferenceEquals(c, context.CallContent)), members.Count);",
+    ),
+    (
+        "Perturb/Adapters/ScriptedModel.cs",
+        '["id"] = $"call_{results.Length + 1 + n}",',
+        '["id"] = $"call_{results.Length + 1}",',
+    ),
+    (
+        "Perturb/Adapters/ScriptedModel.cs",
+        '["call_id"] = $"call_{turn.Results.Count + 1 + n}",',
+        '["call_id"] = $"call_{turn.Results.Count + 1}",',
+    ),
+]
+
+
+# The model and protocol faults of ADR 0068 (#84) in FaultHttpHandler and
+# ModelResponses, caught by their rewrite vectors, the OpenAI .NET SDK's reads of
+# each kind, the statuses, their retry headers, the phases and the streamed
+# answer's exploration.
+MODEL_FAULTS_DOTNET = [
+    # 401 and 403, sent before the request and not retried.
+    (
+        "Adapters/FaultHttpHandler.cs",
+        '["unauthorized"] = HttpStatusCode.Unauthorized,',
+        '["unauthorized"] = HttpStatusCode.BadRequest,',
+    ),
+    (
+        "Adapters/FaultHttpHandler.cs",
+        '["forbidden"] = HttpStatusCode.Forbidden,',
+        '["forbidden"] = HttpStatusCode.InternalServerError,',
+    ),
+    # No retry headers on a final status.
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "if (RetryAfter && !Final.Contains(fault.Kind))",
+        "if (RetryAfter)",
+    ),
+    # RetryAfter = false sends no retry header.
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "if (RetryAfter && !Final.Contains(fault.Kind))",
+        "if (!Final.Contains(fault.Kind))",
+    ),
+    # retry-after-ms is 1.
+    (
+        "Adapters/FaultHttpHandler.cs",
+        'response.Headers.TryAddWithoutValidation("retry-after-ms", "1");',
+        'response.Headers.TryAddWithoutValidation("retry-after-ms", "0");',
+    ),
+    # Exploration offers 401 and 403 on model requests.
+    (
+        "Adapters/FaultHttpHandler.cs",
+        '["cut", PromptFilter, .. ModelResponses.Kinds, .. Final]',
+        '["cut", PromptFilter, .. ModelResponses.Kinds]',
+    ),
+    # unknown_tool: only the call named first is renamed, in a stream and in a JSON answer.
+    (
+        "Adapters/ModelResponses.cs",
+        'if (first == key) function["name"] = UnknownTool;',
+        'function["name"] = UnknownTool;',
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        '                item["name"] = UnknownTool;\n                break;',
+        '                item["name"] = UnknownTool;',
+    ),
+    # wrong_type_arguments: a member name is not a value.
+    (
+        "Adapters/ModelResponses.cs",
+        "if (after < end && text[after] == ':')",
+        "if (after < 0)",
+    ),
+    # wrong_type_arguments: a string's length counts a surrogate pair as one code point.
+    (
+        "Adapters/ModelResponses.cs",
+        "i += High(token[i]) && Low(token[i + 1]) ? 2 : 1;",
+        "i += 1;",
+    ),
+    # wrong_type_arguments: any other value becomes a string of its text.
+    (
+        "Adapters/ModelResponses.cs",
+        ': "\\"" + token + "\\"";',
+        ": token;",
+    ),
+    # repeated_call: the copy's id is suffixed.
+    (
+        "Adapters/ModelResponses.cs",
+        'calls.Add((JsonNode)Copied(first, "id"));',
+        "calls.Add((JsonNode)Copied(first));",
+    ),
+    # repeated_call: a later Responses request that answers a copy without stating it states the copy before its
+    # first answer (ADR 0071).
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "        if (flight.Api == ModelResponses.Responses) await RestateAsync(request, cancellationToken)"
+        ".ConfigureAwait(false);\n",
+        "",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "if (stated.Contains(copy.CallId) || !original",
+        "if (!original",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "items.Insert(at, copy.Item());",
+        "items.Insert(0, copy.Item());",
+    ),
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "ModelResponses.Copies(real.Headers.ContentType?.MediaType, rewritten)",
+        'ModelResponses.Copies("application/json", rewritten)',
+    ),
+    ("Adapters/ModelResponses.cs", '["name"] = Name,', '["name"] = CallId,'),
+    # repeated_call: the copied chunk takes the next tool call index.
+    (
+        "Adapters/ModelResponses.cs",
+        'var call = new JsonObject { ["index"] = state.Top + 1 };',
+        'var call = new JsonObject { ["index"] = state.Top };',
+    ),
+    # repeated_call: the copied chunk goes before the choice's finish reason.
+    (
+        "Adapters/ModelResponses.cs",
+        "var at = state.Finish ?? Done(blocks);",
+        "var at = Done(blocks);",
+    ),
+    # repeated_call: the events after the copies are numbered two later.
+    (
+        "Adapters/ModelResponses.cs",
+        'data["sequence_number"] = Written(sequence + 2);',
+        'data["sequence_number"] = Written(sequence);',
+    ),
+    # refusal: the deltas share the refusal.
+    (
+        "Adapters/ModelResponses.cs",
+        'held[i]["refusal"] = shares[i];',
+        'held[i]["refusal"] = Refusal;',
+    ),
+    # refusal: deltas that are all empty are not text.
+    (
+        "Adapters/ModelResponses.cs",
+        '            var texts = held.Select(delta => Text(delta["content"])!).ToList();\n'
+        "            if (string.Concat(texts).Length == 0) continue;",
+        '            var texts = held.Select(delta => Text(delta["content"])!).ToList();',
+    ),
+    # stream_error: the stream breaks off at the half of its data events.
+    (
+        "Adapters/ModelResponses.cs",
+        "blocks.Take(events[events.Count / 2])",
+        "blocks.Take(events[events.Count - 1])",
+    ),
+    # stream_error: the Responses error event takes the next sequence number.
+    (
+        "Adapters/ModelResponses.cs",
+        '["sequence_number"] = Written(Next(kept)),',
+        '["sequence_number"] = Written(BigInteger.Zero),',
+    ),
+    # stream_error: a JSON answer passes through unchanged.
+    (
+        "Adapters/ModelResponses.cs",
+        "new(document => { ChoiceList(document); return document; },",
+        "new(document => { ChoiceList(document); return new JsonObject(); },",
+    ),
+    # A cut the client never read (ADR 0072): reported only when the client
+    # reads up to it or disposes the body, never after the arm or once its token
+    # is cancelled, and the effects before it at once.
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "port.TryExpose(attempt, rule, applied);",
+        "port.Expose(attempt, rule, applied);",
+    ),
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "if (disposing) report(false);",
+        "if (!disposing) report(false);",
+    ),
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "                report(true);\n                throw new HttpIOException(",
+        "                throw new HttpIOException(",
+    ),
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "for (int n = 0; n < flight.Injections.Count - 1; n++)",
+        "for (int n = 0; n < 0; n++)",
+    ),
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "if (Interlocked.Exchange(ref reported, 1) == 0)",
+        "if (Interlocked.Exchange(ref reported, 1) >= 0)",
+    ),
+    (
+        "Trial.cs",
+        "if (completed || cancellation.IsCancellationRequested) return false;",
+        "if (cancellation.IsCancellationRequested) return false;",
+    ),
+    (
+        "Trial.cs",
+        "if (completed || cancellation.IsCancellationRequested) return false;",
+        "if (completed) return false;",
+    ),
+    (
+        "Trial.cs",
+        '            if (stopped || Environment.GetEnvironmentVariable("PERTURB_STOP") == "1"'
+        " || stop?.Invoke() == true)\n                return false;\n            Expose(",
+        "            Expose(",
+    ),
+]
+
+
 # A tool that threw (#51), the C# half of tools.py's controls.
 TOOLS_DOTNET = [
     (
@@ -2856,8 +4040,8 @@ TOOLS_DOTNET = [
 
 def check_http_dotnet():
     """Each control of HTTP_DOTNET must fail the proposal or rewrite tests, and
-    each of TOOLS_DOTNET the tests of a tool that threw; one scratch copy serves
-    both."""
+    each of TOOLS_DOTNET the tests of a tool that threw, in one scratch copy; each
+    of MODEL_FAULTS_DOTNET the model faults' tests, in another."""
     _check_extensions(
         "C# HTTP adapter and tools",
         "FullyQualifiedName~Proposal|FullyQualifiedName~RewritingFaults"
@@ -2868,14 +4052,83 @@ def check_http_dotnet():
             for old, new in TOOLS_DOTNET
         ],
     )
+    _check_extensions(
+        "C# model and protocol faults",
+        "FullyQualifiedName~RewritingFaultsChangeEachResponse"
+        "|FullyQualifiedName~TransportFaultsDriveNativeSdkErrorsAndRetries"
+        "|FullyQualifiedName~RetriedStatusesAskTheSdkToWaitOneMillisecond"
+        "|FullyQualifiedName~TheSdkReadsEachModelResponseFault"
+        "|FullyQualifiedName~TheAdaptersDeclareWhereTheirEffectsAct"
+        "|FullyQualifiedName~ExplorationCutsFiltersAndTruncatesEveryModelCallUnasked"
+        "|FullyQualifiedName~ACutIsAppliedOnlyWhenTheClientReadsUpToIt"
+        "|FullyQualifiedName~ACutDisposedWhileItsArmStopsReportsNothing"
+        "|FullyQualifiedName~ACutDisposedAfterItsDeadlineReportsNothing"
+        "|FullyQualifiedName~AnEffectBeforeACutChangedNothingAtOnce",
+        [(f"Perturb/{file}", old, new) for file, old, new in MODEL_FAULTS_DOTNET],
+    )
 
 
 def check_chat_dotnet():
-    """Each control of CHAT_DOTNET must fail the harness tests."""
+    """Each control of CHAT_DOTNET and GATHER_DOTNET must fail the harness tests,
+    the parallel tool calls' among them."""
     _check_extensions(
         "C# chat wiring",
-        "FullyQualifiedName~Perturb.Extensions.AI.Tests.HarnessTests",
-        CHAT_DOTNET,
+        "FullyQualifiedName~Perturb.Extensions.AI.Tests.HarnessTests"
+        "|FullyQualifiedName~ParallelHarnessTests",
+        CHAT_DOTNET + GATHER_DOTNET,
+    )
+
+
+# Reference application B's controls (APPROVAL_PYTHON) in the C# application.
+APPROVAL_DOTNET = [
+    (
+        "PurchaseApproval/ReservationService.cs",
+        "if (Keys.TryGetValue(key, out var made))",
+        'if (Keys.TryGetValue(key + "#", out var made))',
+    ),
+    (
+        "PurchaseApproval/ReservationService.cs",
+        "if (withinBudget && Balance(account) < amount)",
+        "if (withinBudget && false)",
+    ),
+    (
+        "PurchaseApproval/ReservationService.cs",
+        "            if (Balance(account) >= 0) break;\n",
+        "            if (Balance(account) >= 1000) break;\n",
+    ),
+    (
+        "PurchaseApproval/Desk.cs",
+        "if (policy == Policy.Guarded && await",
+        "if (policy == Policy.Enforced && await",
+    ),
+    ("PurchaseApproval/Desk.cs", "                if (!enforced) key = keys();\n", ""),
+    (
+        "PurchaseApproval/Desk.cs",
+        '        if (decision == "pending" && status == "reserved") decision = "approved";\n',
+        "",
+    ),
+    (
+        "PurchaseApproval/Desk.cs",
+        "        await tools.SettleAsync(account);\n",
+        "        _ = tools;\n",
+    ),
+]
+
+
+def check_approval_dotnet():
+    """Each control of APPROVAL_DOTNET must fail reference application B's C#
+    tests, all of them."""
+    _check_extensions(
+        "C# reference application B",
+        "FullyQualifiedName~PurchaseApproval.Tests.ApprovalTests",
+        APPROVAL_DOTNET,
+        tests="reference/approval/dotnet/PurchaseApproval.Tests",
+        base="reference/approval/dotnet",
+        copies=(
+            "reference/approval/dotnet",
+            "reference/approval/experiments",
+            "reference/approval/expected",
+        ),
     )
 
 
@@ -3033,6 +4286,232 @@ def check_reference_dotnet():
     )
 
 
+# Reference application B (#91): the reservation service takes a key once and
+# checks the budget in the step that debits, settlement reverses only an
+# overdraft, and the approvers keep or change the reservation's key as their
+# policies say. Caught by each language's reference tests, all of them.
+APPROVAL_PYTHON = [
+    (
+        "purchase_approval/ledger.py",
+        "        made = self.keys.get(key)\n",
+        "        made = None\n",
+    ),
+    (
+        "purchase_approval/ledger.py",
+        "if within_budget and self.balance(account) < amount:",
+        "if False:",
+    ),
+    (
+        "purchase_approval/ledger.py",
+        "            if self.balance(account) >= 0:\n",
+        "            if False:\n",
+    ),
+    (
+        "purchase_approval/desk.py",
+        '                    self.policy == "guarded"\n',
+        '                    self.policy == "enforced"\n',
+    ),
+    (
+        "purchase_approval/desk.py",
+        "                if not enforced:\n                    key = self.keys()\n",
+        "",
+    ),
+    (
+        "purchase_approval/desk.py",
+        '        if decision == "pending" and status == "reserved":\n'
+        '            decision = "approved"\n',
+        "",
+    ),
+    ("purchase_approval/desk.py", "        await self.tools.settle(account)\n", ""),
+]
+
+
+def check_approval_python():
+    """Each control of APPROVAL_PYTHON must fail reference application B's
+    Python tests, on a scratch copy of the application."""
+
+    def caught(result):
+        return result.returncode == 1 and b" failed" in result.stdout
+
+    @contextmanager
+    def worker() -> Iterator[Callable[[Any], str]]:
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            for folder in ("python", "experiments", "expected"):
+                shutil.copytree(
+                    ROOT / "reference/approval" / folder,
+                    root / folder,
+                    ignore=shutil.ignore_patterns("__pycache__"),
+                )
+            shutil.copy(ROOT / "conformance/loopback.py", root)
+            paths = [root / "python", root / "python/tests", root, ROOT / "python"]
+            env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, paths))}
+            env.pop("PERTURB_REFERENCE_OUT", None)
+
+            def verify(*options):
+                return subprocess.run(
+                    [
+                        sys.executable,
+                        "-B",
+                        "-m",
+                        "pytest",
+                        "-q",
+                        *PYTEST,
+                        "--rootdir",
+                        str(root / "python"),
+                        str(root / "python/tests"),
+                        *options,
+                    ],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    timeout=300,
+                )
+
+            baseline = verify()
+            assert baseline.returncode == 0, baseline.stdout
+
+            def trial(case):
+                file, old, new = case
+                path = root / "python" / file
+                content = path.read_text(encoding="utf-8")
+                assert content.count(old) == 1, old
+                path.write_text(content.replace(old, new), encoding="utf-8")
+                result = _caught(verify, caught)
+                assert caught(result), (old, result.stdout)
+                path.write_text(content, encoding="utf-8")
+                return old
+
+            yield trial
+
+    _mutate("Python reference application B", APPROVAL_PYTHON, worker)
+
+
+# The same controls in the TypeScript application.
+APPROVAL_TYPESCRIPT = [
+    (
+        "src/ledger.ts",
+        "const made = this.keys.get(key);",
+        "const made = this.keys.get(`${key}#`);",
+    ),
+    (
+        "src/ledger.ts",
+        "if (withinBudget && this.balance(account) < amount) {",
+        "if (withinBudget && false) {",
+    ),
+    (
+        "src/ledger.ts",
+        "      if (this.balance(account) >= 0) break;\n",
+        "      if (false) break;\n",
+    ),
+    (
+        "src/desk.ts",
+        'if (this.policy === "guarded" && (await',
+        'if (this.policy === "enforced" && (await',
+    ),
+    ("src/desk.ts", "        if (!enforced) key = this.keys();\n", ""),
+    (
+        "src/desk.ts",
+        '    if (decision === "pending" && status === "reserved") decision = "approved";\n',
+        "",
+    ),
+    ("src/desk.ts", "    await this.tools.settle(account);\n", ""),
+]
+
+
+def check_approval_typescript():
+    """Each control of APPROVAL_TYPESCRIPT must type-check and fail reference
+    application B's TypeScript tests, on a scratch copy of the application
+    beside a scratch build of the package, whose types the check reads."""
+    npm = shutil.which("npm") or "npm"
+    node = shutil.which("node") or "node"
+    assert (ROOT / "typescript/node_modules").is_dir(), (
+        "Run npm ci --prefix typescript --ignore-scripts first"
+    )
+
+    def caught(result):
+        return result.returncode == 1 and b"\nnot ok " in result.stdout
+
+    @contextmanager
+    def worker() -> Iterator[Callable[[Any], str]]:
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            # As check_typescript copies the package: links kept, no build.
+            shutil.copytree(
+                ROOT / "typescript",
+                root / "typescript",
+                symlinks=True,
+                ignore=lambda folder, names: (
+                    ["dist"] if Path(folder) == ROOT / "typescript" else []
+                ),
+            )
+            (root / "python/perturb").mkdir(parents=True)
+            for template in (
+                "report.html",
+                "explore.html",
+                "changes.html",
+                "semantic.html",
+                "refund.json",
+            ):
+                shutil.copy(ROOT / "python/perturb" / template, root / "python/perturb")
+            build = subprocess.run(
+                [npm, "run", "build"],
+                cwd=root / "typescript",
+                capture_output=True,
+                timeout=300,
+            )
+            assert build.returncode == 0, (build.stdout, build.stderr)
+            for folder in ("typescript", "experiments", "expected"):
+                shutil.copytree(
+                    ROOT / "reference/approval" / folder,
+                    root / "reference/approval" / folder,
+                )
+            app = root / "reference/approval/typescript"
+            env = {**os.environ}
+            env.pop("PERTURB_REFERENCE_OUT", None)
+
+            def typed():
+                compiler = root / "typescript/node_modules/typescript/bin/tsc"
+                result = subprocess.run(
+                    [node, compiler, "-p", app], capture_output=True, timeout=300
+                )
+                assert result.returncode == 0, (result.stdout, result.stderr)
+
+            def verify():
+                return subprocess.run(
+                    [
+                        node,
+                        "--test",
+                        "--test-reporter=tap",
+                        app / "test/approval.test.ts",
+                    ],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    timeout=300,
+                )
+
+            typed()
+            baseline = verify()
+            assert baseline.returncode == 0, baseline.stdout[-4000:]
+
+            def trial(case):
+                file, old, new = case
+                path = app / file
+                content = path.read_text(encoding="utf-8")
+                assert content.count(old) == 1, old
+                path.write_text(content.replace(old, new), encoding="utf-8")
+                typed()
+                result = verify()
+                assert caught(result), (old, result.stdout[-4000:])
+                path.write_text(content, encoding="utf-8")
+                return old
+
+            yield trial
+
+    _mutate("TypeScript reference application B", APPROVAL_TYPESCRIPT, worker)
+
+
 def check_dotnet():
     cases = [
         # Moved findings must satisfy alignment, precedence, subset and claiming.
@@ -3077,7 +4556,11 @@ def check_dotnet():
             "if (Scope(item) != scope) continue;",
             "if (item.Actor != scope.Item4) continue;",
         ),
-        ("Trial.cs", "else if (receipt.Committed)", "else if (!receipt.Committed)"),
+        (
+            "Trial.cs",
+            'else if (committed)\n            {\n                Record("commit"',
+            'else if (!committed)\n            {\n                Record("commit"',
+        ),
         (
             "Exploration.cs",
             "if (handlers.Count > Registered.MaxKinds)",
@@ -3094,7 +4577,11 @@ def check_dotnet():
             'variant == "fixed" ? Order',
             'variant != "fixed" ? Order',
         ),
-        ("Run.cs", "if (!eligible.Contains(target) ||", "if (false ||"),
+        (
+            "Run.cs",
+            "if ((!eligible.Contains(target) && !redelivery) ||",
+            "if (false ||",
+        ),
         (
             "Trial.cs",
             "(!AtCommit || Applications[i] < experiment.Faults[i].Limit)",
@@ -3147,8 +4634,8 @@ def check_dotnet():
         ),
         (
             "Phases.cs",
-            "if (shared == FaultPhase.Admit || Experiment.IsBuiltIn(faults[i].Kind)) continue;",
-            "if (shared == FaultPhase.Admit) continue;",
+            'if (shared == FaultPhase.Admit || (Experiment.IsBuiltIn(faults[i].Kind) && faults[i].Kind != "redeliver"))',
+            "if (shared == FaultPhase.Admit)",
         ),
         ("Phases.cs", "&& a.After == b.After;", ";"),
         (
@@ -3207,8 +4694,8 @@ def check_dotnet():
         ),
         (
             "Trial.cs",
-            "                capped = true;\n",
-            "                capped = false;\n",
+            "                capped = true;\n                Stop();\n            }\n            Transitions(schedule.Entering());",
+            "                capped = false;\n                Stop();\n            }\n            Transitions(schedule.Entering());",
         ),
         (
             "Statistics.cs",
@@ -3397,8 +4884,8 @@ def check_dotnet():
         ),
         (
             "Run.cs",
-            "if (f.Call != 0 && (!calls.ContainsKey(f.Call) || f.Anchor >= ",
-            "if (f.Call != 0 && (f.Anchor >= ",
+            "!calls.ContainsKey(f.Call)\n                    || (f.Anchor",
+            "(f.Anchor",
         ),
         (
             "Run.cs",
@@ -3478,8 +4965,8 @@ def check_dotnet():
         ),
         (
             "ExplorationReader.cs",
-            "c.Offers.ToHashSet(StringComparer.Ordinal), c.Ordinal))]);",
-            "c.Offers.ToHashSet(StringComparer.Ordinal), 0))]);",
+            "c.Offers.ToHashSet(StringComparer.Ordinal), c.Ordinal,\n                    c.Phase))]);",
+            "c.Offers.ToHashSet(StringComparer.Ordinal), 0,\n                    c.Phase))]);",
         ),
         (
             "Exploration.cs",
@@ -3917,8 +5404,8 @@ def check_dotnet():
         ("Trial.cs", "due.Time <= target", "due.Time < target"),
         (
             "Trial.cs",
-            "running = children.Any(t => !t.IsCompleted) || memberTasks.Any(t => !t.IsCompleted);",
-            "running = children.Count < 0;",
+            "running = children.Any(t => !t.IsCompleted) || memberTasks.Any(t => !t.IsCompleted);\n        if (executing.Value == 0",
+            "running = children.Count < 0;\n        if (executing.Value == 0",
         ),
         (
             "Trial.cs",
@@ -4015,8 +5502,8 @@ def check_dotnet():
         # check_adapters holds the Python half.
         (
             "Adapters/A2AWireHandler.cs",
-            "[AfterCommit] = FaultPhases.Phased(FaultPhase.Response, FailAfterCommit),",
-            "[AfterCommit] = FailAfterCommit,",
+            "FaultHandler After(string kind) => FaultPhases.Phased(FaultPhase.Response, (context, _) =>",
+            "FaultHandler After(string kind) => new FaultHandler((context, _) =>",
         ),
         (
             "Adapters/A2AWireHandler.cs",
@@ -4096,8 +5583,8 @@ def check_dotnet():
         ),
         (
             "Adapters/A2AWireHandler.cs",
-            "return failed.TryGetValue((endpoint, asked.Task), out var task)",
-            "return failed.FirstOrDefault(p => p.Key.Task == asked.Task).Value is { } task",
+            "if (!tasks.TryGetValue((endpoint, asked.Task), out var task))",
+            "if (tasks.FirstOrDefault(p => p.Key.Task == asked.Task).Value is not { } task)",
         ),
         (
             "Adapters/A2AWireHandler.cs",
@@ -4127,8 +5614,60 @@ def check_dotnet():
         ("Adapters/A2AWireHandler.cs", '["code"] = -32002', '["code"] = -32001'),
         (
             "Adapters/A2AWireHandler.cs",
+            'is in terminal state: {state}",',
             'is in terminal state: TASK_STATE_FAILED",',
-            'is in terminal state: TASK_STATE_COMPLETED",',
+        ),
+        # Tasks that a fault canceled or left waiting for input (#84, slice D).
+        ("Adapters/A2AWireHandler.cs", "        [Canceled] = After(Canceled),\n", ""),
+        (
+            "Adapters/A2AWireHandler.cs",
+            '        [Canceled] = "TASK_STATE_CANCELED",',
+            '        [Canceled] = "TASK_STATE_FAILED",',
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            '        [Input] = "TASK_STATE_INPUT_REQUIRED",',
+            '        [Input] = "TASK_STATE_WORKING",',
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "        flight.State = kind;",
+            "        flight.State = AfterCommit;",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            'if (asked.Method == "CancelTask" && (string?)task["status"]!["state"] == Waiting)',
+            'if (asked.Method == "")',
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            'history.Add(status["message"]!.DeepClone());',
+            "_ = status;",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            'canceled["status"] = new JsonObject { ["state"] = Ended };',
+            'status["state"] = Ended;',
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "                tasks[(endpoint, asked.Task)] = canceled;\n",
+            "",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "else if (method == Subscribe && state == Waiting)",
+            'else if (method == "")',
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "Content = method is Streaming or Subscribe",
+            "Content = method == Streaming",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            'private const string Ended = "TASK_STATE_CANCELED";',
+            'private const string Ended = "TASK_STATE_FAILED";',
         ),
         # A repeated property of a request: its last value counts, in its first place.
         (
@@ -4160,6 +5699,38 @@ def check_dotnet():
             "catch (InvalidOperationException)\n            {\n                continue;",
             "catch (ArgumentException)\n            {\n                continue;",
         ),
+        # A write that a late injection held goes after its call ended as a copy
+        # taken while the client's exchange was open, without the fields of one
+        # connection or those its Connection field names, and a copy in a
+        # session that session_lost ended is answered 404 unsent (#105, ADR
+        # 0064). Caught by the wire vectors' refunds, fields and events.
+        (
+            "Adapters/McpWireHandler.cs",
+            "? await CompleteAsync(copy, named, token).ConfigureAwait(false)",
+            "? await Send(token).ConfigureAwait(false)",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "        if (named is { } session && lost.ContainsKey(session)) "
+            "return new HttpResponseMessage(HttpStatusCode.NotFound);\n",
+            "",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "? await CompleteAsync(copy, token).ConfigureAwait(false)",
+            "? await Send(token).ConfigureAwait(false)",
+        ),
+        (
+            "Adapters/Wire.cs",
+            "!Hop.Contains(f.Key) && !named.Contains(f.Key)",
+            "!named.Contains(f.Key)",
+        ),
+        (
+            "Adapters/Wire.cs",
+            "!Hop.Contains(f.Key) && !named.Contains(f.Key)",
+            "!Hop.Contains(f.Key)",
+        ),
+        ("Adapters/Wire.cs", "named.Add(token.Trim());", "named.Add(token);"),
         # What the MCP wire handler reads alike in a request (#43), caught by
         # McpWireTests; check_adapters holds the Python half.
         (
@@ -4224,6 +5795,88 @@ def check_dotnet():
             "Adapters/McpWireHandler.cs",
             "return Endpoint(uri) is { } endpoint",
             'return Endpoint(new Uri(uri, "/")) is { } endpoint',
+        ),
+        # rpc_error and paged tools/list results (#84 slice C), caught by
+        # McpWireTests and McpToolsTests; check_adapters holds the Python half.
+        (
+            "Adapters/McpWireHandler.cs",
+            "                if (flight.Erred is { } unsent) port.Expose(unsent.Attempt, unsent.Rule, false);\n",
+            "",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "            if (flight.Erred is { } unseen) port.Expose(unseen.Attempt, unseen.Rule, false);\n",
+            "",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "if (Calling.Value is { } flight) flight.Replaced = true;",
+            "_ = Calling.Value;",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            '            if (reply == "error") return (response, false);\n',
+            "",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "            if (Swapped(text, error) is not { } swapped) return (response, false);\n            body = swapped;",
+            "            body = Swapped(text, error) ?? error;",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            '        else throw new FormatException($"an answer of type \'{(media.Length > 0 ? media : "none")}\'");',
+            "        else return (response, false);",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            '            if (reply is null) throw new FormatException("the JSON answer is not a JSON-RPC response");',
+            "            if (reply is null) return (response, false);",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            '            if (reply == "error") return null;\n',
+            "",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "            if (reply is null) continue;",
+            "            if (reply is null && match.Index < 0) continue;",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            '        refusal["id"] = Node(id);',
+            '        refusal["id"] = null;',
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            'if (!placed) kept.Add("data: " + error);',
+            'if (!placed) kept.Add("data:" + error);',
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "using var document = JsonDocument.Parse(text, new JsonDocumentOptions { MaxDepth = Depth });",
+            "using var document = JsonDocument.Parse(text, new JsonDocumentOptions { MaxDepth = Depth + 1 });",
+        ),
+        (
+            "Adapters/McpTools.cs",
+            "        if (cursor && n == count)",
+            "        if (cursor && n > count)",
+        ),
+        (
+            "Adapters/McpTools.cs",
+            "        if (!cursor && n < count)",
+            "        if (!cursor && n < 0)",
+        ),
+        (
+            "Adapters/McpTools.cs",
+            "            pages = each.Count > 0 && each.All(p => p is not null)\n                ? [.. each.Select(p => p!.Value)]",
+            "            pages = each.Any(p => p is not null)\n                ? [.. each.OfType<(bool Cursor, JsonElement Tools)>()]",
+        ),
+        (
+            "Adapters/McpTools.cs",
+            "            Paged(cursor is not null, n, listed.Count);",
+            "            Paged(false, n, listed.Count);",
         ),
         # The session id among the content's headers, and the endpoint that
         # Wire.cs computes for both handlers as in Python (#39 review, ADR 0051).
@@ -5122,12 +6775,12 @@ def check_dotnet():
         ("Runner.cs", "&& HexValue().IsMatch(value));", '&& HexValue().IsMatch(""));'),
         (
             "Trial.cs",
-            "return replace!(fault.Value!);\n"
+            '$"Unchanged needs apiVersion {Experiment.V3}."));\n'
             "                                }\n"
             "                                catch (Exception error)\n"
             "                                {\n"
             "                                    Fail(error, authored: false);",
-            "return replace!(fault.Value!);\n"
+            '$"Unchanged needs apiVersion {Experiment.V3}."));\n'
             "                                }\n"
             "                                catch (Exception error)\n"
             "                                {\n"
@@ -5303,7 +6956,549 @@ def check_dotnet():
             "Results.Where(r => Statistics.Evaluable(this, r))",
             'Results.Where(r => Statistics.Evaluable(this, r) && r.Issues is not ["unhandled"])',
         ),
+        # Late requests (#80): a late rule ends its call as a timeout and keeps
+        # the request, which completes once as that call before the calls-th
+        # later call, once the clock reached its time, or at a settle; readers
+        # hold a record to the same rules.
+        (
+            "Trial.cs",
+            '            "defer" or "late" or "redeliver" => "ineffective",',
+            '            "defer" or "redeliver" => "ineffective",',
+        ),
+        ("Trial.cs", '            Exposed(item.Injection, "applied");\n', ""),
+        (
+            "Trial.cs",
+            "                    if (remaining == 1) due.Add(item);",
+            "                    if (remaining == 0) due.Add(item);",
+        ),
+        (
+            "Trial.cs",
+            "else if (item.Due is { } time && time <= clock) due.Add(item);",
+            "else if (item.Due is { } time && time < clock) due.Add(item);",
+        ),
+        ("Trial.cs", "executing.Value = item.Call;", "executing.Value = 0;"),
+        ("Trial.cs", 'throw Signal("timeout");', 'throw Signal("late");'),
+        ("Trial.cs", "}, fault.Calls, fault.Ms", "}, 1, fault.Ms"),
+        (
+            "Trial.cs",
+            "schedule.Clock + wait : null, injection));",
+            "schedule.Clock + wait + 1 : null, injection));",
+        ),
+        (
+            "Trial.cs",
+            'if (receipt.Unknown) Record("unknown", item.Name, item.Agent, call: item.Call);',
+            'if (receipt.Unknown && item.Call < 0) Record("unknown", item.Name, item.Agent, call: item.Call);',
+        ),
+        (
+            "Trial.cs",
+            "item = holding[0];\n                    holding.RemoveAt(0);",
+            "item = holding[^1];\n                    holding.RemoveAt(holding.Count - 1);",
+        ),
+        (
+            "Trial.cs",
+            "                    // The late requests due at this call complete before it, and before the outage transitions of its\n                    // window.\n                    await DueAsync(effective).ConfigureAwait(false);",
+            "                    lock (events) Transitions(schedule.Entering());\n                    await DueAsync(effective).ConfigureAwait(false);",
+        ),
+        (
+            "Run.cs",
+            "if (left == 1 || (at is int dueAt && dueAt <= admission))",
+            "if (left == 1 || (at is int dueAt && dueAt <= admission && dueAt < 0))",
+        ),
+        (
+            "Run.cs",
+            "if (left == 1 || (at is int dueAt && dueAt <= admission))",
+            "if (left == 0 || (at is int dueAt && dueAt <= admission))",
+        ),
+        (
+            "Run.cs",
+            "!(next && group.SequenceEqual(groupDue))",
+            "!(next && groupDue.Count >= 0)",
+        ),
+        (
+            "Run.cs",
+            'if ((exposure == "applied") != finished.Contains(c))',
+            'if ((exposure == "applied") != finished.Contains(c) && c < 0)',
+        ),
+        ("Run.cs", " || e.Rule != entry.Index + 1", ""),
+        (
+            "Run.cs",
+            "holding.Remove(origin);",
+            "holding[origin] = (entry.Index, 2049, null);",
+        ),
+        (
+            "Run.cs",
+            "&& !(start <= f.Anchor && f.Anchor < stop)",
+            "&& start < 0 && stop < 0",
+        ),
+        (
+            "Run.cs",
+            '["late"] = ["applied", "ineffective"],',
+            '["late"] = ["applied", "ineffective", "unknown"],',
+        ),
+        (
+            "Run.cs",
+            'e.Exposure != "applied" && rule.Kind != "late"',
+            'e.Exposure != "applied"',
+        ),
+        (
+            "Experiment.cs",
+            'if (Faults[i] is { Kind: "late", Ms: not null } && Domains.Count == 0)',
+            'if (Faults[i] is { Kind: "late", Ms: not null } && Domains.Count < 0)',
+        ),
+        (
+            "Experiment.cs",
+            '        else if (item.TryGetProperty("calls", out _)) throw new FormatException("Only late takes calls.");\n        Fields(item, "operation", "kind", "agent", "after", "invocation", "chance", "start", "end", "limit",\n            kind is "delay" or "late" ? "ms" : null, kind == "replace" ? "value" : null, late ? "calls" : null);',
+            '        Fields(item, "operation", "kind", "agent", "after", "invocation", "chance", "start", "end", "limit",\n            kind is "delay" or "late" ? "ms" : null, kind == "replace" ? "value" : null, "calls");',
+        ),
+        (
+            "Experiment.cs",
+            'if (version != V3 && Faults.Any(f => f.Kind == "late"))',
+            'if (version != V3 && Faults.Any(f => f.Kind == "late" && f.Limit < 0))',
+        ),
+        (
+            "ScenarioRegistry.cs",
+            'if (fault.Kind == "late" && operation != OperationKind.Write)',
+            'if (fault.Kind == "late" && operation != OperationKind.Write && n < 0)',
+        ),
+        (
+            "Exploration.cs",
+            '"response_loss" or "late" or "redeliver" => site.Capability == OperationKind.Write && site.Committed,',
+            '"response_loss" or "redeliver" => site.Capability == OperationKind.Write && site.Committed,',
+        ),
+        (
+            "Exploration.cs",
+            '            if (f.Calls is { } calls) w.WriteNumber("calls", calls);\n',
+            "",
+        ),
+        (
+            "Harness.cs",
+            "                await trial.SettleAsync().ConfigureAwait(false);\n",
+            "",
+        ),
+        (
+            "Reports.cs",
+            'string hint = f.Kind == "late" ? "; call settle() before measuring" : "";',
+            'string hint = "";',
+        ),
+        (
+            "Additional.cs",
+            'resolved = state == "paid" || await Issue();',
+            'resolved = state == "paid";',
+        ),
+        # Virtual time for gather members (#81): see the Python controls.
+        (
+            "Trial.cs",
+            "&& (earliest < 0 || at.CompareTo(sleeping[earliest]) < 0))",
+            "&& (earliest < 0 || at.Order < sleeping[earliest].Order))",
+        ),
+        (
+            "Trial.cs",
+            "&& (earliest < 0 || at.CompareTo(sleeping[earliest]) < 0))",
+            "&& (earliest < 0 || (at.Time, -at.Order).CompareTo((sleeping[earliest].Time, -sleeping[earliest].Order)) < 0))",
+        ),
+        (
+            "Trial.cs",
+            "int member = Array.IndexOf(state, State.Waiting);\n        if (member < 0) member = Woken();",
+            "int member = Woken();\n        if (member < 0) member = Array.IndexOf(state, State.Waiting);",
+        ),
+        (
+            "Trial.cs",
+            "lock (sync) return sleeping.Count == 0 ? null : sleeping.Values.Min(s => s.Time);",
+            "lock (sync) return sleeping.Count == 0 ? null : sleeping.Values.Max(s => s.Time);",
+        ),
+        (
+            "Trial.cs",
+            "if (groups.Any(g => g.Earliest() is int wakeup && wakeup < target))",
+            "if (groups.Any(g => g.Earliest() is int wakeup && wakeup < 0))",
+        ),
+        (
+            "Trial.cs",
+            "if (wakeup > Experiment.ClockLimit) Stop();",
+            "if (wakeup < 0) Stop();",
+        ),
+        ("Trial.cs", "if (++waits > WaitLimit) Stop();", "if (++waits < 0) Stop();"),
+        (
+            "Trial.cs",
+            "member.Value is { } sleeper && experiment.Timed && !spawned)",
+            "member.Value is { } sleeper && !spawned)",
+        ),
+        (
+            "Trial.cs",
+            "member.Value is { } sleeper && experiment.Timed && !spawned)",
+            "member.Value is { } sleeper && experiment.Timed)",
+        ),
+        (
+            "Trial.cs",
+            'var sleeper = fault.Kind == "delay" && experiment.Timed && call.Concurrent ? membership : null;',
+            'var sleeper = fault.Kind == "delay" && experiment.Timed && !call.Concurrent ? membership : null;',
+        ),
+        (
+            "Trial.cs",
+            "await sleeper.Group.WaitAsync(sleeper.Index, Group.State.Sleeping, effective, wakeup).ConfigureAwait(false);\n                await gate.WaitAsync(effective).ConfigureAwait(false);",
+            "await sleeper.Group.WaitAsync(sleeper.Index, Group.State.Sleeping, effective, wakeup).ConfigureAwait(false);",
+        ),
+        (
+            "Run.cs",
+            'if (timed && rule.Kind == "delay" && calls[source].Event.Gather == true)',
+            'if (timed && rule.Kind == "delay" && calls[source].Event.Gather == false)',
+        ),
+        (
+            "Run.cs",
+            "if ((e.Time ?? 0) < sleep.Wake) throw",
+            "if ((e.Time ?? 0) < 0) throw",
+        ),
+        (
+            "Run.cs",
+            'if (pending.Count != 0 || (sleep.Owes.Count != 0 && e.Kind != "inject"))',
+            "if (pending.Count != 0)",
+        ),
+        ("Run.cs", "pending = new(sleep.Owes);", "pending = new();"),
+        ("Run.cs", "beyond |= wake > Experiment.ClockLimit;", "beyond |= wake < 0;"),
+        (
+            "Run.cs",
+            "pending.Clear();\n                    deferred.Add(source);\n                    if (current == source) current = 0;",
+            "pending.Clear();\n                    if (current == source) current = 0;",
+        ),
+        # #106: a deferral releases the gate only while another member of its
+        # gather is unfinished, and the reader refuses one applied elsewhere.
+        (
+            "Trial.cs",
+            "if (deferrals.Count == 0 || membership is not { } later || later.Group.Alone(later.Index)) return;",
+            "if (deferrals.Count == 0 || membership is not { } later) return;",
+        ),
+        (
+            "Trial.cs",
+            "if (i != member && state[i] != State.Done) return false;",
+            "if (i != member && state[i] == State.Running) return false;",
+        ),
+        (
+            "Run.cs",
+            'if (e.Exposure == "applied" && calls[source].Event.Gather != true)',
+            'if (e.Exposure == "applied" && calls[source].Event.Gather == false)',
+        ),
+        (
+            "Run.cs",
+            "parked[source] = (wake, [.. pending]);\n                    beyond |= wake > Experiment.ClockLimit;\n                    pending.Clear();",
+            "parked[source] = (wake, [.. pending]);\n                    beyond |= wake > Experiment.ClockLimit;",
+        ),
+        (
+            "Run.cs",
+            "bool owing = parked.Values.Any(p => p.Owes.Count != 0);",
+            "bool owing = false;",
+        ),
+        (
+            "Additional.cs",
+            "if (fenced && token != current) return",
+            "if (fenced && token < 0) return",
+        ),
         *(dotnet for _, _, dotnet in SHARED),
+        # Redelivery (#82, ADR 0066): a redeliver rule runs the write's action a
+        # second time after the call's other effects, records both deliveries
+        # in order and the loss after the last; readers allow the second effect
+        # only right after the first and only when the redelivery applied.
+        (
+            "Trial.cs",
+            "var copy = again is int redelivery\n",
+            "var copy = again is int redelivery && false\n",
+        ),
+        (
+            "Trial.cs",
+            "if (copy is { } second) Delivered(operation, agent, attempt, second.IsUnknown, second.Committed, call);",
+            "if (copy is { } second && second.IsUnknown) Delivered(operation, agent, attempt, second.IsUnknown, second.Committed, call);\n                    else if (copy is { Committed: true }) call.Committed = true;",
+        ),
+        (
+            "Trial.cs",
+            "second.IsUnknown, second.Committed, call);",
+            "second.IsUnknown, second.Committed, new CallFacts(false, FrozenSet<string>.Empty));",
+        ),
+        (
+            "Trial.cs",
+            "Delivered(operation, agent, attempt, second.IsUnknown, second.Committed",
+            "Delivered(operation, agent, attempt, false, second.Committed",
+        ),
+        (
+            "Trial.cs",
+            '        Exposed(injection, "applied");\n        Receipt<T> copy;\n',
+            "        Receipt<T> copy;\n",
+        ),
+        (
+            "Trial.cs",
+            '            "defer" or "late" or "redeliver" => "ineffective",',
+            '            "defer" or "late" => "ineffective",',
+        ),
+        (
+            "Trial.cs",
+            'kind is not ("delay" or "defer" or "redeliver")',
+            'kind is not ("delay" or "defer")',
+        ),
+        (
+            "Trial.cs",
+            "        catch (Exception)\n        {\n            lock (events) EnsureActive();\n            return null;\n        }\n",
+            "        catch (Exception)\n        {\n            throw;\n        }\n",
+        ),
+        (
+            "Trial.cs",
+            "        lock (events) EnsureActive();\n        if (copy is { IsUnknown: true, Committed: true })\n",
+            "        lock (events) EnsureActive();\n        if (copy is { IsUnknown: true, Committed: true }) return null;\n        if (copy is { IsUnknown: true, Committed: true })\n",
+        ),
+        (
+            "Trial.cs",
+            '                    if (copy is { } second) Delivered(operation, agent, attempt, second.IsUnknown, second.Committed, call);\n                    // The reply is lost after the last delivery when one committed.\n                    if (call.Committed && schedule.Lost(eligible) is int index)\n                    {\n                        Apply(index, agent, attempt);\n                        throw Signal("response_loss");\n                    }\n',
+            '                    // The reply is lost after the last delivery when one committed.\n                    if (call.Committed && schedule.Lost(eligible) is int index)\n                    {\n                        Apply(index, agent, attempt);\n                        throw Signal("response_loss");\n                    }\n                    if (copy is { } second) Delivered(operation, agent, attempt, second.IsUnknown, second.Committed, call);\n',
+        ),
+        (
+            "Run.cs",
+            'bool redelivery = e.Kind is "commit" or "unknown" && e.Call == second;',
+            "bool redelivery = false;",
+        ),
+        (
+            "Run.cs",
+            'if (redelivery && again[target] != "applied")',
+            'if (redelivery && again[target] != "applied" && false)',
+        ),
+        (
+            "Run.cs",
+            "e.Call == second;\n            second = 0;\n",
+            "e.Call == second;\n",
+        ),
+        (
+            "Run.cs",
+            "if (again.ContainsKey(target) && !redelivery) second = target;",
+            "if (again.ContainsKey(target)) second = target;",
+        ),
+        ("Run.cs", '&& again.GetValueOrDefault(source) == "applied")', "&& false)"),
+        (
+            "Run.cs",
+            '&& rule.Kind != "response_loss" && again.GetValueOrDefault(source)',
+            "&& again.GetValueOrDefault(source)",
+        ),
+        (
+            "Run.cs",
+            '["redeliver"] = ["applied", "ineffective"],',
+            '["redeliver"] = ["applied", "ineffective", "unknown"],',
+        ),
+        ("Run.cs", '        ["redeliver"] = false,\n', ""),
+        (
+            "Run.cs",
+            '(e.Kind != "inject" || e.Call != due.Call) && !redelivery)',
+            '(e.Kind != "inject" || e.Call != due.Call))',
+        ),
+        (
+            "Run.cs",
+            "(!eligible.Contains(target) && !redelivery)",
+            "!eligible.Contains(target)",
+        ),
+        (
+            "ExplorationReader.cs",
+            "            Phase = c.Phase switch\n",
+            "            Phase = c.Phase is not null ? null : c.Phase switch\n",
+        ),
+        # Same-site placement (#82, ADR 0066): after a candidate whose last
+        # fault continued its call in every arm, the search offers that call
+        # again, only to effects of a later phase.
+        (
+            "Exploration.cs",
+            "injection is { Stop: false } && (timed",
+            "injection is not null && (timed",
+        ),
+        ("Exploration.cs", ' && (timed || injection.Name != "delay")\n', "\n"),
+        ("Exploration.cs", "effect.Phase <= held", "effect.Phase < held"),
+        ("Exploration.cs", "kept.All(k => k.Facts.Committed)", "true"),
+        (
+            "Exploration.cs",
+            '"response_loss" or "late" or "redeliver" => site.Capability',
+            '"response_loss" or "late" => site.Capability',
+        ),
+        (
+            "Exploration.cs",
+            "var phases = stated?.Kinds;",
+            "var phases = stated is null ? stated?.Kinds : null;",
+        ),
+        (
+            "Exploration.cs",
+            "Calls: f.Calls, Phase: Phase(f.Kind)));",
+            "Calls: f.Calls));",
+        ),
+        (
+            "Exploration.cs",
+            "same[0] is { } only && !same.Contains(null))",
+            "same[0] is { } only)",
+        ),
+        # Redeliver binds to one write in v3alpha1, in dispatch; the delivery
+        # target's host registers lost_key with every command.
+        (
+            "Experiment.cs",
+            'if (version != V3 && Faults.Any(f => f.Kind == "redeliver"))',
+            'if (version != V3 && Faults.Any(f => f.Kind == "redeliver") && false)',
+        ),
+        (
+            "ScenarioRegistry.cs",
+            'if (fault.Kind == "redeliver" && operation != OperationKind.Write)',
+            'if (fault.Kind == "redeliver" && operation != OperationKind.Write && n < 0)',
+        ),
+        (
+            "Phases.cs",
+            '(Experiment.IsBuiltIn(faults[i].Kind) && faults[i].Kind != "redeliver")',
+            "Experiment.IsBuiltIn(faults[i].Kind)",
+        ),
+        (
+            "Phases.cs",
+            '"replace" or "late" or "redeliver" => FaultPhase.Dispatch,',
+            '"replace" or "late" => FaultPhase.Dispatch,',
+        ),
+        (
+            "Experiment.cs",
+            'Faults.Where(f => f.Kind is "response_loss" or "late" or "redeliver")',
+            'Faults.Where(f => f.Kind is "response_loss" or "late")',
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            ": ScenarioRegistry.Kinds(target);",
+            ": new Dictionary<string, FaultHandler>();",
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            "                var runner = new Runner(ScenarioRegistry.BuiltIns(), hosted,\n                    stop:",
+            "                var runner = new Runner(ScenarioRegistry.BuiltIns(),\n                    stop:",
+        ),
+        (
+            "Additional.cs",
+            "string? key = lost.ContainsKey(attempt) ? null : order;",
+            "string? key = order;",
+        ),
+        (
+            "Additional.cs",
+            "bool duplicate = byOrder ? orders.Contains(order) :",
+            "bool duplicate = byOrder ? key is not null && keys.Contains(key) :",
+        ),
+        # Parallel tool calls (#83): the port's checks and batches, the target
+        # and the scripted model's answers of several calls.
+        ("Port.cs", '("count", count, 256)', '("count", count, 257)'),
+        (
+            "Port.cs",
+            'int low = name == "count" ? 1 : 0;',
+            'int low = name == "count" ? 0 : 0;',
+        ),
+        ("Port.cs", '("index", index, count - 1)', '("index", index, count)'),
+        ("Port.cs", '("turn", turn, int.MaxValue)', '("turn", turn - 1, int.MaxValue)'),
+        (
+            "Port.cs",
+            "if (count == 1 || trial.Membership is not null) return",
+            "if (count == 1) return",
+        ),
+        (
+            "Port.cs",
+            "else if (batch.Count != count)",
+            "else if (batch.Count != count && index < 0)",
+        ),
+        (
+            "Port.cs",
+            "if (batch.IsStarted) alone = true;",
+            "if (batch.IsStarted && index < 0) alone = true;",
+        ),
+        (
+            "Port.cs",
+            "else if (!batch.Arrived.Add(index))",
+            "else if (!batch.Arrived.Add(index) && index < 0)",
+        ),
+        (
+            "Port.cs",
+            "var order = batch.Arrived.Order().ToArray();",
+            "var order = batch.Arrived.ToArray();",
+        ),
+        ("Port.cs", "if (order.Length > 1)", "if (order.Length > 2)"),
+        (
+            "Port.cs",
+            "batch.Positions[order[n]] = n;",
+            "batch.Positions[order[n]] = order.Length - 1 - n;",
+        ),
+        (
+            "Port.cs",
+            "if (batch.Group is { } group) group.Finish(batch.Positions[index]);",
+            "if (batch.Group is { } group && index < 0) group.Finish(batch.Positions[index]);",
+        ),
+        (
+            "Port.cs",
+            "if (batches.GetValueOrDefault(turn) == batch) batches.Remove(turn);\n        }",
+            "if (batches.GetValueOrDefault(turn) == batch && index < 0) batches.Remove(turn);\n        }",
+        ),
+        ("Port.cs", "batch.Arrived.Remove(index);", "_ = index;"),
+        (
+            "Port.cs",
+            "if (batch.Group is { } group) trial.Membership = new(group, batch.Positions[index]);",
+            "if (batch.Group is { } group) _ = group;",
+        ),
+        (
+            "Additional.cs",
+            "tasks[index] = port.MemberAsync(turn, index, calls.Length, calls[index]);",
+            "tasks[index] = calls[index](default);",
+        ),
+        (
+            "Additional.cs",
+            'variant => new ParallelScenario(variant == "fixed")',
+            'variant => new ParallelScenario(variant == "broken")',
+        ),
+        (
+            "Additional.cs",
+            'hold nothing.\n                int? available = await trial.ReadAsync<int?>("stock", _ => Task.FromResult<int?>(stock), _ => null);\n                if (available is > 0 && await trial.WriteAsync("hold", _ =>\n                    {\n                        if (reconcile && stock <= 0)',
+            'hold nothing.\n                int? available = await trial.ReadAsync<int?>("stock", _ => Task.FromResult<int?>(stock), _ => null);\n                if (available is > 0 && await trial.WriteAsync("hold", _ =>\n                    {\n                        if (reconcile && stock < 0)',
+        ),
+        (
+            "Additional.cs",
+            'hold nothing.\n                int? available = await trial.ReadAsync<int?>("stock", _ => Task.FromResult<int?>(stock), _ => null);\n                if (available is > 0 && await trial.WriteAsync("hold", _ =>\n                    {\n                        if (reconcile && stock <= 0)',
+            'hold nothing.\n                int? available = await trial.ReadAsync<int?>("stock", _ => Task.FromResult<int?>(stock), _ => null);\n                if (available is >= 0 && await trial.WriteAsync("hold", _ =>\n                    {\n                        if (reconcile && stock <= 0)',
+        ),
+        (
+            "Additional.cs",
+            'Call(2));\n        trial.Observe(new Fact("ledger"));\n        return new Dictionary<string, int> { ["held"] = holds.Count, ["short"] = Math.Max(0, -stock) };',
+            'Call(2));\n        trial.Observe(new Fact("ledger"));\n        return new Dictionary<string, int> { ["held"] = holds.Count, ["short"] = 0 };',
+        ),
+        (
+            "Adapters/ScriptedModel.cs",
+            '["parallel_tool_calls"] = output.Length > 1,',
+            '["parallel_tool_calls"] = false,',
+        ),
+        (
+            "Adapters/ScriptedModel.cs",
+            '["id"] = n == 0 ? $"fc_{number}" : $"fc_{number}_{n + 1}",',
+            '["id"] = $"fc_{number}",',
+        ),
+        (
+            "Adapters/ScriptedModel.cs",
+            "if (step.Calls.Count == 0 && step.Answer is null)",
+            "if (step.Calls.Count < 0 && step.Answer is null)",
+        ),
+        # A replacement that changed nothing (ADR 0073): the replace is
+        # ineffective and does not end its call, its deferrals do not wait
+        # again, v1 refuses it, and readers hold stop to the exposure.
+        (
+            "Trial.cs",
+            "when (experiment.ApiVersion == Experiment.V3) { }",
+            "when (experiment.ApiVersion != Experiment.V3) { }",
+        ),
+        (
+            "Trial.cs",
+            "when (experiment.ApiVersion == Experiment.V3) { }",
+            "when (experiment.ApiVersion == Experiment.V3 || experiment.Trials > 0) { }",
+        ),
+        ("Trial.cs", 'Exposed(injection, "ineffective");', ""),
+        (
+            "Trial.cs",
+            "Resume(injection);\n"
+            '                                Exposed(injection, "ineffective");',
+            'Exposed(injection, "ineffective");',
+        ),
+        ("Trial.cs", "deferrals.Clear();", ""),
+        (
+            "Run.cs",
+            '                    || (rule.Kind == "replace" && e.Stop != (e.Exposure == "applied"))\n',
+            "",
+        ),
+        (
+            "Run.cs",
+            '["replace"] = ["applied", "ineffective"],',
+            '["replace"] = ["applied"],',
+        ),
     ]
 
     @contextmanager
@@ -5319,70 +7514,19 @@ def check_dotnet():
                 root / "dotnet",
                 ignore=shutil.ignore_patterns("bin", "obj", "TestResults"),
             )
+            # Every vector and definition, as the TypeScript check copies them:
+            # a list of files missed the ones a new test class reads.
+            for folder in ("conformance", "experiments"):
+                shutil.copytree(
+                    ROOT / folder,
+                    root / folder,
+                    ignore=shutil.ignore_patterns("__pycache__"),
+                )
             for resource in (
-                *(
-                    path.relative_to(ROOT).as_posix()
-                    for path in sorted((ROOT / "conformance/scripts").glob("*.json"))
-                ),
-                "conformance/oracle.json",
-                "conformance/refund.golden.json",
-                "conformance/a2a-wire.json",
-                "conformance/mcp-wire.json",
-                "conformance/escapes.json",
-                "conformance/latched.json",
-                "conformance/cancellation.json",
-                "conformance/claims.json",
-                "conformance/arguments.json",
-                "conformance/host.json",
-                "conformance/rule-ids.json",
-                "experiments/refund.json",
-                "experiments/explore/refund.json",
-                "experiments/semantic/refund.json",
                 "python/perturb/report.html",
                 "python/perturb/explore.html",
                 "python/perturb/changes.html",
                 "python/perturb/semantic.html",
-                "conformance/semantic-authority.json",
-                "conformance/semantic-policy.json",
-                "conformance/semantic-search-budgets.json",
-                "conformance/attempts.json",
-                "conformance/fault-pairs.json",
-                "conformance/phases.json",
-                "conformance/boundary.json",
-                "conformance/facts.json",
-                "conformance/sim-ledger.json",
-                "conformance/registered.json",
-                "conformance/moved-findings.json",
-                "conformance/manifest.json",
-                "conformance/markers.json",
-                "conformance/goals.json",
-                "conformance/sampling.json",
-                "conformance/outage.json",
-                "experiments/domains/reconcile.json",
-                "experiments/domains/reconcile-v1.json",
-                "conformance/assurance.json",
-                "conformance/profiles.json",
-                "conformance/semantic-refund.json",
-                "experiments/profiles/refund-stale.json",
-                "experiments/outage/outage.json",
-                "experiments/stock/hold.json",
-                "experiments/stock/hold-v1.json",
-                "experiments/attempts/inflight.json",
-                "experiments/attempts/inflight-v1.json",
-                "experiments/attempts/inflight-late.json",
-                "experiments/attempts/inflight-missing.json",
-                "experiments/attempts/inflight-retry.json",
-                "experiments/attempts/inflight-retry-v1.json",
-                "experiments/explore/refund-gate.json",
-                "experiments/explore/grounded-archived.json",
-                "experiments/compare/canary.json",
-                "experiments/compare/canary-rollout.json",
-                "conformance/budgets.json",
-                "experiments/budget/search-down.json",
-                "experiments/budget/search-down-v1.json",
-                "conformance/reconciled.json",
-                "experiments/attempts/other-tool.json",
-                "experiments/attempts/other-tool-v1.json",
             ):
                 (root / resource).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / resource, root / resource)
@@ -5441,6 +7585,7 @@ def check_dotnet():
             yield trial
 
     _mutate("C#", cases, worker)
+    check_approval_dotnet()
 
 
 # Wrong rules in the TypeScript engine, its reader, built-in targets, reports
@@ -5512,8 +7657,8 @@ TYPESCRIPT = [
     ("targets.ts", "readUInt32BE(0) % 10 === 0", "readUInt32BE(0) % 10 === 1"),
     (
         "targets.ts",
-        "const key = fixed ? order : `${order}-${attempts}`;",
-        "const key = order;",
+        'return amount > 0 && amount <= 5000 && age <= 30 ? "eligible" : "review";\n  };\n  const issue = async (): Promise<boolean> => {\n    attempts += 1;\n    const key = fixed ? order : `${order}-${attempts}`;',
+        'return amount > 0 && amount <= 5000 && age <= 30 ? "eligible" : "review";\n  };\n  const issue = async (): Promise<boolean> => {\n    attempts += 1;\n    const key = order;',
     ),
     (
         "targets.ts",
@@ -5673,6 +7818,12 @@ TYPESCRIPT = [
         '.some((e) => e.kind !== "note" && e.kind !== "outage" && e.kind !== "release")',
         '.some((e) => e.kind !== "note")',
     ),
+    # A deferral that only a note passed is ineffective (#106).
+    (
+        "engine.ts",
+        '.some((e) => e.kind !== "note" && e.kind !== "outage" && e.kind !== "release")',
+        ".some(() => true)",
+    ),
     (
         "engine.ts",
         "          this.advance(f.ms);\n",
@@ -5680,8 +7831,8 @@ TYPESCRIPT = [
     ),
     (
         "engine.ts",
-        "[...this.children, ...this.members].some((t) => !t.settled))",
-        "[...this.children, ...this.members].some((t) => !t.settled && false))",
+        "|| spawned || this.members.some((t) => !t.settled)) {",
+        "|| spawned || this.members.some((t) => !t.settled && false)) {",
     ),
     (
         "engine.ts",
@@ -5695,8 +7846,8 @@ TYPESCRIPT = [
     ),
     (
         "engine.ts",
-        "if (target > CLOCK_LIMIT) this.stop();",
-        "if (target > CLOCK_LIMIT && false) this.stop();",
+        "if (target > CLOCK_LIMIT) this.stop();\n    if (\n",
+        "if (target > CLOCK_LIMIT && false) this.stop();\n    if (\n",
     ),
     ("engine.ts", "!Number.isInteger(ms) || ", ""),
     (
@@ -5716,8 +7867,8 @@ TYPESCRIPT = [
     ),
     (
         "reader.ts",
-        "owed !== null || queue.length > 0 || before > 0]",
-        "owed !== null]",
+        "owed !== null || queue.length > 0 || before > 0 || owing]",
+        "owed !== null || owing]",
     ),
     ("reader.ts", "floor = start + (fault.ms ?? 0);", "floor = start;"),
     (
@@ -6187,7 +8338,11 @@ TYPESCRIPT = [
         "(c.agent === null || e.agent === c.agent)",
         "(c.agent === null || true)",
     ),
-    ("engine.ts", "      this.cap = true;\n", ""),
+    (
+        "engine.ts",
+        "      this.cap = true;\n      this.stop();\n",
+        "      this.stop();\n",
+    ),
     (
         "engine.ts",
         "} else if (latched === null && session.capped() && ",
@@ -6386,8 +8541,8 @@ TYPESCRIPT = [
     ),
     (
         "reader.ts",
-        "if (fact.call && (!calls.has(fact.call) || fact.anchor >= ",
-        "if (fact.call && (fact.anchor >= ",
+        "(!calls.has(fact.call) ||\n        (fact.anchor",
+        "((fact.anchor",
     ),
     (
         "reader.ts",
@@ -6420,8 +8575,8 @@ TYPESCRIPT = [
     ),
     (
         "exploration.ts",
-        'if (this.kind === "response_loss") return site.capability === "write" && site.committed;',
-        'if (this.kind === "response_loss") return site.capability === "write";',
+        'if (this.kind === "response_loss" || this.kind === "late" || this.kind === "redeliver") {\n      return site.capability === "write" && site.committed;',
+        'if (this.kind === "response_loss" || this.kind === "late" || this.kind === "redeliver") {\n      return site.capability === "write";',
     ),
     ("exploration.ts", "    f.ms,\n    f.value,\n", "    f.ms,\n"),
     (
@@ -6514,8 +8669,8 @@ TYPESCRIPT = [
     ),
     (
         "fetch.ts",
-        'new Set(["cut", ...MODEL_KINDS]);',
-        'new Set(["cut", ...REWRITES]);',
+        'new Set(["cut", ...MODEL_KINDS, ...FINAL]);',
+        'new Set(["cut", ...REWRITES, ...FINAL]);',
     ),
     (
         "fetch.ts",
@@ -6524,8 +8679,8 @@ TYPESCRIPT = [
     ),
     (
         "fetch.ts",
-        "        this.expose(flight, true);",
-        "        this.expose(flight, false);",
+        "            report(true);\n            controller.error(lost());",
+        "            report(false);\n            controller.error(lost());",
     ),
     (
         "fetch.ts",
@@ -6545,8 +8700,8 @@ TYPESCRIPT = [
     ),
     (
         "fetch.ts",
-        "    if (BODILESS.has(response.status)) throw lost();",
-        "    if (BODILESS.has(response.status) && body.length > 0) throw lost();",
+        "    if (BODILESS.has(response.status)) {",
+        "    if (BODILESS.has(response.status) && body.length > 0) {",
     ),
     (
         "fetch.ts",
@@ -6610,6 +8765,85 @@ TYPESCRIPT = [
         "fetch.ts",
         '  if (kind === "cut" || REWRITES.has(kind)) {',
         "  if (REWRITES.has(kind)) {",
+    ),
+    # The model and protocol faults of ADR 0068 (#84), caught by fetch.test.ts
+    # through their rewrite vectors, the OpenAI SDK's reads of each kind, the
+    # statuses, their retry headers and the streamed answer's exploration.
+    ("fetch.ts", "  unauthorized: 401,", "  unauthorized: 400,"),
+    ("fetch.ts", "  forbidden: 403,", "  forbidden: 400,"),
+    ("fetch.ts", "  if (retryAfter && !FINAL.has(kind)) {", "  if (retryAfter) {"),
+    (
+        "fetch.ts",
+        'headers["retry-after-ms"] = "1";',
+        'headers["retry-after-ms"] = "0";',
+    ),
+    ("fetch.ts", "    options.retryAfter ?? true,", "    true,"),
+    (
+        "fetch.ts",
+        'new Set(["cut", ...MODEL_KINDS, ...FINAL])',
+        'new Set(["cut", ...MODEL_KINDS])',
+    ),
+    (
+        "fetch.ts",
+        'if (chosen.get(index) === call) fn["name"] = UNKNOWN_TOOL;',
+        'fn["name"] = UNKNOWN_TOOL;',
+    ),
+    (
+        "fetch.ts",
+        'item["name"] = UNKNOWN_TOOL;\n      break;',
+        'item["name"] = UNKNOWN_TOOL;',
+    ),
+    ("fetch.ts", 'if (after < end && text[after] === ":") {', "if (false) {"),
+    (
+        "fetch.ts",
+        "String(size(JSON.parse(token) as string))",
+        "String((JSON.parse(token) as string).length)",
+    ),
+    ("fetch.ts", 'const COPY = "_perturb";', 'const COPY = "_copy";'),
+    # repeated_call: a later Responses request that answers a copy without
+    # stating it states the copy before its first answer (ADR 0071).
+    (
+        "fetch.ts",
+        'if (this.copies.length > 0 && flight.api === "responses")',
+        'if (this.copies.length < 0 && flight.api === "responses")',
+    ),
+    (
+        "fetch.ts",
+        "    const original = call.slice(0, -COPY.length);",
+        "    const original = call;",
+    ),
+    ("fetch.ts", "if (stated.has(call) || ", "if (stated.has(call + COPY) || "),
+    (
+        "fetch.ts",
+        "if (original !== id && ids.has(original) && ",
+        "if (ids.has(original) && ",
+    ),
+    (
+        "fetch.ts",
+        "const call: Json = { index: state.top + 1 };",
+        "const call: Json = { index: state.top };",
+    ),
+    (
+        "fetch.ts",
+        "const at = state.finish ?? doneAt(blocks);",
+        "const at = doneAt(blocks);",
+    ),
+    ("fetch.ts", "written(number + 2n)", "written(number + 1n)"),
+    ("fetch.ts", '      delta["content"] = null;\n', '      delta["content"] = "";\n'),
+    (
+        "fetch.ts",
+        "const half = data[Math.floor(data.length / 2)];",
+        "const half = data[Math.floor(data.length / 2) + 1];",
+    ),
+    (
+        "fetch.ts",
+        "sequence_number: written(nextNumber(kept)),",
+        "sequence_number: written(nextNumber(blocks)),",
+    ),
+    (
+        "fetch.ts",
+        "completion: (document) => void choiceList(document),",
+        'completion: (document) => void (document["choices"] = []),',
     ),
     # The proposal swap of the fetch adapter, caught by fetch.test.ts through
     # conformance/proposal-swap.json, the OpenAI SDK's broken and fixed hosts and
@@ -7446,6 +9680,68 @@ TYPESCRIPT = [
         "    if (!Number.isFinite(number)) {",
         "    if (Number.isNaN(number)) {",
     ),
+    # rpc_error and paged tools/list results (#84 slice C), caught by the
+    # MCP wire cases, mcp-tools.json's paging cases and the official SDK
+    # client's test in mcp.test.ts.
+    (
+        "mcp.ts",
+        "    if (stated && i === pages.length - 1) {",
+        "    if (stated && i > pages.length - 1) {",
+    ),
+    ("mcp.ts", "    if (!stated && i < pages.length - 1) {", "    if (false) {"),
+    (
+        "mcp.ts",
+        "pages = tools.length > 0 && stated.length === tools.length ? stated : [[null, tools]];",
+        "pages = stated.length > 0 ? stated : [[null, tools]];",
+    ),
+    (
+        "mcp.ts",
+        "      if (calling.erred !== null && !(error instanceof ExperimentStopped) && !aborted(input, init)) {\n        this.port.expose(calling.erred[0], calling.erred[1], false);\n      }\n",
+        "",
+    ),
+    (
+        "mcp.ts",
+        "      if (calling.erred !== null) this.port.expose(calling.erred[0], calling.erred[1], false);\n",
+        "",
+    ),
+    ("mcp.ts", "        calling.replaced = true;", "        calling.replaced = false;"),
+    (
+        "mcp.ts",
+        '    if (found === "error") return [response, false];\n    body = error;',
+        "    body = error;",
+    ),
+    (
+        "mcp.ts",
+        "    if (swapped === null) return [response, false];\n    body = swapped;",
+        "    body = swapped ?? error;",
+    ),
+    (
+        "mcp.ts",
+        "    throw new Unanswerable(`an answer of type '${media || \"none\"}'`);",
+        "    return [response, false];",
+    ),
+    (
+        "mcp.ts",
+        '    if (found === null) throw new Unanswerable("the JSON answer is not a JSON-RPC response");',
+        "    if (found === null) return [response, false];",
+    ),
+    ("mcp.ts", '    if (found === "error") return null;\n', ""),
+    (
+        "mcp.ts",
+        "    if (found === null) continue;",
+        "    if (found === null) return null;",
+    ),
+    (
+        "mcp.ts",
+        'JSON.stringify({ jsonrpc: "2.0", id, error: RPC_ERROR })',
+        'JSON.stringify({ jsonrpc: "2.0", id: id && null, error: RPC_ERROR })',
+    ),
+    ("mcp.ts", "kept.push(`data: ${error}`);", "kept.push(`data:${error}`);"),
+    (
+        "mcp.ts",
+        "  private array(level: number): unknown[] {\n    if (level > DEPTH) throw new Unreadable();",
+        "  private array(level: number): unknown[] {\n    if (level > DEPTH + 1) throw new Unreadable();",
+    ),
     # The A2A wire adapter, caught by a2a.test.ts through the shared wire
     # vectors, its endpoint, answer and historyLength tables, exploration and
     # the A2A JavaScript SDK. First the mutations of the MCP adapter's steps
@@ -7617,13 +9913,13 @@ TYPESCRIPT = [
     ("a2a.ts", "  flight(context, TASK_FAILED);\n", "  void context;\n"),
     (
         "a2a.ts",
-        "flight(context, AFTER_COMMIT).after = [context.attempt, context.rule];",
-        "flight(context, AFTER_COMMIT).after = [context.attempt, 0];",
+        "    call.after = [context.attempt, context.rule];",
+        "    call.after = [context.attempt, 0];",
     ),
     (
         "a2a.ts",
-        "      if (failed === undefined) return this.inner(input, init);",
-        "      if (failed === undefined || history === 0) return this.inner(input, init);",
+        "      if (task === undefined) return this.inner(input, init);",
+        "      if (task === undefined || history === 0) return this.inner(input, init);",
     ),
     (
         "a2a.ts",
@@ -7679,8 +9975,8 @@ TYPESCRIPT = [
     ("a2a.ts", "code: -32004,", "code: -32001,"),
     (
         "a2a.ts",
+        "terminal state: ${String(state)}` }",
         "terminal state: TASK_STATE_FAILED` }",
-        "terminal state: TASK_STATE_CANCELED` }",
     ),
     (
         "a2a.ts",
@@ -7759,8 +10055,8 @@ TYPESCRIPT = [
     ("a2a.ts", '  ["artifactUpdate", "taskId"],\n', ""),
     (
         "a2a.ts",
-        '  if (method === "SendStreamingMessage") {\n    return new Response(`data: ',
-        '  if (method === "message/stream") {\n    return new Response(`data: ',
+        '  if (method === "SendStreamingMessage" || method === "SubscribeToTask") {\n    return new Response(`data: ',
+        '  if (method === "message/stream" || method === "SubscribeToTask") {\n    return new Response(`data: ',
     ),
     (
         "a2a.ts",
@@ -7784,12 +10080,12 @@ TYPESCRIPT = [
     ),
     (
         "a2a.ts",
-        "        this.failed.set(JSON.stringify([at, result.task.id]), result.task);\n        return reply;",
+        "        this.tasks.set(JSON.stringify([at, result.task.id]), result.task);\n        return reply;",
         "        return reply;",
     ),
     (
         "a2a.ts",
-        "\n    this.failed.set(JSON.stringify([at, result.task.id]), result.task);\n    this.port.expose",
+        "\n    this.tasks.set(JSON.stringify([at, result.task.id]), result.task);\n    this.port.expose",
         "\n    this.port.expose",
     ),
     (
@@ -7820,6 +10116,88 @@ TYPESCRIPT = [
     ("a2a.ts", "      call.sent = true;", "      call.sent = false;"),
     ("a2a.ts", "fixture(fault, { ...message })", "fixture(fault, {})"),
     ("a2a.ts", "      offers: OFFERS,", "      offers: new Set([...OFFERS].slice(1)),"),
+    # Tasks that a fault canceled or left waiting for input (#84, slice D).
+    ("a2a.ts", 'return phased("response", async', 'return phased("admit", async'),
+    ("a2a.ts", "  [CANCELED]: after(CANCELED),\n", ""),
+    (
+        "a2a.ts",
+        '  [CANCELED]: "TASK_STATE_CANCELED",',
+        '  [CANCELED]: "TASK_STATE_FAILED",',
+    ),
+    (
+        "a2a.ts",
+        '  [INPUT]: "TASK_STATE_INPUT_REQUIRED",\n});',
+        '  [INPUT]: "TASK_STATE_WORKING",\n});',
+    ),
+    ("a2a.ts", "    call.state = kind;\n", "    call.state = AFTER_COMMIT;\n"),
+    (
+        "a2a.ts",
+        'if (method === "CancelTask" && status["state"] === WAITING) {',
+        'if (method === "CancelTask" && status["state"] === "") {',
+    ),
+    (
+        "a2a.ts",
+        'history: [...(task["history"] as unknown[]), status["message"]],',
+        'history: task["history"],',
+    ),
+    (
+        "a2a.ts",
+        "          status: { state: ENDED },",
+        "          status: { ...status, state: ENDED },",
+    ),
+    ("a2a.ts", "        this.tasks.set(key, ended);\n", ""),
+    (
+        "a2a.ts",
+        '} else if (method === "SubscribeToTask" && state === WAITING) {',
+        '} else if (method === "SubscribeToTask" && state === "") {',
+    ),
+    (
+        "a2a.ts",
+        'if (method === "SendStreamingMessage" || method === "SubscribeToTask") {',
+        'if (method === "SendStreamingMessage") {',
+    ),
+    (
+        "a2a.ts",
+        'const ENDED = "TASK_STATE_CANCELED";',
+        'const ENDED = "TASK_STATE_FAILED";',
+    ),
+    # A write that a late injection held goes after its call ended as a copy,
+    # without the client's signal and without the fields of one connection or
+    # those its Connection field names, and a copy in a session that
+    # session_lost ended is answered 404 unsent (#105, ADR 0064). Caught by the
+    # wire vectors, whose first request's signal is aborted after its exchange.
+    # A held copy that fails after the caller aborted is settled, not thrown;
+    # no vector fails a copy, so that has no control.
+    (
+        "mcp.ts",
+        "            const held = ended;",
+        "            const held = ended && false;",
+    ),
+    (
+        "mcp.ts",
+        "      if (session !== null && this.lost.has(session)) return new Response(null, { status: 404 });\n",
+        "",
+    ),
+    (
+        "a2a.ts",
+        "            const held = ended;",
+        "            const held = ended && false;",
+    ),
+    (
+        "wire.ts",
+        "if (!HOP.has(name) && !named.has(name)) copy.append(name, value);",
+        'if (!HOP.has("") && !named.has(name)) copy.append(name, value);',
+    ),
+    (
+        "wire.ts",
+        "if (!HOP.has(name) && !named.has(name)) copy.append(name, value);",
+        "if (!HOP.has(name) && !named.has(name.slice(1))) copy.append(name, value);",
+    ),
+    (
+        "wire.ts",
+        ".map((token) => token.trim().toLowerCase())",
+        ".map((token) => token.toLowerCase())",
+    ),
     # The request the adapter carries keeps the caller's scope, and an inner
     # scope keeps the request.
     (
@@ -8314,8 +10692,8 @@ TYPESCRIPT = [
     ),
     (
         "report.ts",
-        "JSON.stringify([f.operation, f.kind, f.agent, f.invocation, f.ms, f.value, f.start, f.limit, f.domain, f.until])",
-        "JSON.stringify([f.operation, f.agent, f.invocation, f.ms, f.value, f.start, f.limit, f.domain, f.until])",
+        "        f.operation,\n        f.kind,\n        f.agent,\n        f.invocation,\n        f.ms,",
+        "        f.operation,\n        f.agent,\n        f.invocation,\n        f.ms,",
     ),
     (
         "report.ts",
@@ -8533,6 +10911,84 @@ TYPESCRIPT = [
         "if (signal?.aborted !== true) this.noteError();",
         "if (signal?.aborted !== true || signal.aborted) this.noteError();",
     ),
+    # A cut the client never read (ADR 0072): reported only when the client
+    # reads up to it or cancels the body, never after the arm, and the effects
+    # before it at once.
+    (
+        "fetch.ts",
+        "      port.tryExpose(attempt, rule, applied);",
+        "      port.expose(attempt, rule, applied);",
+    ),
+    (
+        "fetch.ts",
+        "        cancel() {\n          report(false);\n        },",
+        "        cancel() {},",
+    ),
+    (
+        "fetch.ts",
+        "            report(true);\n            controller.error(lost());",
+        "            controller.error(lost());",
+    ),
+    (
+        "fetch.ts",
+        "    for (const [other, otherRule] of flight.injections.slice(0, -1))"
+        " this.port.expose(other, otherRule, false);\n",
+        "",
+    ),
+    (
+        "fetch.ts",
+        "      report(true);\n      throw lost();",
+        "      throw lost();",
+    ),
+    ("fetch.ts", "      { highWaterMark: 0 },\n", ""),
+    (
+        "engine.ts",
+        "  tryExpose(attempt: number, rule: number, applied: boolean): boolean {\n"
+        "    if (this.closed) return false;\n",
+        "  tryExpose(attempt: number, rule: number, applied: boolean): boolean {\n",
+    ),
+    (
+        "engine.ts",
+        "    if (this.aborted || killed() || this.stopRequested()) return false;\n"
+        "    this.expose(attempt, rule, applied);",
+        "    this.expose(attempt, rule, applied);",
+    ),
+    # A replacement that changed nothing (ADR 0073): the replace is
+    # ineffective and does not end its call, its deferrals do not wait again,
+    # v1 refuses it, and readers hold stop to the exposure.
+    (
+        "engine.ts",
+        "if (!(error instanceof Unchanged)) {",
+        "if (true) {",
+    ),
+    (
+        "engine.ts",
+        "                if (this.plan.apiVersion !== V3) {\n"
+        "                  throw this.fail(new ValidationError(`Unchanged needs",
+        "                if (false) {\n"
+        "                  throw this.fail(new ValidationError(`Unchanged needs",
+    ),
+    (
+        "engine.ts",
+        '                stop: false,\n                exposure: "ineffective",',
+        '                stop: false,\n                exposure: "applied",',
+    ),
+    (
+        "engine.ts",
+        '                stop: false,\n                exposure: "ineffective",',
+        '                stop: true,\n                exposure: "ineffective",',
+    ),
+    ("engine.ts", "              deferrals.length = 0;\n", ""),
+    (
+        "reader.ts",
+        '        (fault.kind === "replace" && event.stop !== (event.exposure === "applied")) ||\n',
+        "",
+    ),
+    (
+        "reader.ts",
+        '["replace", ["applied", "ineffective"]],',
+        '["replace", ["applied"]],',
+    ),
     (
         "mcp.ts",
         "      signal: init?.signal ?? (input instanceof Request ? input.signal : null),",
@@ -8639,6 +11095,13 @@ TYPESCRIPT = [
     # delay past the clock's limit to an abort, a committed check to a write
     # and the proposal's facts to its calls (#61).
     ("reader.ts", "  if (quiet.size > 0) {", "  if (quiet.size < 0) {"),
+    # The transitions of a mark recorded before a deferral waited do not make it
+    # applied.
+    (
+        "reader.ts",
+        "transition(event, queue.shift() as Transition);",
+        "transition(event, queue.shift() as Transition);\n quiet.clear();",
+    ),
     (
         "reader.ts",
         ' || (event.kind === "mark" && pending.length > 0 && held === current)',
@@ -8656,8 +11119,8 @@ TYPESCRIPT = [
     ),
     (
         "reader.ts",
-        "if (floor !== null && floor > CLOCK_LIMIT && !(",
-        "if (floor !== null && floor < 0 && !(",
+        "((floor !== null && floor > CLOCK_LIMIT) || beyond) &&",
+        "((floor !== null && floor < 0) || beyond) &&",
     ),
     (
         "reader.ts",
@@ -8855,10 +11318,9 @@ TYPESCRIPT = [
     ),
     (
         "engine.ts",
-        "return replacement(f.value);\n              } catch (error) {\n"
-        "                this.fail(error, false);",
-        "return replacement(f.value);\n              } catch (error) {\n"
-        "                this.fail(error);",
+        "if (!(error instanceof Unchanged)) {\n"
+        "                  this.fail(error, false);",
+        "if (!(error instanceof Unchanged)) {\n                  this.fail(error);",
     ),
     (
         "engine.ts",
@@ -8932,6 +11394,521 @@ TYPESCRIPT = [
         "return new Set(applied.map(event => event.rule)).size === run.design.faults.length;",
         "return false;",
     ),
+    # Late requests (#80): a late rule ends its call as a timeout and keeps the
+    # request, which completes once as that call before the calls-th later call,
+    # once the clock reached its time, or at a settle; readers hold a record to
+    # the same rules.
+    (
+        "engine.ts",
+        'f.kind === "defer" || f.kind === "late" || f.kind === "redeliver"\n                ? "ineffective"',
+        'f.kind === "defer" || f.kind === "redeliver"\n                ? "ineffective"',
+    ),
+    ("engine.ts", '    this.exposed(item.injection, "applied");\n', ""),
+    (
+        "engine.ts",
+        "        if (item.remaining === 0) due.push(item);",
+        "        if (item.remaining < 0) due.push(item);",
+    ),
+    (
+        "engine.ts",
+        "} else if (item.due !== null && item.due <= clock) {",
+        "} else if (item.due !== null && item.due < clock) {",
+    ),
+    (
+        "engine.ts",
+        "await this.within({ ...this.context, executing: item.call }, async () => {",
+        "await this.within({ ...this.context, executing: 0 }, async () => {",
+    ),
+    (
+        "engine.ts",
+        '              throw this.raise("timeout");\n',
+        '              throw this.raise("late");\n',
+    ),
+    (
+        "engine.ts",
+        "                remaining: f.calls,\n",
+        "                remaining: 1,\n",
+    ),
+    (
+        "engine.ts",
+        "due: f.ms === null ? null : this.schedule.clock + f.ms,",
+        "due: f.ms === null ? null : this.schedule.clock + f.ms + 1,",
+    ),
+    (
+        "engine.ts",
+        '        if (result.committed === null) {\n          this.emit("unknown", item.name, item.agent, 0, item.call);',
+        '        if (result.committed === undefined) {\n          this.emit("unknown", item.name, item.agent, 0, item.call);',
+    ),
+    (
+        "engine.ts",
+        "await this.complete(this.held.shift() as Late, null);",
+        "await this.complete(this.held.pop() as Late, null);",
+    ),
+    (
+        "engine.ts",
+        "    if (this.held.length > 0) {\n      // The late requests due at this call complete before it, and before the\n      // outage transitions of its window.\n      await this.due(request);\n      if (this.events.length > 2028) {\n        this.cap = true;\n        this.stop();\n      }\n    }\n    this.transitions(this.schedule.entering());\n",
+        "    this.transitions(this.schedule.entering());\n    if (this.held.length > 0) {\n      await this.due(request);\n      if (this.events.length > 2028) {\n        this.cap = true;\n        this.stop();\n      }\n    }\n",
+    ),
+    (
+        "reader.ts",
+        "        if (left === 1 || (at !== null && at <= admission)) {",
+        "        if (left === 1 || (at !== null && at <= admission && at < 0)) {",
+    ),
+    (
+        "reader.ts",
+        "        if (left === 1 || (at !== null && at <= admission)) {",
+        "        if (at !== null && at <= admission) {",
+    ),
+    (
+        "reader.ts",
+        "if (!same(group, groupHeld) && !(admitted && same(group, groupDue))) {",
+        "if (!same(group, groupHeld) && !(admitted && groupDue.length >= 0)) {",
+    ),
+    (
+        "reader.ts",
+        '    if ((exposure === "applied") !== finished.has(c)) {',
+        '    if ((exposure === "applied") !== finished.has(c) && c < 0) {',
+    ),
+    ("reader.ts", "        event.rule !== entry[0] + 1 ||\n", ""),
+    (
+        "reader.ts",
+        "      lateHeld.delete(event.call);\n",
+        "      lateHeld.set(event.call, [(entry as [number, number | null, number | null])[0], 2049, null]);\n",
+    ),
+    (
+        "reader.ts",
+        "(fact.anchor >= (stops.get(fact.call) ?? 2049) && !(start <= fact.anchor && fact.anchor < stop))",
+        "(fact.anchor >= (stops.get(fact.call) ?? 2049) && start < 0 && stop < 0)",
+    ),
+    (
+        "reader.ts",
+        '  ["late", ["applied", "ineffective"]],',
+        '  ["late", ["applied", "ineffective", "unknown"]],',
+    ),
+    ("reader.ts", '          fault.kind !== "late" &&\n', ""),
+    (
+        "model.ts",
+        'if (f.kind === "late" && f.ms !== null && declared.length === 0) {',
+        "if (f.calls !== f.calls) {",
+    ),
+    (
+        "model.ts",
+        '    } else if (has(obj, "calls")) {\n      refuse("Only late takes calls");',
+        '    } else if (has(obj, "calls") && kind === "late") {\n      refuse("Only late takes calls");',
+    ),
+    (
+        "model.ts",
+        'if (version !== V3 && faults.some((f) => f.kind === "late")) {',
+        "if (version !== V3 && faults.length < 0) {",
+    ),
+    (
+        "model.ts",
+        '      if (f.kind === "late" && cap !== "write") {',
+        '      if (f.kind === "late" && cap === "read" && cap !== "read") {',
+    ),
+    (
+        "exploration.ts",
+        'if (this.kind === "response_loss" || this.kind === "late" || this.kind === "redeliver") {',
+        'if (this.kind === "response_loss" || this.kind === "redeliver") {',
+    ),
+    ("exploration.ts", '  if (fault.calls !== null) doc["calls"] = fault.calls;\n', ""),
+    (
+        "report.ts",
+        'const hint = f.kind === "late" ? "; call settle() before measuring" : "";',
+        'const hint = "";',
+    ),
+    (
+        "targets.ts",
+        'resolved = state === "paid" || (await issue());',
+        'resolved = state === "paid";',
+    ),
+    # Virtual time for gather members (#81): see the Python controls.
+    (
+        "engine.ts",
+        "return wake < first || (wake === first && order < before) ? m : best;",
+        "return wake > first || (wake === first && order < before) ? m : best;",
+    ),
+    (
+        "engine.ts",
+        "(wake === first && order < before)",
+        "(wake === first && order > before)",
+    ),
+    (
+        "engine.ts",
+        ".filter((m) => this.turns.get(m)?.settled === false)",
+        ".filter((m) => m >= 0)",
+    ),
+    ("engine.ts", "      this.advance(wake);\n", "      this.advance(0 * wake);\n"),
+    (
+        "engine.ts",
+        "return wake !== null && wake < target;",
+        "return wake !== null && wake < 0;",
+    ),
+    (
+        "engine.ts",
+        "if (first === null || wake < first) first = wake;",
+        "if (first === null || wake > first) first = wake;",
+    ),
+    (
+        "engine.ts",
+        "if (target > CLOCK_LIMIT) this.stop();\n    this.order += 1;",
+        "if (target > CLOCK_LIMIT && false) this.stop();\n    this.order += 1;",
+    ),
+    (
+        "engine.ts",
+        "if (this.waits > WAIT_LIMIT) this.stop();",
+        "if (this.waits > WAIT_LIMIT && false) this.stop();",
+    ),
+    (
+        "engine.ts",
+        "if (member !== null && this.plan.timed && !spawned) {",
+        "if (member !== null && !spawned) {",
+    ),
+    (
+        "engine.ts",
+        "const spawned = scope.forked || this.children.some((t) => !t.settled);",
+        "const spawned = scope.forked || this.children.some((t) => !t.settled && false);",
+    ),
+    (
+        "engine.ts",
+        "if (this.plan.timed && facts.concurrent && member !== null) {",
+        "if (this.plan.timed && !facts.concurrent && member !== null) {",
+    ),
+    (
+        "engine.ts",
+        "    this.lock.release();\n    held.value = false;\n    await member[0].wait(",
+        "    held.value = false;\n    await member[0].wait(",
+    ),
+    (
+        "engine.ts",
+        "s.reason instanceof ExperimentStopped && s.reason !== this.joined",
+        "s.reason instanceof ExperimentStopped",
+    ),
+    (
+        "reader.ts",
+        "parked.set(source.seq, [wake, [...pending]]);",
+        "parked.set(source.seq, [0, [...pending]]);",
+    ),
+    (
+        "reader.ts",
+        "if ((event.time ?? 0) < wake) refuse(",
+        "if ((event.time ?? 0) < 0 * wake) refuse(",
+    ),
+    (
+        "reader.ts",
+        '(owes.length > 0 && event.kind !== "inject")',
+        '(owes.length < 0 && event.kind !== "inject")',
+    ),
+    (
+        "reader.ts",
+        "        current = own;\n        pending = owes;",
+        "        current = own;\n        pending = [];",
+    ),
+    ("reader.ts", "        current = own;\n", ""),
+    (
+        "reader.ts",
+        "beyond = beyond || wake > CLOCK_LIMIT;",
+        "beyond = beyond || wake < 0;",
+    ),
+    (
+        "reader.ts",
+        "        pending = [];\n        deferred.add(source.seq);",
+        "        deferred.add(source.seq);",
+    ),
+    (
+        "reader.ts",
+        "        deferred.add(source.seq);\n        if (current === source.seq) current = 0;",
+        "        if (current === source.seq) current = 0;",
+    ),
+    # #106: a deferral releases the lock only while another member of its
+    # gather is unfinished, and the reader refuses one applied elsewhere.
+    (
+        "engine.ts",
+        "if (member === null || deferrals.length === 0 || member[0].alone(member[1])) return;",
+        "if (member === null || deferrals.length === 0) return;",
+    ),
+    (
+        "engine.ts",
+        'return this.state.every((s, i) => i === member || s === "done");',
+        'return this.state.every((s, i) => i === member || s !== "running");',
+    ),
+    (
+        "reader.ts",
+        'if (event.exposure === "applied" && source.gather !== true) {',
+        'if (event.exposure === "unknown" && source.gather !== true) {',
+    ),
+    (
+        "reader.ts",
+        'if (timed && fault.kind === "delay" && source.gather) {',
+        'if (timed && fault.kind === "delay" && source.seq > 0) {',
+    ),
+    ("reader.ts", "|| beyond) &&", "|| false) &&"),
+    (
+        "reader.ts",
+        ".some(([, owes]) => owes.length > 0);",
+        ".some(([, owes]) => owes.length < 0);",
+    ),
+    (
+        "targets.ts",
+        "if (fixed && token !== current) return new Receipt(false, false);",
+        "if (fixed && token !== current && false) return new Receipt(false, false);",
+    ),
+    # A redeliver fault: a second delivery of the write, after the first receipt.
+    (
+        "engine.ts",
+        "const copy = again !== null ? await this.redeliver(",
+        "const copy = again !== null && again < 0 ? await this.redeliver(",
+    ),
+    (
+        "engine.ts",
+        '} else if (copy.committed) {\n      this.emit("commit", name, agent, 0, call);\n',
+        "} else if (copy.committed) {\n",
+    ),
+    (
+        "engine.ts",
+        "      facts.committed = true;\n    }\n  }\n}\n",
+        "      void facts;\n    }\n  }\n}\n",
+    ),
+    ("engine.ts", "    if (copy.committed === null) {\n", "    if (false) {\n"),
+    (
+        "engine.ts",
+        '    this.exposed(injection, "applied");\n    let copy: unknown;\n',
+        '    this.exposed(injection, "ineffective");\n    let copy: unknown;\n',
+    ),
+    (
+        "engine.ts",
+        'f.kind === "defer" || f.kind === "late" || f.kind === "redeliver"\n                ? "ineffective"',
+        'f.kind === "defer" || f.kind === "late"\n                ? "ineffective"',
+    ),
+    (
+        "engine.ts",
+        'f.kind !== "delay" && f.kind !== "defer" && f.kind !== "redeliver",',
+        'f.kind !== "delay" && f.kind !== "defer",',
+    ),
+    (
+        "engine.ts",
+        "      this.guard();\n      return null;\n    }\n",
+        "      throw error;\n    }\n",
+    ),
+    (
+        "engine.ts",
+        "      throw this.fail(\n        new TypeError(\n          `The action for write '${name}' must return new Receipt(value, committed), each time it is delivered`,",
+        "      return null;\n      throw this.fail(\n        new TypeError(\n          `The action for write '${name}' must return new Receipt(value, committed), each time it is delivered`,",
+    ),
+    (
+        "engine.ts",
+        '          if (copy !== null) this.redelivered(name, agent, call, copy, facts);\n          if (facts.committed) {\n            // The reply is lost after the last delivery when one committed.\n            const lost = this.schedule.lost(rules);\n            if (lost !== null) {\n              this.schedule.hits[lost] = (this.schedule.hits[lost] ?? 0) + 1;\n              this.emit("inject", "response_loss", agent, lost + 1, call, true, "applied");\n              throw this.raise("response_loss");\n            }\n          }\n',
+        '          if (facts.committed) {\n            // The reply is lost after the last delivery when one committed.\n            const lost = this.schedule.lost(rules);\n            if (lost !== null) {\n              this.schedule.hits[lost] = (this.schedule.hits[lost] ?? 0) + 1;\n              this.emit("inject", "response_loss", agent, lost + 1, call, true, "applied");\n              throw this.raise("response_loss");\n            }\n          }\n          if (copy !== null) this.redelivered(name, agent, call, copy, facts);\n',
+    ),
+    (
+        "reader.ts",
+        '(event.kind === "commit" || event.kind === "unknown") && event.call === second;',
+        '(event.kind === "commit" || event.kind === "unknown") && event.call === second && false;',
+    ),
+    (
+        "reader.ts",
+        'if (redelivery && again.get(event.call) !== "applied") {',
+        "if (false) {",
+    ),
+    ("reader.ts", "    second = 0;\n    if (owed !== null", "    if (owed !== null"),
+    (
+        "reader.ts",
+        "if (again.has(event.call) && !redelivery) second = event.call;",
+        "if (again.has(event.call)) second = event.call;",
+    ),
+    ("reader.ts", '&& again.get(source.seq) === "applied") {', "&& false) {"),
+    (
+        "reader.ts",
+        'event.stop === true && fault.kind !== "response_loss" && again.get',
+        "event.stop === true && again.get",
+    ),
+    (
+        "reader.ts",
+        '["redeliver", ["applied", "ineffective"]],',
+        '["redeliver", ["applied", "ineffective", "unknown"]],',
+    ),
+    ("reader.ts", '  ["redeliver", false],\n', ""),
+    (
+        "reader.ts",
+        "event.call !== owed[0]) && !redelivery) {",
+        "event.call !== owed[0])) {",
+    ),
+    (
+        "reader.ts",
+        "(!eligible.has(event.call) && !redelivery) ||",
+        "!eligible.has(event.call) ||",
+    ),
+    (
+        "reader.ts",
+        'has(obj, "phase") ? choice(obj["phase"], CALL_PHASES) : null,',
+        'has(obj, "phase") && false ? choice(obj["phase"], CALL_PHASES) : null,',
+    ),
+    (
+        "exploration.ts",
+        "final !== undefined && final.stop !== true && (timed",
+        "final !== undefined && (timed",
+    ),
+    ("exploration.ts", '(timed || final.name !== "delay")', "(timed || true)"),
+    (
+        "exploration.ts",
+        "PHASES.indexOf(e.phase) <= PHASES.indexOf(site.phase)",
+        "PHASES.indexOf(e.phase) < PHASES.indexOf(site.phase)",
+    ),
+    (
+        "exploration.ts",
+        "        shown.every((f) => f?.committed ?? false),\n",
+        "        true,\n",
+    ),
+    (
+        "exploration.ts",
+        'if (this.kind === "response_loss" || this.kind === "late" || this.kind === "redeliver") {',
+        'if (this.kind === "response_loss" || this.kind === "late") {',
+    ),
+    (
+        "exploration.ts",
+        "  const phases = stated !== null ? stated.kinds : null;\n",
+        "  const phases = null;\n",
+    ),
+    (
+        "exploration.ts",
+        "          f.calls,\n          phase(f.kind),\n",
+        "          f.calls,\n",
+    ),
+    (
+        "exploration.ts",
+        "if (only !== undefined && only !== null && !same.includes(null)) {",
+        "if (only !== undefined && only !== null) {",
+    ),
+    (
+        "model.ts",
+        'if (version !== V3 && faults.some((f) => f.kind === "redeliver")) {',
+        "if (false) {",
+    ),
+    ("model.ts", 'if (f.kind === "redeliver" && cap !== "write") {', "if (false) {"),
+    (
+        "model.ts",
+        '(BUILT_INS.has(a.kind) && a.kind !== "redeliver")',
+        "BUILT_INS.has(a.kind)",
+    ),
+    (
+        "model.ts",
+        'if (kind === "replace" || kind === "late" || kind === "redeliver") return "dispatch";',
+        'if (kind === "replace" || kind === "late") return "dispatch";',
+    ),
+    (
+        "model.ts",
+        '.filter((f) => f.kind === "response_loss" || f.kind === "late" || f.kind === "redeliver")',
+        '.filter((f) => f.kind === "response_loss" || f.kind === "late")',
+    ),
+    (
+        "cli.ts",
+        'const hosted = typeof target === "string" ? kinds(target)',
+        'const hosted = typeof target === "string" && target.length < 0 ? kinds(target)',
+    ),
+    (
+        "cli.ts",
+        "            stop,\n            interventions: hosted,\n            manifest,\n          }),\n",
+        "            stop,\n            manifest,\n          }),\n",
+    ),
+    (
+        "targets.ts",
+        "const key = rule === undefined ? order : null;",
+        "const key = order;",
+    ),
+    (
+        "targets.ts",
+        "const duplicate = fixed ? orders.has(order)",
+        "const duplicate = fixed && false ? orders.has(order)",
+    ),
+    # Parallel tool calls (#83): the port's checks and batches, and the target.
+    (
+        "engine.ts",
+        'if (typeof value !== "number" || !Number.isInteger(value)) {\n        throw this.defect(new TypeError(`A tool call',
+        'if (typeof value !== "number") {\n        throw this.defect(new TypeError(`A tool call',
+    ),
+    ("engine.ts", "if (value < low || value > top) {", "if (value < low) {"),
+    ("engine.ts", '["count", count, 256],', '["count", count, 257],'),
+    (
+        "engine.ts",
+        '["index", index, (Number.isInteger(count) ? count : 1) - 1],',
+        '["index", index, Number.isInteger(count) ? count : 1],',
+    ),
+    (
+        "engine.ts",
+        "if (count === 1 || session.gathered) return await work();",
+        "if (count === 1) return await work();",
+    ),
+    (
+        "engine.ts",
+        "if (count === 1 || session.gathered) return await work();",
+        "if (session.gathered) return await work();",
+    ),
+    (
+        "engine.ts",
+        "} else if (batch.count !== count) {",
+        "} else if (batch.count !== batch.count) {",
+    ),
+    (
+        "engine.ts",
+        "if (batch.started) return await work();",
+        "if (false) return await work();",
+    ),
+    ("engine.ts", "if (batch.arrived.has(index)) {", "if (false) {"),
+    ("engine.ts", "if (seen === batch.count) {", "if (seen < 0) {"),
+    (
+        "engine.ts",
+        "        await turnOf(request);\n        await turnOf(request);\n",
+        "        await turnOf(request);\n",
+    ),
+    (
+        "engine.ts",
+        "if (!batch.started && batch.arrived.size === seen) this.start(batch);",
+        "if (!batch.started) this.start(batch);",
+    ),
+    ("engine.ts", "        batch.arrived.delete(index);\n", "        void index;\n"),
+    (
+        "engine.ts",
+        "if (batch.arrived.size === 0 && this.batches.get(turn) === batch) this.batches.delete(turn);",
+        "void turn;",
+    ),
+    (
+        "engine.ts",
+        "const order = [...batch.arrived].sort((a, b) => a - b);",
+        "const order = [...batch.arrived];",
+    ),
+    ("engine.ts", "if (batch.running === 0) {", "if (batch.running === 1) {"),
+    ("engine.ts", "    batch.running -= 1;\n", "\n"),
+    (
+        "engine.ts",
+        "return await session.enlist(group, batch.positions.get(index) as number, work);",
+        "return await work();",
+    ),
+    (
+        "engine.ts",
+        "      clearImmediate(timer);\n      reject(request.reason);",
+        "      void timer;",
+    ),
+    ("engine.ts", "    return this.context.member !== null;", "    return false;"),
+    (
+        "targets.ts",
+        "const tasks = calls.map((call, index) => port.member(turn, index, calls.length, call));",
+        "const tasks = calls.map((call) => port.member(turn, 0, 1, call));",
+    ),
+    (
+        "targets.ts",
+        '["parallel", [(s, fixed) => parallel(s, fixed), ',
+        '["parallel", [(s, fixed) => parallel(s, !fixed), ',
+    ),
+    (
+        "targets.ts",
+        "  const port = new Port(s);\n  const ledger = { stock: 1 };",
+        "  const port = new Port(s);\n  const ledger = { stock: 2 };",
+    ),
+    (
+        "targets.ts",
+        '    if (result.status === "rejected") throw result.reason;\n  }\n  return done.map(',
+        "    void result;\n  }\n  return done.map(",
+    ),
 ]
 
 
@@ -8960,8 +11937,9 @@ def check_typescript():
     # rest, the command-line suite's 8 s of one core above all. A mutation they
     # miss still meets every suite, so the order costs time, never a verdict.
     first = {
-        "cli.ts": ("arguments", "cli", "claims", "reconciled"),
+        "cli.ts": ("arguments", "cli", "claims", "reconciled", "late", "redeliver"),
         "engine.ts": (
+            "parallel",
             "engine",
             "vectors",
             "cancellation",
@@ -8969,9 +11947,13 @@ def check_typescript():
             "privacy",
             "budgets",
             "reconciled",
+            "late",
+            "concurrent",
+            "redeliver",
+            "unchanged",
         ),
         "envelope.ts": ("envelope", "reconciled"),
-        "exploration.ts": ("explore", "compare-search", "budgets"),
+        "exploration.ts": ("explore", "compare-search", "budgets", "late", "redeliver"),
         "model.ts": (
             "definitions",
             "outage",
@@ -8979,6 +11961,8 @@ def check_typescript():
             "privacy",
             "budgets",
             "reconciled",
+            "late",
+            "redeliver",
         ),
         "obligations.ts": ("facts", "profiles", "reconciled"),
         "reader.ts": (
@@ -8988,6 +11972,10 @@ def check_typescript():
             "profiles",
             "budgets",
             "reconciled",
+            "late",
+            "concurrent",
+            "redeliver",
+            "unchanged",
         ),
         "report.ts": (
             "statistics",
@@ -8996,13 +11984,22 @@ def check_typescript():
             "claims",
             "budgets",
             "reconciled",
+            "late",
         ),
         "semantic_authority.ts": ("envelope",),
         "semantic_policy.ts": ("envelope",),
         "semantic_proposal.ts": ("profiles",),
         "semantics.ts": ("profiles", "facts"),
         "sim.ts": ("sim",),
-        "targets.ts": ("targets", "budgets", "reconciled"),
+        "targets.ts": (
+            "parallel",
+            "targets",
+            "budgets",
+            "reconciled",
+            "late",
+            "concurrent",
+            "redeliver",
+        ),
         # The helpers the wire adapters share (ADR 0051).
         "wire.ts": ("mcp", "a2a", "fetch"),
     }
@@ -9101,6 +12098,7 @@ def check_typescript():
             yield trial
 
     _mutate("TypeScript", TYPESCRIPT, worker)
+    check_approval_typescript()
 
 
 def check_shared():

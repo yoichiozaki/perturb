@@ -2,8 +2,8 @@ namespace Perturb;
 
 /// <summary>
 /// Where an effect acts on a call. Any number of <see cref="Admit"/> effects run in order before the call is sent; at
-/// most one effect acts in each later phase. <c>replace</c> is the built-in <see cref="Dispatch"/> effect and
-/// <c>response_loss</c> the only <see cref="Acknowledge"/> effect.
+/// most one effect acts in each later phase. <c>replace</c>, <c>late</c> and <c>redeliver</c> are the built-in
+/// <see cref="Dispatch"/> effects and <c>response_loss</c> the only <see cref="Acknowledge"/> effect.
 /// </summary>
 public enum FaultPhase
 {
@@ -51,27 +51,36 @@ public static class FaultPhases
             handler(context, cancellationToken);
     }
 
-    // Refuse two rules that can act in one later phase of one call. Only a custom kind continues past its phase;
-    // replace and response_loss end the call, so a later rule never acts after them.
+    // The phase an effect of kind acts in: replace, late and redeliver at dispatch, response_loss at acknowledge, a
+    // custom kind where its host declared, and every other kind at admit (ADR 0023).
+    internal static FaultPhase OfKind(string kind, IReadOnlyDictionary<string, FaultPhase> declared) => kind switch
+    {
+        "replace" or "late" or "redeliver" => FaultPhase.Dispatch,
+        "response_loss" => FaultPhase.Acknowledge,
+        _ => declared.TryGetValue(kind, out var phase) ? phase : FaultPhase.Admit,
+    };
+
+    // Its name in a record.
+    internal static string Name(FaultPhase phase) => phase.ToString().ToLowerInvariant();
+
+    // Refuse two rules that can act in one later phase of one call. Only a custom kind and redeliver continue past their
+    // phase; replace, late and response_loss end the call, so a later rule never acts after them.
     internal static void Refuse(Experiment experiment, IReadOnlyDictionary<string, FaultHandler> handlers)
     {
-        FaultPhase PhaseOf(string kind) => kind switch
-        {
-            "replace" => FaultPhase.Dispatch,
-            "response_loss" => FaultPhase.Acknowledge,
-            _ => handlers.TryGetValue(kind, out var handler) ? Of(handler) : FaultPhase.Admit,
-        };
+        var declared = handlers.ToDictionary(h => h.Key, h => Of(h.Value), StringComparer.Ordinal);
+        FaultPhase PhaseOf(string kind) => OfKind(kind, declared);
         var faults = experiment.Faults;
         for (int i = 0; i < faults.Count; i++)
         {
             var shared = PhaseOf(faults[i].Kind);
-            if (shared == FaultPhase.Admit || Experiment.IsBuiltIn(faults[i].Kind)) continue;
+            if (shared == FaultPhase.Admit || (Experiment.IsBuiltIn(faults[i].Kind) && faults[i].Kind != "redeliver"))
+                continue;
             for (int j = i + 1; j < faults.Count; j++)
                 if (faults[j].Operation == faults[i].Operation && PhaseOf(faults[j].Kind) == shared
                     && !Apart(faults[i], faults[j], experiment.MaxCalls))
                     throw new FormatException(
                         $"Faults {i + 1} ({faults[i].Kind}) and {j + 1} ({faults[j].Kind}) can act in the " +
-                        $"{shared.ToString().ToLowerInvariant()} phase of one call of '{faults[i].Operation}', where only " +
+                        $"{Name(shared)} phase of one call of '{faults[i].Operation}', where only " +
                         "one effect can; aim them at different invocations, agents or call windows.");
         }
     }

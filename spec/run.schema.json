@@ -20,7 +20,7 @@
      "if":{"properties":{"design":{"required":["sampling"],"properties":{"sampling":{"const":"independent"}}}}},
      "then":{"required":["assurance"]},
      "else":{"not":{"required":["assurance"]}}},
-     "else":{"not":{"anyOf":[{"required":["assurance"]},{"required":["registered"]}]},"properties":{"results":{"items":{"not":{"anyOf":[{"required":["facts"]},{"required":["decisions"]}]},"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["time"]},{"required":["kind"],"properties":{"kind":{"enum":["unknown","outage","release"]}}}]}}}}}}}}},
+     "else":{"not":{"anyOf":[{"required":["assurance"]},{"required":["registered"]}]},"properties":{"results":{"items":{"not":{"anyOf":[{"required":["facts"]},{"required":["decisions"]}]},"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["time"]},{"required":["kind"],"properties":{"kind":{"enum":["unknown","outage","release","complete"]}}}]}}}}}}}}},
     {"if":{"properties":{"design":{"required":["domains"]}}},
      "then":{"properties":{"results":{"items":{"properties":{"events":{"items":{"required":["time"]}}}}}}},
      "else":{"properties":{"results":{"items":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["time"]},{"required":["kind"],"properties":{"kind":{"enum":["outage","release"]}}}]}}}}}}}}},
@@ -47,7 +47,7 @@
       "type":"object","additionalProperties":false,"required":["operations","kinds"],
       "properties":{
         "operations":{"type":"object","maxProperties":256,"propertyNames":{"$ref":"#/$defs/label"},"additionalProperties":{"enum":["read","write","call"]}},
-        "kinds":{"type":"object","maxProperties":64,"propertyNames":{"$ref":"#/$defs/label","not":{"enum":["fail","timeout","delay","response_loss","replace","defer","outage"]}},"additionalProperties":{"enum":["admit","dispatch","response"]}}
+        "kinds":{"type":"object","maxProperties":64,"propertyNames":{"$ref":"#/$defs/label","not":{"enum":["fail","timeout","delay","response_loss","replace","defer","outage","late","redeliver"]}},"additionalProperties":{"enum":["admit","dispatch","response"]}}
       }
     },
     "assurance":{
@@ -75,9 +75,9 @@
       "else":{"not":{"required":["gather"]}},
       "allOf":[{
       "if":{"properties":{"kind":{"const":"inject"}}},
-      "then":{"required":["call","stop","exposure"],"if":{"properties":{"stop":{"const":true}}},"then":{"properties":{"exposure":{"enum":["applied","unknown"]}}}},
+      "then":{"required":["call","stop","exposure"],"if":{"properties":{"stop":{"const":true},"name":{"not":{"const":"late"}}}},"then":{"properties":{"exposure":{"enum":["applied","unknown"]}}}},
       "else":{
-        "if":{"properties":{"kind":{"enum":["commit","unknown"]}}},
+        "if":{"properties":{"kind":{"enum":["commit","unknown","complete"]}}},
         "then":{"required":["call"],"not":{"anyOf":[{"required":["stop"]},{"required":["exposure"]}]}},
         "else":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]}]}}
       }
@@ -89,7 +89,7 @@
       "type":"object","additionalProperties":false,"required":["trial","arm","outcome","issues","metrics","events"],
       "dependentRequired":{"facts":["decisions"],"decisions":["facts"]},
       "if":{"properties":{"arm":{"const":"control"}}},
-      "then":{"properties":{"events":{"items":{"properties":{"kind":{"not":{"enum":["inject","outage","release"]}}}}}}},
+      "then":{"properties":{"events":{"items":{"properties":{"kind":{"not":{"enum":["inject","outage","release","complete"]}}}}}}},
       "properties":{
         "trial":{"type":"integer","minimum":1,"maximum":100},
         "arm":{"enum":["control","treatment"]},
@@ -98,17 +98,17 @@
         "metrics":{"type":"object","maxProperties":256,"propertyNames":{"$ref":"#/$defs/label"},"additionalProperties":{"type":"integer","minimum":0,"maximum":1000000}},
         "events":{"type":"array","maxItems":2048,"items":{
           "type":"object","additionalProperties":false,"required":["seq","kind","name","agent","rule"],
-          "if":{"properties":{"kind":{"enum":["inject","outage","release"]}}},
+          "if":{"properties":{"kind":{"enum":["inject","outage","release","complete"]}}},
           "then":{"properties":{"rule":{"minimum":1}}},
           "else":{"properties":{"rule":{"const":0}}},
           "properties":{
             "seq":{"type":"integer","minimum":1,"maximum":2048},
-            "kind":{"enum":["mark","call","commit","unknown","inject","note","outage","release"],"description":"note (v1 only) is a diagnostic that rules and checks ignore; unknown (v3alpha1 only) is a write whose effect its host could not determine; outage and release (v3alpha1 with domains only) record that the outage rule named by rule began or ended, with the domain as name and perturb as agent"},
+            "kind":{"enum":["mark","call","commit","unknown","inject","note","outage","release","complete"],"description":"note (v1 only) is a diagnostic that rules and checks ignore; unknown (v3alpha1 only) is a write whose effect its host could not determine; outage and release (v3alpha1 with domains only) record that the outage rule named by rule began or ended, with the domain as name and perturb as agent; complete (v3alpha1 only, ADR 0064) records that the request of the call that the late rule named by rule ended went on, as that call, and its commit or unknown event may follow it"},
             "name":{"$ref":"#/$defs/label"},"agent":{"$ref":"#/$defs/label"},
             "rule":{"type":"integer","minimum":0,"maximum":16},
-            "call":{"type":"integer","minimum":1,"maximum":2047,"description":"v3alpha1 only: the seq of the call event an inject, commit or unknown belongs to"},
+            "call":{"type":"integer","minimum":1,"maximum":2047,"description":"v3alpha1 only: the seq of the call event an inject, commit, unknown or complete belongs to"},
             "stop":{"type":"boolean","description":"v3alpha1 only: whether an inject ended its call"},
-            "exposure":{"enum":["applied","ineffective","unknown"],"description":"v3alpha1 only: what an inject did to its call. applied: it changed what the agent received or when; ineffective: it was reached and changed nothing; unknown: a custom effect its handler continued that no adapter reported. An inject that stopped its call is applied, or unknown when the arm ended before its custom handler returned."},
+            "exposure":{"enum":["applied","ineffective","unknown"],"description":"v3alpha1 only: what an inject did to its call. applied: it changed what the agent received or when; ineffective: it was reached and changed nothing; unknown: a custom effect its handler continued that no adapter reported. An inject that stopped its call is applied, or unknown when the arm ended before its custom handler returned; a late inject is ineffective until its request completes, and then applied."},
             "gather":{"const":true,"description":"v3alpha1 only, on a call: it was made inside a gather with another member, so another member could go first. Omitted otherwise."},
             "time":{"type":"integer","minimum":0,"maximum":86400000,"description":"v3alpha1 with domains only, on every event (ADR 0030): the arm's virtual clock, in milliseconds since the arm started, when the event was recorded. Delays and host waits advance it; it never runs backwards."}
           }

@@ -26,7 +26,7 @@ cli=.quick/bin/perturb
 
 ```sh
 dotnet pack dotnet/Perturb.Cli -c Release -o dist
-dotnet tool install Perturb.Cli --version 1.19.0 --source ./dist --tool-path ./local-tools
+dotnet tool install Perturb.Cli --version 1.20.0 --source ./dist --tool-path ./local-tools
 cli=./local-tools/perturb
 ```
 
@@ -36,7 +36,7 @@ cli=./local-tools/perturb
 npm ci --prefix typescript --ignore-scripts
 npm run --prefix typescript build
 npm pack ./typescript --pack-destination dist --ignore-scripts
-npm install --prefix ./local-npm --offline --ignore-scripts ./dist/perturb-agents-1.19.0-preview.tgz
+npm install --prefix ./local-npm --offline --ignore-scripts ./dist/perturb-agents-1.20.0-preview.tgz
 cli=./local-npm/node_modules/.bin/perturb
 ```
 

@@ -18,6 +18,12 @@ public sealed record Fault(string Operation, string Kind, string? Agent = null, 
 
     /// <summary>For an <c>outage</c>: the mark that ends it.</summary>
     public string? Until { get; init; }
+
+    /// <summary>
+    /// For a <c>late</c> fault (<see cref="Experiment.V3"/>, ADR 0064): how many later calls of the arm its held request
+    /// completes before; null when <see cref="Fault.Ms"/> times it instead.
+    /// </summary>
+    public int? Calls { get; init; }
 }
 
 /// <summary>
@@ -126,7 +132,7 @@ public sealed partial class Experiment
     /// </summary>
     public const string V3 = "perturb.dev/v3alpha1";
     /// <summary>The SDK release recorded as the perturb.version manifest entry.</summary>
-    public const string SdkVersion = "1.19.0";
+    public const string SdkVersion = "1.20.0";
     public const int ByteLimit = 65536;
     /// <summary>The most virtual milliseconds an arm's clock can reach (ADR 0030).</summary>
     public const int ClockLimit = 86_400_000;
@@ -329,7 +335,7 @@ public sealed partial class Experiment
         bool legacy = version == LegacyVersion;
         Faults = Array.AsReadOnly(Items(root, "faults", 16).Select(f => ReadFault(f, customFaults, legacy)).ToArray());
         for (int i = 0; i < Faults.Count; i++)
-            if (Faults[i].Kind != "outage" && Faults[i].Ms is int ms && ms >= DeadlineMs)
+            if (Faults[i].Kind is not ("outage" or "late") && Faults[i].Ms is int ms && ms >= DeadlineMs)
                 throw new FormatException($"Fault {i + 1}: the delay must be shorter than deadline_ms.");
         Domains = ReadDomains(root, version, Faults);
         Checks = Array.AsReadOnly(Items(root, "checks", 32).Select(c => ReadCheck(c, legacy)).ToArray());
@@ -345,23 +351,35 @@ public sealed partial class Experiment
                 "after it broke one.");
         if (version != V3 && (root.TryGetProperty("facts", out _) || Checks.Any(Obligations.Reads)))
             throw new FormatException($"Facts and fact checks need apiVersion {V3}: earlier records keep no facts.");
+        if (version != V3 && Faults.Any(f => f.Kind == "late"))
+            throw new FormatException(
+                $"A late fault needs apiVersion {V3}: earlier records cannot show a request that completes after its " +
+                "call ended.");
+        if (version != V3 && Faults.Any(f => f.Kind == "redeliver"))
+            throw new FormatException(
+                $"A redeliver fault needs apiVersion {V3}: earlier records cannot show two commits of one call.");
+        for (int i = 0; i < Faults.Count; i++)
+            if (Faults[i] is { Kind: "late", Ms: not null } && Domains.Count == 0)
+                throw new FormatException(
+                    $"Fault {i + 1}: a late request timed by ms needs domains, which keep the arm's virtual clock.");
         Facts = root.TryGetProperty("facts", out _)
             ? Array.AsReadOnly(Items(root, "facts", 32).Select(ReadDeclaration).ToArray())
             : [];
         BindFacts(Facts, Checks);
         (Sampling, Tolerance, Confidence) = ReadSampling(root, version);
         Profile = ReadProfile(root, version);
-        // Before any host binds operations: replace needs a read, and response_loss and a committed or reconciled check
-        // a write.
+        // Before any host binds operations: replace needs a read, and response_loss, late, redeliver and a committed or
+        // reconciled check a write.
         string? conflict = Faults.Where(f => f.Kind == "replace").Select(f => f.Operation)
             .Intersect(
-                Faults.Where(f => f.Kind == "response_loss").Select(f => f.Operation)
+                Faults.Where(f => f.Kind is "response_loss" or "late" or "redeliver").Select(f => f.Operation)
                     .Concat(Checks.Where(c => c.Kind is "committed" or "reconciled").Select(c => c.Operation!)),
                 StringComparer.Ordinal)
             .Order(StringComparer.Ordinal).FirstOrDefault();
         if (conflict is not null)
             throw new FormatException(
-                $"Operation '{conflict}' cannot be both a read (replace) and a write (response_loss, committed or reconciled).");
+                $"Operation '{conflict}' cannot be both a read (replace) and a write (response_loss, late, redeliver, " +
+                "committed or reconciled).");
     }
 
     // The profile a definition names, and what it fixes: the target, the one fault that delivers the case and the
@@ -521,16 +539,31 @@ public sealed partial class Experiment
         if (legacy && !IsLegacyBuiltIn(kind))
             throw new FormatException($"Fault kind '{kind}' needs apiVersion {Version}; {LegacyVersion} has built-in kinds only.");
         if (!IsBuiltIn(kind) && customFaults?.Contains(kind) != true)
-            throw new FormatException($"Unknown fault kind '{kind}': use delay, timeout, fail, replace, response_loss, defer " +
-                "or outage, or register a handler for a custom kind with the Runner.");
+            throw new FormatException($"Unknown fault kind '{kind}': use delay, timeout, fail, replace, response_loss, defer, " +
+                "outage, late or redeliver, or register a handler for a custom kind with the Runner.");
+        bool late = kind == "late";
+        if (late)
+        {
+            if (item.TryGetProperty("value", out _)) throw new FormatException("Only replace needs value.");
+            if (item.TryGetProperty("ms", out _) && item.TryGetProperty("calls", out _))
+                throw new FormatException(
+                    "A late request completes after calls later calls or after ms virtual milliseconds, not both.");
+        }
+        else if (item.TryGetProperty("calls", out _)) throw new FormatException("Only late takes calls.");
         Fields(item, "operation", "kind", "agent", "after", "invocation", "chance", "start", "end", "limit",
-            kind == "delay" ? "ms" : null, kind == "replace" ? "value" : null);
+            kind is "delay" or "late" ? "ms" : null, kind == "replace" ? "value" : null, late ? "calls" : null);
         var start = Number(item, "start", 1, 256, 1);
+        int? ms = kind == "delay" ? Number(item, "ms", 1, legacy ? 1000 : 60_000)
+            : late && item.TryGetProperty("ms", out _) ? Number(item, "ms", 1, ClockLimit) : null;
         return new Fault(Label(item, "operation"), kind, OptionalLabel(item, "agent"), OptionalLabel(item, "after"),
             item.TryGetProperty("invocation", out _) ? Number(item, "invocation", 1, 256) : null,
             Number(item, "chance", 0, 10000, 10000), start, Number(item, "end", start, 256, 256),
-            Number(item, "limit", 1, 256, 1), kind == "delay" ? Number(item, "ms", 1, legacy ? 1000 : 60_000) : null,
-            kind == "replace" ? Label(item, "value") : null);
+            Number(item, "limit", 1, 256, 1), ms, kind == "replace" ? Label(item, "value") : null)
+        {
+            // A late request that ms does not time waits for one later call unless the rule says otherwise, as the
+            // canonical form writes it.
+            Calls = late && ms is null ? Number(item, "calls", 1, 256, 1) : null,
+        };
     }
 
     // An outage of a declared domain (ADR 0030). It begins before the arm's call start once its after mark is recorded
@@ -554,7 +587,8 @@ public sealed partial class Experiment
         };
     }
 
-    internal static bool IsBuiltIn(string kind) => IsLegacyBuiltIn(kind) || kind is "defer" or "outage";
+    internal static bool IsBuiltIn(string kind) =>
+        IsLegacyBuiltIn(kind) || kind is "defer" or "outage" or "late" or "redeliver";
 
     private static bool IsLegacyBuiltIn(string kind) =>
         kind is "delay" or "replace" or "timeout" or "fail" or "response_loss";

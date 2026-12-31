@@ -60,6 +60,9 @@ Reason = Literal[
 ]
 # Bounds what one arm adds to a record, so the largest record stays readable.
 MAX_METRICS = 256
+# Waits on an arm's clock beyond this stop the arm, so that a loop of waits
+# ends instead of spinning (ADR 0065).
+WAIT_LIMIT = 4096
 # The mark of an exception whose message the core wrote (ADR 0050). Exceptions
 # take no weak references, so the mark is an attribute that holds this object.
 _AUTHORED = object()
@@ -87,6 +90,16 @@ class Injected(Exception):
     def __init__(self, kind: str):
         super().__init__(kind)
         self.kind = kind
+
+
+class Unchanged(Exception):
+    """Raised by a replacement, or the fixture it calls, when the value it would
+    return equals what the real read returns. A perturb.dev/v3alpha1 record then
+    states the ``replace`` ineffective, and the call goes on to its later rules
+    and its read (ADR 0073); a v1 arm ends as Infrastructure Error."""
+
+    def __init__(self) -> None:
+        super().__init__("The replacement equals the real value")
 
 
 class ExperimentStopped(BaseException):
@@ -156,7 +169,7 @@ class Event:
             "agent": self.agent,
             "rule": self.rule,
         }
-        if attempts and self.kind in ("inject", "commit", "unknown"):
+        if attempts and self.kind in ("inject", "commit", "unknown", "complete"):
             doc["call"] = self.call
             if self.kind == "inject":
                 doc["stop"] = self.stop
@@ -672,6 +685,43 @@ class _Schedule:
         return self._release(idx)
 
 
+class _Late:
+    """A write request that a ``late`` injection ended (ADR 0064): the engine
+    keeps its action and runs it once, after ``remaining`` later calls of the
+    arm, once the virtual clock reaches ``due``, or when the host settles."""
+
+    __slots__ = (
+        "action",
+        "agent",
+        "call",
+        "due",
+        "injection",
+        "name",
+        "remaining",
+        "rule",
+    )
+
+    def __init__(
+        self,
+        call: int,
+        rule: int,
+        name: str,
+        agent: str,
+        action: Callable[[], Awaitable[object]],
+        remaining: int | None,
+        due: int | None,
+        injection: int,
+    ) -> None:
+        self.call = call
+        self.rule = rule
+        self.name = name
+        self.agent = agent
+        self.action = action
+        self.remaining = remaining
+        self.due = due
+        self.injection = injection
+
+
 class _Facts:
     """What exploration may place at one call: whether another member of its
     gather could go first, the custom kinds its adapter offers, and whether it
@@ -691,23 +741,42 @@ class _Group:
     """Turns for the members of one ``session.gather``.
 
     An operation of a member starts only when no member of the group is running
-    code: every member waits for an operation, is deferred or has finished. The
-    lowest-numbered waiting member goes first; when none waits, deferred members
-    resume in the order they were deferred. So the order of operations does not
-    depend on timing.
+    code: every member waits for an operation, is deferred, sleeps on the arm's
+    clock or has finished. The lowest-numbered waiting member goes first; when
+    none waits, the clock advances to the earliest wake-up, ties in the order
+    the waits began, and that member goes (ADR 0065); when none sleeps,
+    deferred members resume in the order they were deferred. So the order of
+    operations and the time of every event do not depend on timing.
     """
 
-    def __init__(self, size: int):
+    def __init__(self, size: int, advance: Callable[[int], None]):
         self.state = ["running"] * size
         self.busy = [False] * size
         self._turns: dict[int, asyncio.Future[None]] = {}
         self._deferred: list[int] = []
+        # The members that sleep on the arm's clock: (wake-up time, order).
+        self._sleeping: dict[int, tuple[int, int]] = {}
+        self._advance = advance
+
+    def alone(self, member: int) -> bool:
+        """Whether every other member has finished, so that a deferral of
+        this member has nothing to let go first (#106)."""
+        return all(s == "done" for i, s in enumerate(self.state) if i != member)
+
+    def earliest(self) -> int | None:
+        """The earliest time a sleeping member wakes up."""
+        return min((w for w, _ in self._sleeping.values()), default=None)
 
     def _pump(self) -> None:
         if "running" in self.state:
             return
         if "waiting" in self.state:
             member = self.state.index("waiting")
+        elif awake := [m for m in self._sleeping if not self._turns[m].done()]:
+            # A member whose wait was cancelled leaves by itself.
+            member = min(awake, key=self._sleeping.__getitem__)
+            wake, _ = self._sleeping.pop(member)
+            self._advance(wake)
         elif self._deferred:
             member = self._deferred.pop(0)
         else:
@@ -717,12 +786,19 @@ class _Group:
         if not turn.done():
             turn.set_result(None)
 
-    async def wait(self, member: int, state: Literal["waiting", "deferred"]) -> None:
+    async def wait(
+        self,
+        member: int,
+        state: Literal["waiting", "deferred", "sleeping"],
+        wake: tuple[int, int] | None = None,
+    ) -> None:
         turn = asyncio.get_running_loop().create_future()
         self.state[member] = state
         self._turns[member] = turn
         if state == "deferred":
             self._deferred.append(member)
+        if wake is not None:
+            self._sleeping[member] = wake
         self._pump()
         try:
             await turn
@@ -731,6 +807,7 @@ class _Group:
                 self._turns.pop(member, None)
                 if member in self._deferred:
                     self._deferred.remove(member)
+                self._sleeping.pop(member, None)
                 if self.state[member] == state:
                     self.state[member] = "running"
                 self._pump()
@@ -741,7 +818,24 @@ class _Group:
         self._turns.pop(member, None)
         if member in self._deferred:
             self._deferred.remove(member)
+        self._sleeping.pop(member, None)
         self._pump()
+
+
+class _Batch:
+    """The tool calls of one model answer that an adapter runs at once (ADR
+    0067): the indexes that have arrived, and once the batch started, the
+    gather its members run in, by index, or None for a member alone."""
+
+    __slots__ = ("count", "arrived", "started", "group", "positions", "running")
+
+    def __init__(self, count: int) -> None:
+        self.count = count
+        self.arrived: set[int] = set()
+        self.started = False
+        self.group: _Group | None = None
+        self.positions: dict[int, int] = {}
+        self.running = 0
 
 
 class Clock:
@@ -749,7 +843,10 @@ class Clock:
     0030). Waiting on it advances it at once instead of waiting in real time,
     so a five-minute outage fits in a test. A definition that declares domains
     records its time on every event; a ``delay`` advances it too, and with
-    domains it does not wait in real time either. The arm deadline stays on
+    domains it does not wait in real time either. With domains, the members of
+    a gather share the clock: a member that waits, or whose call a ``delay``
+    holds, sleeps while the others run, and the clock advances to the earliest
+    wake-up only when every member waits (ADR 0065). The arm deadline stays on
     the real clock, and the virtual clock is never a latency."""
 
     __slots__ = ("_session",)
@@ -763,10 +860,15 @@ class Clock:
 
     async def sleep(self, ms: int) -> None:
         """Advance the clock by ``ms`` (0 to 86,400,000), ending each outage
-        whose time is up on the way. Waiting outside an operation from a
-        gather member or a spawned task, or while one can run, is a host
-        defect: the arm ends as Infrastructure Error. A wait past 86,400,000
-        ms stops the arm."""
+        whose time is up on the way. In a definition with domains, a gather
+        member that waits outside an operation sleeps until the other members
+        wait too, and the clock then advances to the earliest wake-up (ADR
+        0065). Waiting outside an operation from a spawned task, or while one
+        can run, from a gather member in a definition without domains, or from
+        the scenario while a gather member can run, is a host defect: the arm
+        ends as Infrastructure Error. So is a wait inside an operation that
+        would pass a sleeping member's wake-up. A wait past 86,400,000 ms, or
+        more than 4,096 waits in an arm, stop the arm."""
         await self._session._sleep(ms)
 
 
@@ -820,6 +922,15 @@ class Session:
         # The calls whose operation has not returned. A task spawned inside an
         # operation keeps its call, but names it in a fact only while it runs.
         self._running: set[int] = set()
+        # The requests late injections hold, in the order their calls were
+        # admitted (ADR 0064).
+        self._held: list[_Late] = []
+        # The gathers running now, whose members can sleep on the clock; how
+        # many waits on the clock the arm made; and the order of the wake-ups
+        # registered so far, which breaks ties (ADR 0065).
+        self._groups: list[_Group] = []
+        self._waits = 0
+        self._order = 0
         self._transitions(self._schedule.opening())
 
     def spawn(
@@ -854,7 +965,7 @@ class Session:
             )
         if len(self._children) + len(self._members) + len(works) > 256:
             self.stop()
-        group = _Group(len(works))
+        group = _Group(len(works), self._wake)
 
         async def member(index: int, work: Callable[[], Awaitable[T]]) -> T:
             self._member.set((group, index))
@@ -865,8 +976,12 @@ class Session:
 
         tasks = [asyncio.create_task(member(i, w)) for i, w in enumerate(works)]
         self._members.extend(cast(list[asyncio.Task[object]], tasks))
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        self._groups.append(group)
+        try:
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            self._groups.remove(group)
         if self._aborted or any(
             not t.cancelled() and isinstance(t.exception(), ExperimentStopped)
             for t in tasks
@@ -1081,13 +1196,36 @@ class Session:
 
     def _advance(self, ms: int) -> None:
         """Advance the arm's clock, recording each timed release on the way.
-        Past the clock's limit the arm stops."""
+        Past the clock's limit the arm stops. Passing the wake-up of a
+        sleeping gather member is a host defect: that member would wake late
+        (ADR 0065)."""
         target = self._schedule.clock + ms
         if target > CLOCK_LIMIT:
             self.stop()
+        if any((w := g.earliest()) is not None and w < target for g in self._groups):
+            raise self._fail(
+                RuntimeError(
+                    "A wait on the arm's clock would pass the wake-up of a "
+                    "sleeping gather member"
+                )
+            )
+        self._wake(target)
+
+    def _wake(self, target: int) -> None:
+        """Move the clock to ``target``, recording the timed releases it passes
+        at their own times."""
         while (due := self._schedule.due()) is not None and due[0] <= target:
             self._transitions([self._schedule.lapse(*due)])
         self._schedule.clock = target
+
+    def _wakeup(self, ms: int) -> tuple[int, int]:
+        """A wake-up ``ms`` from now and the order it was registered in. One
+        past the clock's limit stops the arm at once."""
+        target = self._schedule.clock + ms
+        if target > CLOCK_LIMIT:
+            self.stop()
+        self._order += 1
+        return target, self._order
 
     async def _sleep(self, ms: int) -> None:
         self._guard()
@@ -1099,19 +1237,35 @@ class Session:
             raise self._fail(
                 ValueError(f"Wait 0 to {CLOCK_LIMIT} virtual milliseconds")
             )
-        # Outside an operation, other running work could record events before
-        # or after the wait, so the time of its events would depend on timing.
-        if not self._executing.get() and (
-            self._member.get() is not None
-            or self._forked.get()
-            or any(not t.done() for t in (*self._children, *self._members))
-        ):
-            raise self._fail(
-                RuntimeError(
-                    "Wait on the arm's clock outside an operation only when no "
-                    "spawned task or gather member can run"
+        self._waits += 1
+        if self._waits > WAIT_LIMIT:
+            self.stop()
+        member = self._member.get()
+        if not self._executing.get():
+            spawned = self._forked.get() or any(not t.done() for t in self._children)
+            if member is not None and self._plan.timed and not spawned:
+                # A member sleeps until every member waits: the group then
+                # wakes the earliest (ADR 0065).
+                group, index = member
+                await group.wait(index, "sleeping", self._wakeup(ms))
+                self._guard()
+                return
+            # Outside an operation, other running work could record events
+            # before or after the wait, so the time of its events would depend
+            # on timing.
+            if (
+                member is not None
+                or spawned
+                or any(not t.done() for t in self._members)
+            ):
+                raise self._fail(
+                    RuntimeError(
+                        "Wait on the arm's clock outside an operation only when "
+                        "no spawned task can run, from a gather member only in "
+                        "a definition with domains, and from the scenario only "
+                        "when no gather member can run"
+                    )
                 )
-            )
         self._advance(ms)
         await asyncio.sleep(0)
         self._guard()
@@ -1141,6 +1295,16 @@ class Session:
                 )
             )
         self._exposed(index, "applied" if applied else "ineffective")
+
+    def _try_expose(self, attempt: int, rule: int, applied: bool) -> bool:
+        """``expose`` unless the arm has ended, reached its deadline or is
+        stopping: then the report is dropped and the effect stays ``unknown``."""
+        if self._closed:
+            return False
+        if self._aborted or _killed() or self._stop():
+            return False
+        self.expose(attempt, rule, applied)
+        return True
 
     def mark(self, name: str, *, agent: str = "agent") -> None:
         """Record a state that rules (``after``) and checks can refer to."""
@@ -1267,12 +1431,14 @@ class Session:
         self, member: tuple[_Group, int] | None, held: list[bool], deferrals: list[int]
     ) -> None:
         """Let the other members of the group go first, releasing the lock so
-        that they can. Outside a gather nothing else is in flight. The deferral
-        is applied when any event but a note or an outage transition was
-        recorded while it waited: a mark or an event of another call, an
-        unknown effect included. Notes never count, so observing cannot change
-        exposure; a transition counts through the mark or call that caused it."""
-        if member is None or not deferrals:
+        that they can. Outside a gather, and in one whose other members have
+        all finished, the call keeps the lock, so that a spawned task cannot
+        go first either (R-GATHER-2, #106). The deferral is applied when any
+        event but a note or an outage transition was recorded while it
+        waited: a mark or an event of another call, an unknown effect
+        included. Notes never count, so observing cannot change exposure; a
+        transition counts through the mark or call that caused it."""
+        if member is None or not deferrals or member[0].alone(member[1]):
             return
         self._lock.release()
         held[0] = False
@@ -1292,6 +1458,108 @@ class Session:
         held[0] = True
         self._guard()
 
+    async def _park(
+        self, member: tuple[_Group, int], held: list[bool], ms: int
+    ) -> None:
+        """A delay at a call of a gather member in a definition with domains:
+        the call sleeps on the arm's clock, releasing the lock so that the
+        other members can run until it wakes (ADR 0065)."""
+        wake = self._wakeup(ms)
+        self._lock.release()
+        held[0] = False
+        await member[0].wait(member[1], "sleeping", wake)
+        await self._lock.acquire()
+        held[0] = True
+        self._guard()
+
+    async def _due(self) -> None:
+        """Before a call is admitted: count it for every held late request and
+        complete those it makes due, in the order their calls were admitted. A
+        request timed by ``ms`` is due once the clock has reached its time."""
+        clock = self._schedule.clock
+        due = []
+        for item in self._held:
+            if item.remaining is not None:
+                item.remaining -= 1
+                if item.remaining == 0:
+                    due.append(item)
+            elif item.due is not None and item.due <= clock:
+                due.append(item)
+        for item in due:
+            self._held.remove(item)
+            await self._complete(item)
+
+    async def _complete(self, item: _Late) -> None:
+        """Run a held request once, under the operation lock, as the call it
+        belongs to, and record what it did. Its injection is then applied. Its
+        reply and its error reach nobody: the agent saw a timeout long ago."""
+        self._emit("complete", item.name, item.agent, item.rule, item.call)
+        self._exposed(item.injection, "applied")
+        token = self._executing.set(item.call)
+        self._running.add(item.call)
+        try:
+            try:
+                result = await item.action()
+            except asyncio.CancelledError:
+                # The record cannot show what the request did.
+                if not (self._aborted or self._closed):
+                    self._interrupted = True
+                    self._fail(
+                        RuntimeError(
+                            "A request was cancelled while a late request completed"
+                        )
+                    )
+                raise
+            except Exception as exc:
+                # Nobody can receive the error, so the record could not show
+                # what the request did: a host defect.
+                self._fail(exc, authored=False)
+                raise
+            if (
+                not isinstance(result, Receipt)
+                or not isinstance(result.committed, (bool, type(None)))
+                or not isinstance(result.error, (Exception, type(None)))
+            ):
+                raise self._fail(
+                    TypeError(
+                        f"The action for write {item.name!r} must return "
+                        "Receipt(value, committed)"
+                    )
+                )
+            if result.committed is None:
+                self._emit("unknown", item.name, item.agent, call=item.call)
+            elif result.committed:
+                self._emit("commit", item.name, item.agent, call=item.call)
+                self._facts[item.call].committed = True
+        finally:
+            self._running.discard(item.call)
+            self._executing.reset(token)
+
+    async def settle(self) -> None:
+        """Complete every request that a ``late`` injection still holds, in the
+        order their calls were admitted (perturb.dev/v3alpha1, ADR 0064). Call
+        it when the agent has finished and before measuring: a request that
+        never completes leaves its injection ineffective, so the arm is Not
+        Exercised. It does nothing when nothing is held. Calling it inside an
+        operation, or while a spawned task or a gather member can run, is a
+        host defect: the arm ends as Infrastructure Error."""
+        self._guard()
+        if (
+            self._executing.get()
+            or self._member.get() is not None
+            or self._forked.get()
+            or any(not t.done() for t in (*self._children, *self._members))
+        ):
+            raise self._fail(
+                RuntimeError(
+                    "Settle outside an operation, when no spawned task or gather "
+                    "member can run"
+                )
+            )
+        async with self._lock:
+            while self._held:
+                await self._complete(self._held.pop(0))
+
     async def _admitted(
         self,
         name: str,
@@ -1307,6 +1575,13 @@ class Session:
         if self._schedule.calls >= self._plan.max_calls or len(self._events) > 2028:
             self._capped = True
             self.stop()
+        if self._held:
+            # The late requests due at this call complete before it, and
+            # before the outage transitions of its window.
+            await self._due()
+            if len(self._events) > 2028:
+                self._capped = True
+                self.stop()
         self._transitions(self._schedule.entering())
         call = len(self._events) + 1
         token = self._executing.set(call)
@@ -1332,6 +1607,8 @@ class Session:
             # Whether a cancelled request would leave the call owing an
             # injection (#48).
             owed = False
+            # The redeliver injection whose action runs twice (ADR 0066).
+            again: int | None = None
             try:
                 for position, (idx, f) in enumerate(rules):
                     if f.kind == "response_loss":
@@ -1343,17 +1620,18 @@ class Session:
                     custom = f.kind != "defer" and f.kind in self._interventions
                     # A custom effect ends the call unless its handler says
                     # continue. A deferral changes nothing until another call
-                    # goes first; a custom effect is unknown until it fails or
-                    # an adapter reports.
+                    # goes first, a late request until it completes and a
+                    # redelivery until the second delivery runs; a custom
+                    # effect is unknown until it fails or an adapter reports.
                     self._emit(
                         "inject",
                         f.kind,
                         agent,
                         idx + 1,
                         call,
-                        f.kind not in ("delay", "defer"),
+                        f.kind not in ("delay", "defer", "redeliver"),
                         "ineffective"
-                        if f.kind == "defer"
+                        if f.kind in ("defer", "late", "redeliver")
                         else "unknown"
                         if custom
                         else "applied",
@@ -1361,6 +1639,28 @@ class Session:
                     injection = len(self._events) - 1
                     if f.kind == "defer":
                         deferrals.append(injection)
+                    elif f.kind == "late":
+                        # The request goes on without the agent: the engine
+                        # keeps the action, and the agent sees a timeout.
+                        owed = True
+                        self._held.append(
+                            _Late(
+                                call,
+                                idx + 1,
+                                name,
+                                agent,
+                                action,
+                                f.calls,
+                                None if f.ms is None else self._schedule.clock + f.ms,
+                                injection,
+                            )
+                        )
+                        await self._defer(member, held, deferrals)
+                        raise self._signal("timeout")
+                    elif f.kind == "redeliver":
+                        # The action runs twice once the call's other effects
+                        # have acted (ADR 0066).
+                        again = injection
                     elif custom:
                         context = FaultContext(
                             f, self._trial, idx + 1, self._schedule.calls, agent, call
@@ -1390,9 +1690,14 @@ class Session:
                             )
                         self._open[(call, idx + 1)] = injection
                     elif f.ms is not None:
-                        self._advance(f.ms)
                         owed = later
-                        await asyncio.sleep(0 if self._plan.timed else f.ms / 1000)
+                        if self._plan.timed and facts.concurrent and member:
+                            # The call waits on the clock while the other
+                            # members run (ADR 0065).
+                            await self._park(member, held, f.ms)
+                        else:
+                            self._advance(f.ms)
+                            await asyncio.sleep(0 if self._plan.timed else f.ms / 1000)
                     elif f.value is not None:
                         owed = True
                         await self._defer(member, held, deferrals)
@@ -1400,9 +1705,21 @@ class Session:
                             return f.value
                         try:
                             return replacement(f.value)
+                        except Unchanged:
+                            if self._plan.api_version != V3:
+                                raise self._fail(
+                                    ValueError(f"Unchanged needs apiVersion {V3}")
+                                ) from None
                         except Exception as exc:
                             self._fail(exc, authored=False)
                             raise
+                        # The replacement changed nothing: the call goes on to
+                        # its later rules and its read, and its deferrals have
+                        # waited (ADR 0073).
+                        self._events[injection] = replace(
+                            self._events[injection], stop=False, exposure="ineffective"
+                        )
+                        deferrals.clear()
                     else:
                         owed = True
                         await self._defer(member, held, deferrals)
@@ -1431,6 +1748,12 @@ class Session:
                 # A v1 record cannot say what a failed write did.
                 if result.error is not None and self._plan.api_version != V3:
                     raise result.error
+                # Both deliveries run before either is recorded (ADR 0066).
+                copy = (
+                    await self._redeliver(name, action, again)
+                    if again is not None
+                    else None
+                )
                 if result.committed is None:
                     if self._plan.api_version != V3:
                         raise self._fail(
@@ -1443,6 +1766,11 @@ class Session:
                 elif result.committed:
                     self._emit("commit", name, agent, call=call)
                     facts.committed = True
+                if copy is not None:
+                    self._redelivered(name, agent, call, copy, facts)
+                if facts.committed:
+                    # The reply is lost after the last delivery when one
+                    # committed.
                     lost = self._schedule.lost(rules)
                     if lost is not None:
                         self._schedule.hits[lost] += 1
@@ -1462,6 +1790,41 @@ class Session:
         finally:
             self._running.discard(call)
             self._executing.reset(token)
+
+    async def _redeliver(
+        self, name: str, action: Callable[[], Awaitable[Any]], injection: int
+    ) -> Receipt[Any] | None:
+        """Deliver a write's request a second time, right after the first
+        (ADR 0066). The redelivery is applied once its action runs. The agent
+        gets the first result, so the second's exception, or its error, is
+        dropped; its receipt, if any, is what it did."""
+        self._exposed(injection, "applied")
+        try:
+            copy = await action()
+        except Exception:
+            self._guard()
+            return None
+        self._guard()
+        if not isinstance(copy, Receipt) or not isinstance(
+            copy.committed, (bool, type(None))
+        ):
+            raise self._fail(
+                TypeError(
+                    f"The action for write {name!r} must return Receipt(value, "
+                    "committed), each time it is delivered"
+                )
+            )
+        return copy
+
+    def _redelivered(
+        self, name: str, agent: str, call: int, copy: Receipt[Any], facts: _Facts
+    ) -> None:
+        """Record what the second delivery did, after the first."""
+        if copy.committed is None:
+            self._emit("unknown", name, agent, call=call)
+        elif copy.committed:
+            self._emit("commit", name, agent, call=call)
+            facts.committed = True
 
     def instrument(
         self, name: str, *, agent: str = "agent"
@@ -1519,12 +1882,14 @@ class Port:
     for an outcome of the exchange.
     """
 
-    __slots__ = ("_session",)
+    __slots__ = ("_session", "_batches")
 
     def __init__(self, session: Session) -> None:
         if not isinstance(session, Session):
             raise TypeError("A port drives a Session")
         self._session = session
+        # The open batches of this port's model answers, by turn (ADR 0067).
+        self._batches: dict[int, _Batch] = {}
 
     @property
     def operations(self) -> Mapping[str, Capability]:
@@ -1579,6 +1944,107 @@ class Port:
         )
         return receipt.value
 
+    async def member(
+        self, turn: int, index: int, count: int, work: Callable[[], Awaitable[T]]
+    ) -> T:
+        """Run ``work``, the adapter's call of tool call ``index`` of the
+        ``count`` that the model asked for in its answer ``turn``, as a member
+        of one gather with the other calls of that answer that the framework
+        runs at once (ADR 0067). ``turn`` numbers the answers this port sees,
+        from 0; ``index`` is the call's place among the ``count`` calls of the
+        answer that the adapter routes, from 0.
+
+        The first call to arrive opens the answer's batch. The batch starts
+        when ``count`` calls have arrived, or when no call arrived during two
+        turns of the event loop; a call that never arrives is left out. Then
+        each call that arrived runs ``work``: two or more run as the members of
+        one gather, in index order, as ``session.gather`` runs its members, and
+        their calls record ``gather``; a call alone, a call that arrives after
+        its batch started and a call with ``count`` 1 run ``work`` as an
+        ordinary call. Inside a member of a gather, ``work`` runs as it is. A
+        turn, index or count out of range, a count that differs from the one
+        the batch opened with, and an index that arrives twice are adapter
+        defects."""
+        session = self._session
+        session._guard()
+        for name, value, top in (
+            ("turn", turn, 2**31 - 1),
+            ("count", count, 256),
+            ("index", index, (count if isinstance(count, int) else 1) - 1),
+        ):
+            low = 1 if name == "count" else 0
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise self.defect(TypeError(f"A tool call's {name} is an integer"))
+            if not low <= value <= top:
+                raise self.defect(
+                    ValueError(f"A tool call's {name} is {low} to {top}, not {value}")
+                )
+        if count == 1 or session._member.get() is not None:
+            return await work()
+        batch = self._batches.get(turn)
+        if batch is None:
+            batch = self._batches[turn] = _Batch(count)
+        elif batch.count != count:
+            raise self.defect(
+                ValueError(f"Turn {turn} has {batch.count} tool calls, not {count}")
+            )
+        if batch.started:
+            # The batch started without this call, which runs alone.
+            return await work()
+        if index in batch.arrived:
+            raise self.defect(
+                ValueError(f"Tool call {index} of turn {turn} arrived twice")
+            )
+        batch.arrived.add(index)
+        try:
+            while not batch.started:
+                seen = len(batch.arrived)
+                if seen == batch.count:
+                    self._start(batch)
+                    break
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                if not batch.started and len(batch.arrived) == seen:
+                    self._start(batch)
+        except BaseException:
+            if batch.started:
+                self._finish(turn, batch, index)
+            else:
+                batch.arrived.discard(index)
+                if not batch.arrived and self._batches.get(turn) is batch:
+                    del self._batches[turn]
+            raise
+        group = batch.group
+        try:
+            if group is None:
+                return await work()
+            token = session._member.set((group, batch.positions[index]))
+            try:
+                return await work()
+            finally:
+                session._member.reset(token)
+        finally:
+            self._finish(turn, batch, index)
+
+    def _start(self, batch: _Batch) -> None:
+        batch.started = True
+        order = sorted(batch.arrived)
+        batch.running = len(order)
+        if len(order) > 1:
+            batch.group = _Group(len(order), self._session._wake)
+            batch.positions = {index: n for n, index in enumerate(order)}
+            self._session._groups.append(batch.group)
+
+    def _finish(self, turn: int, batch: _Batch, index: int) -> None:
+        if batch.group is not None:
+            batch.group.finish(batch.positions[index])
+        batch.running -= 1
+        if batch.running == 0:
+            if batch.group is not None:
+                self._session._groups.remove(batch.group)
+            if self._batches.get(turn) is batch:
+                del self._batches[turn]
+
     def defect(self, error: BaseException) -> BaseException:
         """Latch an adapter or host defect and return ``error`` to raise: the
         arm ends as Infrastructure Error even if a framework swallows it. A
@@ -1588,6 +2054,14 @@ class Port:
     def expose(self, attempt: int, rule: int, applied: bool) -> None:
         """``session.expose``: what a continued effect did."""
         self._session.expose(attempt, rule, applied)
+
+    def try_expose(self, attempt: int, rule: int, applied: bool) -> bool:
+        """``expose`` for a report that can come after the arm ended, such as
+        whether the client read a response body: once the arm has ended,
+        reached its deadline or is stopping, the report is dropped, the effect
+        stays ``unknown`` and the result is False. Otherwise it reports as
+        ``expose`` does and returns True."""
+        return self._session._try_expose(attempt, rule, applied)
 
     def note(self, name: str, *, agent: str = "agent") -> None:
         """``session.note``: a diagnostic observation that no rule or check reads."""

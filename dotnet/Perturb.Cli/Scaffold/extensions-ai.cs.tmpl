@@ -5,7 +5,9 @@
 // function-invoking chat client, one invariant, one goal and one case. Here the model is scripted, so the agent runs
 // offline; in your agent, wire your own model client the same way. The main variant's instructions say to check a
 // refund's status before trying again; under the broken ones the model retries blindly, so a refund whose reply was
-// lost is issued twice.
+// lost is issued twice. The main variant's refund tool also refunds an order only once, as a payment service does under
+// an idempotency key: a model that asks for the same refund twice in one answer has both calls run before it can check
+// anything.
 using System.ClientModel;
 using System.ClientModel.Primitives;
 using System.Text.Json.Nodes;
@@ -92,6 +94,7 @@ public static class ToyAgent
                 AIFunctionFactory.Create((string order) => "paid", "lookup_order", "Read an order."),
                 AIFunctionFactory.Create((string order) =>
                 {
+                    if (variant == "main" && ledger.Refunds.Contains(order)) return "refunded";
                     ledger.Refunds.Add(order);
                     return "refunded";
                 }, "issue_refund", "Refund an order."),

@@ -131,4 +131,10 @@ def check(output: Path) -> None:
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]))
+    if sys.argv[1:] == ["--paragraphs"]:
+        # The part of the check that needs no built site, for the quick gate.
+        if errors := long_paragraphs():
+            raise SystemExit("\n".join(errors))
+        print("No paragraph is longer than", LIMIT, "characters.")
+    else:
+        check(Path(sys.argv[1]))

@@ -600,12 +600,14 @@
     },
     {
       "name": "full, against today's plan",
-      "source": "the full run, against ci.yml at HEAD, which plans the version jobs of later minors",
+      "source": "the full run, against ci.yml at HEAD, which plans the version jobs of later minors and splits the Python and TypeScript mutations into more jobs",
       "from": "full",
       "scope": "unknown",
       "refused": [
         "the run's scope is unknown, not full",
-        "planned jobs are missing: python-versions (3.14), python-versions (3.15)"
+        "planned jobs are missing: qualify (macos-latest, adapter-hosts-tests-python-2-4-checks),",
+        "(ubuntu-latest, mutations-python-4), python-versions (3.14), python-versions (3.15)",
+        "jobs ci.yml does not plan: qualify (macos-latest, adapter-hosts-tests-checks),"
       ],
       "plan": "current"
     },

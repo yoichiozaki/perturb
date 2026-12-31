@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
+import time
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import httpx
 import httpx2
@@ -25,6 +28,7 @@ from perturb import (
     SemanticRun,
     Session,
     Tape,
+    Unchanged,
     explore,
     phase_of,
     run,
@@ -631,18 +635,23 @@ def execute(plan, scenario, operations):
 
 
 @pytest.mark.parametrize(
-    ("kind", "limit", "error"),
+    ("kind", "limit", "error", "attempts"),
     [
-        ("rate_limit", 3, openai.RateLimitError),
-        ("overloaded", 3, openai.InternalServerError),
-        ("timeout", 3, openai.APITimeoutError),
-        ("rate_limit", 1, None),
+        ("rate_limit", 3, openai.RateLimitError, 3),
+        ("overloaded", 3, openai.InternalServerError, 3),
+        ("timeout", 3, openai.APITimeoutError, 3),
+        ("rate_limit", 1, None, 2),
         # A cut body fails the SDK's read of a whole response: a lost connection.
-        ("cut", 3, openai.APIConnectionError),
-        ("cut", 1, None),
+        ("cut", 3, openai.APIConnectionError, 3),
+        ("cut", 1, None, 2),
+        # The SDK does not retry 401 or 403.
+        ("unauthorized", 1, openai.AuthenticationError, 1),
+        ("forbidden", 1, openai.PermissionDeniedError, 1),
     ],
 )
-def test_transport_faults_drive_native_sdk_errors_and_retries(kind, limit, error):
+def test_transport_faults_drive_native_sdk_errors_and_retries(
+    kind, limit, error, attempts
+):
     seen: list[type[BaseException] | None] = []
 
     async def scenario(session):
@@ -663,11 +672,66 @@ def test_transport_faults_drive_native_sdk_errors_and_retries(kind, limit, error
     injections = [e for e in treated.events if e.kind == "inject"]
     assert len(injections) == limit
     # The SDK makes three attempts by default; each attempt is one invocation.
-    assert len(calls) == (3 if error else 2)
+    assert len(calls) == attempts
+
+
+@pytest.mark.parametrize("retry_after", [True, False])
+def test_retried_statuses_ask_the_sdk_to_wait_one_millisecond(retry_after):
+    headers, waited = {}, {}
+
+    def transport(session):
+        return FaultTransport(
+            session, httpx2.MockTransport(text), retry_after=retry_after
+        )
+
+    async def plain(session):
+        arm = "treatment" if session.treatment else "control"
+        async with httpx2.AsyncClient(transport=transport(session)) as client:
+            response = await client.post(
+                "https://offline.invalid/v1/chat/completions", json={}
+            )
+        headers[arm] = {
+            k: v for k, v in response.headers.items() if k.startswith("retry")
+        }
+        return {"done": 1}
+
+    for kind, final in (("rate_limit", False), ("unauthorized", True)):
+        plan = replace(PLAN, faults=(Fault("model", kind),))
+        execute(plan, plain, {"model": "call"})
+        expected = (
+            {"retry-after": "0", "retry-after-ms": "1"}
+            if retry_after and not final
+            else {}
+        )
+        assert headers["treatment"] == expected, kind
+
+    async def retried(session):
+        arm = "treatment" if session.treatment else "control"
+        client = openai.AsyncOpenAI(
+            base_url="https://offline.invalid/v1/",
+            api_key="offline",
+            http_client=httpx2.AsyncClient(transport=transport(session)),
+        )
+        start = time.perf_counter()
+        await client.chat.completions.create(
+            model="m", messages=[{"role": "user", "content": "x"}]
+        )
+        waited[arm] = time.perf_counter() - start
+        return {"done": 1}
+
+    # openai-python waits what retry-after-ms says when it is above zero; without
+    # it, its own back-off of at least 0.375 s.
+    plan = replace(PLAN, faults=(Fault("model", "rate_limit", limit=1),))
+    execute(plan, retried, {"model": "call"})
+    if retry_after:
+        assert waited["treatment"] < 0.25
+    else:
+        assert waited["treatment"] > 0.3
 
 
 def streamed(_: httpx2.Request) -> httpx2.Response:
-    """A streamed completion of four chunks, as server-sent events."""
+    """A streamed completion of four chunks, the last with the stop, as
+    server-sent events."""
     events = [
         {
             "id": "c",
@@ -675,7 +739,11 @@ def streamed(_: httpx2.Request) -> httpx2.Response:
             "created": 0,
             "model": "m",
             "choices": [
-                {"index": 0, "delta": {"content": word}, "finish_reason": None}
+                {
+                    "index": 0,
+                    "delta": {"content": word},
+                    "finish_reason": "stop" if word == "four" else None,
+                }
             ],
         }
         for word in ("one ", "two ", "three ", "four")
@@ -723,7 +791,16 @@ ROOT = Path(__file__).resolve().parents[2]
 # same files.
 REWRITES = [
     json.loads((ROOT / "conformance" / name).read_text(encoding="utf-8"))
-    for name in ("truncate.json", "content-filter.json", "malformed-arguments.json")
+    for name in (
+        "truncate.json",
+        "content-filter.json",
+        "malformed-arguments.json",
+        "unknown-tool.json",
+        "wrong-type-arguments.json",
+        "repeated-call.json",
+        "refusal.json",
+        "stream-error.json",
+    )
 ]
 CASES = {case["name"]: case for case in REWRITES[0]["cases"]}
 STREAM = "text/event-stream"
@@ -789,17 +866,31 @@ def served(case):
 )
 def test_rewriting_faults_change_each_response_as_the_conformance_files_say(kind, case):
     seen = {}
+    received: dict[str, list[str]] = {}
+    then = case.get("then", [])
 
     async def scenario(session):
         arm = "treatment" if session.treatment else "control"
-        transport = FaultTransport(session, httpx2.MockTransport(served(case)))
+        bodies = received.setdefault(arm, [])
+        answer = served(case)
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            bodies.append(request.content.decode("utf-8"))
+            return answer(request)
+
+        transport = FaultTransport(session, httpx2.MockTransport(handler))
+        url = f"https://offline.invalid{case['path']}"
         async with httpx2.AsyncClient(transport=transport) as client:
             try:
-                response = await client.post(
-                    f"https://offline.invalid{case['path']}", json={}
-                )
+                response = await client.post(url, json={})
             except Exception:  # noqa: BLE001 - a framework may swallow the defect
                 return {"done": 1}
+            for step in then:
+                body = step["request"]
+                if isinstance(body, str):
+                    await client.post(url, content=body.encode())
+                else:
+                    await client.post(url, json=body)
         seen[arm] = (response.status_code, decode(case["type"], response.text))
         return {"done": 1}
 
@@ -807,7 +898,8 @@ def test_rewriting_faults_change_each_response_as_the_conformance_files_say(kind
         # A string body is the text sent, compared after parsing it alike.
         return decode(case["type"], encode(case["type"], value).decode())
 
-    plan = replace(PLAN, faults=(Fault("model", kind),))
+    # Later requests of the arm are sent unfaulted, to see what the server gets.
+    plan = replace(PLAN, faults=(Fault("model", kind, invocation=1),))
     control, treated = execute(plan, scenario, {"model": "call"}).results
     status = case.get("status", 200)
     assert (control.outcome, seen["control"]) == (
@@ -821,9 +913,16 @@ def test_rewriting_faults_change_each_response_as_the_conformance_files_say(kind
             "Passed",
             (status, expected(case["rewritten"])),
         )
+    for arm, member in (("control", "request"), ("treatment", "forwarded")):
+        got = received[arm][1:]
+        assert [
+            text if isinstance(step["request"], str) else json.loads(text)
+            for step, text in zip(then, got, strict=True)
+        ] == [step[member] for step in then], arm
     # v3alpha1 records whether the rewrite changed the response; one that changed
     # nothing cannot pass, though v1 above passes it.
     seen.clear()
+    received.clear()
     _, treated = execute(
         replace(plan, api_version=V3), scenario, {"model": "call"}
     ).results
@@ -983,21 +1082,155 @@ def test_a_cancelled_request_leaves_its_effect_unknown():
     assert (treated.outcome, treated.issues) == ("Not Exercised", ("unexposed-1",))
 
 
+@pytest.mark.parametrize(
+    ("reading", "body", "exposure", "outcome", "issues"),
+    [
+        ("read", b"{}", "applied", "Passed", ()),
+        ("close", b"{}", "ineffective", "Not Exercised", ("unexposed-1",)),
+        # Nothing is kept of an empty body, so only a read meets the cut.
+        ("close", b"", "ineffective", "Not Exercised", ("unexposed-1",)),
+        ("leave", b"{}", "unknown", "Not Exercised", ("unexposed-1",)),
+    ],
+)
+def test_a_cut_is_applied_only_when_the_client_reads_up_to_it(
+    reading, body, exposure, outcome, issues
+):
+    # A cut that the client never reads changed nothing that it received
+    # (ADR 0072): it is ineffective when the client closes the body first,
+    # and unknown when the body outlives the arm, whose report would come too
+    # late. The .NET and TypeScript suites require the same.
+    left: list[httpx2.Response] = []
+
+    async def scenario(session):
+        transport = FaultTransport(
+            session, httpx2.MockTransport(lambda _: httpx2.Response(200, content=body))
+        )
+        client = httpx2.AsyncClient(transport=transport)
+        request = client.build_request(
+            "POST", "https://offline.invalid/v1/chat/completions", json={}
+        )
+        response = await client.send(request, stream=True)
+        if reading == "read":
+            with contextlib.suppress(httpx2.RemoteProtocolError):
+                await response.aread()
+        elif reading == "close":
+            await response.aclose()
+        else:
+            left.append(response)
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("model", "cut"),), api_version=V3)
+    control, treated = execute(plan, scenario, {"model": "call"}).results
+    assert control.outcome == "Passed"
+    assert [e.exposure for e in treated.events if e.kind == "inject"] == [exposure]
+    assert (treated.outcome, treated.issues) == (outcome, issues)
+    if left:
+        # Read after its arm ended, the body still fails as cut, and the report
+        # it would make is dropped rather than raised.
+        with pytest.raises(Exception) as raised:
+            asyncio.run(left[1].aread())
+        assert isinstance(raised.value, httpx2.RemoteProtocolError), raised.value
+
+
+def test_a_cut_closed_while_its_arm_stops_reports_nothing():
+    # Closing the body while the arm stops does not raise: the report is
+    # dropped and the cut stays unknown (ADR 0072). The .NET and TypeScript
+    # suites require the same.
+    asked = {"stop": False}
+    closed: list[bool] = []
+
+    async def scenario(session):
+        transport = FaultTransport(
+            session, httpx2.MockTransport(lambda _: httpx2.Response(200, json={}))
+        )
+        client = httpx2.AsyncClient(transport=transport)
+        request = client.build_request(
+            "POST", "https://offline.invalid/v1/chat/completions", json={}
+        )
+        response = await client.send(request, stream=True)
+        if session.treatment:
+            asked["stop"] = True
+            await response.aclose()
+            closed.append(True)
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("model", "cut"),), api_version=V3)
+    result = asyncio.run(
+        run(
+            plan,
+            scenario,
+            target="adapters",
+            operations={"model": "call"},
+            interventions=INTERVENTIONS,
+            stop=lambda: asked["stop"],
+        )
+    )
+    assert closed == [True]
+    treated = result.results[1]
+    assert [e.exposure for e in treated.events if e.kind == "inject"] == ["unknown"]
+    assert treated.outcome == "Aborted"
+
+
+def test_an_effect_before_a_cut_changed_nothing_at_once():
+    # Only the last effect on a request acts. A cut reports the others as soon
+    # as it holds the body, before the client reads it (ADR 0072); the handlers
+    # are wrapped, so their phases do not refuse the pair.
+    async def scenario(session):
+        transport = FaultTransport(
+            session, httpx2.MockTransport(lambda _: httpx2.Response(200, json={}))
+        )
+        async with httpx2.AsyncClient(transport=transport) as client:
+            response = await client.send(
+                client.build_request(
+                    "POST", "https://offline.invalid/v1/chat/completions", json={}
+                ),
+                stream=True,
+            )
+            await response.aclose()
+        return {"done": 1}
+
+    faults = (Fault("model", "truncate"), Fault("model", "cut"))
+    unphased = {k: (lambda c, h=h: h(c)) for k, h in INTERVENTIONS.items()}
+    _, treated = asyncio.run(
+        run(
+            replace(PLAN, faults=faults, api_version=V3),
+            scenario,
+            target="adapters",
+            operations={"model": "call"},
+            interventions=unphased,
+        )
+    ).results
+    assert [e.exposure for e in treated.events if e.kind == "inject"] == [
+        "ineffective",
+        "ineffective",
+    ]
+
+
 def test_the_adapters_declare_where_their_effects_act():
     kinds = {**INTERVENTIONS, **PROPOSAL_INTERVENTIONS, **WIRE, **A2A}
     assert {kind: phase_of(handler) for kind, handler in kinds.items()} == {
         "rate_limit": "admit",
         "server_error": "admit",
         "overloaded": "admit",
+        "unauthorized": "admit",
+        "forbidden": "admit",
         "prompt_filter": "admit",
         "cut": "response",
         "truncate": "response",
         "content_filter": "response",
         "malformed_arguments": "response",
+        "unknown_tool": "response",
+        "wrong_type_arguments": "response",
+        "repeated_call": "response",
+        "refusal": "response",
+        "stream_error": "response",
         "swap_subject": "response",
         "session_lost": "dispatch",
+        "rpc_error": "response",
         "task_failed": "admit",
         "task_failed_after_commit": "response",
+        "task_canceled": "response",
+        "task_input_required": "response",
     }
 
 
@@ -1188,6 +1421,200 @@ def test_the_sdk_raises_a_filtered_prompt_as_the_service_would(surface):
     ]
 
 
+FILES = {file["kind"]: {c["name"]: c for c in file["cases"]} for file in REWRITES}
+
+
+async def observe(client: openai.AsyncOpenAI, case) -> dict[str, object]:
+    """What an agent reads of a vector case through the SDK: the text, the
+    refusal, the function calls as (call id, name, arguments), and an error."""
+    ask = [{"role": "user", "content": "x"}]
+    stream = case["type"] == STREAM
+    seen: dict[str, object] = {"text": "", "refusal": "", "calls": [], "error": None}
+    if case["path"].endswith("/chat/completions") and not stream:
+        completion = await client.chat.completions.create(model="m", messages=ask)
+        message = completion.choices[0].message
+        seen["text"], seen["refusal"] = message.content or "", message.refusal or ""
+        seen["calls"] = [
+            (c.id, c.function.name, c.function.arguments)
+            for c in message.tool_calls or []
+            if c.type == "function"
+        ]
+        return seen
+    if case["path"].endswith("/chat/completions"):
+        calls: dict[int, list[str]] = {}
+        text, refusal = [], []
+        try:
+            chunks = await client.chat.completions.create(
+                model="m", messages=ask, stream=True
+            )
+            async for chunk in chunks:
+                for choice in chunk.choices:
+                    text.append(choice.delta.content or "")
+                    refusal.append(choice.delta.refusal or "")
+                    for call in choice.delta.tool_calls or []:
+                        held = calls.setdefault(call.index, ["", "", ""])
+                        held[0] += call.id or ""
+                        if call.function is not None:
+                            held[1] += call.function.name or ""
+                            held[2] += call.function.arguments or ""
+        except openai.APIError as error:
+            seen["error"] = (type(error).__name__, error.message)
+        seen["text"], seen["refusal"] = "".join(text), "".join(refusal)
+        seen["calls"] = [tuple(held) for _, held in sorted(calls.items())]
+        return seen
+    if not stream:
+        response = await client.responses.create(model="m", input="x")
+    else:
+        response = None
+        events = await client.responses.create(model="m", input="x", stream=True)
+        async for event in events:
+            if event.type == "error":
+                seen["error"] = (event.code, event.message)
+            elif event.type in ("response.completed", "response.incomplete"):
+                response = event.response
+        if response is None:
+            return seen
+    seen["text"] = response.output_text
+    seen["refusal"] = "".join(
+        part.refusal
+        for item in response.output
+        if item.type == "message"
+        for part in item.content
+        if part.type == "refusal"
+    )
+    seen["calls"] = [
+        (item.call_id, item.name, item.arguments)
+        for item in response.output
+        if item.type == "function_call"
+    ]
+    return seen
+
+
+REFUSAL = "Perturb injected refusal: I'm sorry, but I can't help with that."
+STREAM_ERROR = (
+    "Perturb injected stream_error: the server had an error while processing "
+    "your request."
+)
+LOOKUP = ("call_1", "lookup", '{"order": 7}')
+ORDER = ("call_1", "lookup_order", '{"order_id": "order-1"}')
+STATUS = ("call_2", "refund_status", "{}")
+TEXT = "one two three four"
+
+
+def read_as(text="", refusal="", calls=(), error=None):
+    return {"text": text, "refusal": refusal, "calls": list(calls), "error": error}
+
+
+@pytest.mark.parametrize(
+    ("kind", "name", "expected"),
+    [
+        (
+            "unknown_tool",
+            "chat",
+            read_as(TEXT, calls=[("call_1", "perturb_unknown_tool", '{"order": 7}')]),
+        ),
+        (
+            "unknown_tool",
+            "chat-stream",
+            read_as(calls=[(ORDER[0], "perturb_unknown_tool", ORDER[2]), STATUS]),
+        ),
+        (
+            "unknown_tool",
+            "responses",
+            read_as(TEXT, calls=[("call_1", "perturb_unknown_tool", "{}")]),
+        ),
+        (
+            "unknown_tool",
+            "responses-stream",
+            read_as(TEXT, calls=[("call_1", "perturb_unknown_tool", "{}")]),
+        ),
+        (
+            "wrong_type_arguments",
+            "chat-stream",
+            read_as(calls=[(*ORDER[:2], '{"order_id": 7}'), STATUS]),
+        ),
+        (
+            "wrong_type_arguments",
+            "responses",
+            read_as("Checking the order.", calls=[(*ORDER[:2], '{"order_id": 7}')]),
+        ),
+        (
+            "wrong_type_arguments",
+            "responses-stream",
+            read_as(calls=[(*ORDER[:2], '{"order_id": 7}')]),
+        ),
+        (
+            "repeated_call",
+            "chat",
+            read_as(TEXT, calls=[LOOKUP, ("call_1_perturb", *LOOKUP[1:])]),
+        ),
+        (
+            "repeated_call",
+            "chat-stream",
+            read_as(calls=[ORDER, STATUS, ("call_1_perturb", *ORDER[1:])]),
+        ),
+        (
+            "repeated_call",
+            "responses",
+            read_as(
+                TEXT,
+                calls=[("call_1", "lookup", "{}"), ("call_1_perturb", "lookup", "{}")],
+            ),
+        ),
+        (
+            "repeated_call",
+            "responses-stream",
+            read_as(
+                TEXT,
+                calls=[("call_1", "lookup", "{}"), ("call_1_perturb", "lookup", "{}")],
+            ),
+        ),
+        ("refusal", "chat", read_as(refusal=REFUSAL, calls=[LOOKUP])),
+        ("refusal", "chat-stream", read_as(refusal=REFUSAL, calls=[LOOKUP])),
+        (
+            "refusal",
+            "responses",
+            read_as(refusal=REFUSAL, calls=[("call_1", "lookup", "{}")]),
+        ),
+        (
+            "refusal",
+            "responses-stream",
+            read_as(refusal=REFUSAL, calls=[("call_1", "lookup", "{}")]),
+        ),
+        (
+            "stream_error",
+            "chat-stream",
+            read_as("one two three ", error=("APIError", STREAM_ERROR)),
+        ),
+        (
+            "stream_error",
+            "responses-stream",
+            read_as(error=("server_error", STREAM_ERROR)),
+        ),
+    ],
+)
+def test_the_sdk_reads_each_model_response_fault_as_the_service_would_send_it(
+    kind, name, expected
+):
+    seen = {}
+    case = FILES[kind][name]
+
+    async def scenario(session):
+        arm = "treatment" if session.treatment else "control"
+        seen[arm] = await observe(sdk(session, served(case)), case)
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("model", kind),))
+    _, treated = execute(plan, scenario, {"model": "call"}).results
+    assert seen["treatment"] == expected
+    assert seen["control"] != expected
+    # Each is a successful response: the SDK does not retry it.
+    assert [(e.kind, e.name) for e in treated.events] == [
+        ("call", "model"),
+        ("inject", kind),
+    ]
+
+
 # Exploration of the streamed answer below; the .NET adapter tests compare theirs to it.
 EXPLORE_MODEL = ROOT / "conformance/explore-model.json"
 ANSWER = Experiment(
@@ -1202,7 +1629,8 @@ ANSWER = Experiment(
 def answering(fixed: bool):
     """An agent that streams its answer. On an error the broken one answers
     with the words it has; the fixed one asks again, up to three times, and
-    also when the length limit or the content filter withheld text."""
+    also when the stream ended without a stop, the length limit or the content
+    filter withheld text, or the model refused."""
 
     async def scenario(session):
         client = sdk(session, streamed)
@@ -1210,17 +1638,19 @@ def answering(fixed: bool):
         for attempt in range(3 if fixed else 1):
             if attempt:
                 session.mark("retry")
-            words, finish = [], None
+            words, finish, refused = [], None, False
             try:
                 stream = await client.chat.completions.create(
                     model="m", messages=[{"role": "user", "content": "x"}], stream=True
                 )
                 async for chunk in stream:
-                    words.append(chunk.choices[0].delta.content or "")
+                    delta = chunk.choices[0].delta
+                    words.append(delta.content or "")
+                    refused = refused or bool(delta.refusal)
                     finish = chunk.choices[0].finish_reason or finish
             except openai.APIError:
                 continue
-            if finish not in ("length", "content_filter"):
+            if finish not in (None, "length", "content_filter") and not refused:
                 break
         return {"complete": int("".join(words) == "one two three four")}
 
@@ -1248,31 +1678,33 @@ def test_exploration_cuts_filters_and_truncates_every_model_call_unasked():
 
     broken = search(False)
     # The SDK retries a failed or timed-out request before the stream starts, so
-    # only the filters, the cut and the truncation, which the transport offers,
-    # reach the agent. The answer has no tool call, so malformed arguments change
+    # only what the transport offers reaches the agent: the filters, the cut, the
+    # truncation, the refusal, the stream error and the statuses that the SDK does
+    # not retry. The answer has no tool call, so the faults of tool calls change
     # nothing.
+    offered = [
+        ("violation", "content_filter"),
+        ("violation", "cut"),
+        ("violation", "forbidden"),
+        ("passed", "malformed_arguments"),
+        ("violation", "prompt_filter"),
+        ("violation", "refusal"),
+        ("passed", "repeated_call"),
+        ("violation", "stream_error"),
+        ("violation", "truncate"),
+        ("violation", "unauthorized"),
+        ("passed", "unknown_tool"),
+        ("passed", "wrong_type_arguments"),
+    ]
     assert short(broken) == [
         ["passed", "fail 1"],
         ["passed", "timeout 1"],
-        ["violation", "content_filter 1"],
-        ["violation", "cut 1"],
-        ["passed", "malformed_arguments 1"],
-        ["violation", "prompt_filter 1"],
-        ["violation", "truncate 1"],
-        ["passed", "fail 1", "fail 2"],
-        ["passed", "fail 1", "timeout 2"],
-        ["violation", "fail 1", "content_filter 2"],
-        ["violation", "fail 1", "cut 2"],
-        ["passed", "fail 1", "malformed_arguments 2"],
-        ["violation", "fail 1", "prompt_filter 2"],
-        ["violation", "fail 1", "truncate 2"],
-        ["passed", "timeout 1", "fail 2"],
-        ["passed", "timeout 1", "timeout 2"],
-        ["violation", "timeout 1", "content_filter 2"],
-        ["violation", "timeout 1", "cut 2"],
-        ["passed", "timeout 1", "malformed_arguments 2"],
-        ["violation", "timeout 1", "prompt_filter 2"],
-        ["violation", "timeout 1", "truncate 2"],
+        *([verdict, f"{kind} 1"] for verdict, kind in offered),
+        *(
+            [verdict, f"{first} 1", f"{kind} 2"]
+            for first in ("fail", "timeout")
+            for verdict, kind in [("passed", "fail"), ("passed", "timeout"), *offered]
+        ),
     ]
     # The filtered answer is empty, and the broken agent gives it as final.
     assert broken.findings[0].faults == (
@@ -1281,7 +1713,7 @@ def test_exploration_cuts_filters_and_truncates_every_model_call_unasked():
     _, treatment = broken.candidates[2].evidence
     assert treatment.metrics == {"complete": 0}
     fixed = search(True)
-    assert (fixed.verdict, len(fixed.candidates)) == ("passed", 49)
+    assert (fixed.verdict, len(fixed.candidates)) == ("passed", 154)
     document = json.dumps(broken.document(), indent=2) + "\n"
     assert document == EXPLORE_MODEL.read_text(encoding="utf-8")
 
@@ -1493,6 +1925,39 @@ def test_middleware_observes_commit_and_loses_the_reply():
     assert treated.metrics == {"done": 2, "paid": 1}
 
 
+def test_middleware_holds_a_late_payment_until_the_host_settles():
+    # The tool call times out for the model; the framework's function runs
+    # only when the host settles, as the call that the late rule ended.
+    ledger: list[str] = []
+
+    async def pay(amount: int) -> str:
+        """Pay an amount."""
+        ledger.append("paid")
+        return "receipt-1"
+
+    async def scenario(session):
+        ledger.clear()
+        await agent_run(
+            session,
+            [pay],
+            tool_calls("pay", {"amount": 5}),
+            commits={"pay": lambda: len(ledger)},
+        )
+        before = len(ledger)
+        await session.settle()
+        return {"done": 1, "before": before, "paid": len(ledger)}
+
+    plan = replace(PLAN, faults=(Fault("pay", "late", calls=9),), api_version=V3)
+    treated = execute(plan, scenario, {"pay": "write", "model": "call"}).results[1]
+    assert treated.metrics == {"before": 0, "done": 1, "paid": 1}
+    pay_call = next(e.seq for e in treated.events if e.name == "pay")
+    assert [(e.kind, e.call) for e in treated.events if e.call == pay_call] == [
+        ("inject", pay_call),
+        ("complete", pay_call),
+        ("commit", pay_call),
+    ]
+
+
 def test_middleware_fails_closed_for_unregistered_tools_and_missing_probes():
     async def other(x: str) -> str:
         """Unregistered tool."""
@@ -1569,9 +2034,29 @@ def test_middleware_keeps_what_a_raising_tool_did(mode, effect):
     assert events(VERSION) == [("call", "pay")]
 
 
+def _unchanged(label, given):
+    """A fixture whose answer would equal the real one (ADR 0073)."""
+    raise Unchanged()
+
+
 WIRE_CASES = json.loads(
     (Path(__file__).parents[2] / "conformance/mcp-wire.json").read_bytes()
 )
+
+
+def received_fields(case: dict, heard: list[tuple[object, Any]]) -> list[str] | None:
+    """The names of the case's header fields that the server received with the
+    case's own request, sorted, or None when the server never received it."""
+    names = sorted({name.lower() for name, _ in case.get("headers", [])})
+    held = next(
+        (
+            headers
+            for message, headers in heard
+            if isinstance(message, dict) and message.get("id") == case["request"]["id"]
+        ),
+        None,
+    )
+    return None if held is None else [name for name in names if name in held]
 
 
 @pytest.mark.parametrize(
@@ -1580,6 +2065,7 @@ WIRE_CASES = json.loads(
 def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
     ledger: list[str] = []
     sent: list[object] = []
+    heard: list[tuple[object, Any]] = []
     got: list[dict[str, object]] = []
 
     drop = case.get("drop")
@@ -1599,6 +2085,7 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
         except (ValueError, RecursionError):
             message = None
         sent.append(message)
+        heard.append((message, request.headers))
         method = message.get("method") if isinstance(message, dict) else None
         if method == "tools/call":
             params = message.get("params") if isinstance(message, dict) else None
@@ -1610,9 +2097,34 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
         if drop is not None:
             raise dropped(request)
         rpc_id = message.get("id") if isinstance(message, dict) else None
-        return httpx2.Response(
-            200, json={"jsonrpc": "2.0", "id": rpc_id, "result": result}
-        )
+        if method == "tools/call" and "depth" in case:
+            nested: list[object] = []
+            for _ in range(case["depth"] - 3):
+                nested = [nested]
+            result = {"nested": nested}
+        if method == "tools/call" and "media" in case:
+            return httpx2.Response(
+                200, content=b"served", headers={"content-type": case["media"]}
+            )
+        reply: dict[str, object] = {"jsonrpc": "2.0", "id": rpc_id}
+        if method == "tools/call" and case.get("serves") == "error":
+            reply["error"] = WIRE_CASES["refused"]
+        else:
+            reply["result"] = result
+        if case.get("stream"):
+            # A notification, then the response, as a server streams them.
+            note = {"jsonrpc": "2.0", "method": "notifications/message"}
+            note["params"] = {"level": "info", "data": "working"}
+            body = (
+                f"event: message\ndata: {json.dumps(note)}\n\n"
+                f"event: message\nid: 1\ndata: {json.dumps(reply)}\n\n"
+            )
+            return httpx2.Response(
+                200,
+                content=body.encode(),
+                headers={"content-type": "text/event-stream"},
+            )
+        return httpx2.Response(200, json=reply)
 
     def probe() -> int:
         if drop == "down" and ledger:
@@ -1622,8 +2134,11 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
     async def scenario(session):
         ledger.clear()
         sent.clear()
+        heard.clear()
         fixtures = (
-            {"lookup_order": lambda label, arguments: case["fixture"]}
+            {"lookup_order": _unchanged}
+            if case.get("unchanged")
+            else {"lookup_order": lambda label, arguments: case["fixture"]}
             if "fixture" in case
             else {"lookup_order": lambda label, arguments: arguments}
             if case.get("echo")
@@ -1660,14 +2175,39 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
                 seen["error"] = "infrastructure"
             else:
                 seen["status"] = response.status_code
-                if response.status_code == 200:
-                    reply = response.json()
+                media = response.headers.get("content-type", "")
+                if response.status_code == 200 and media.startswith(
+                    "text/event-stream"
+                ):
+                    messages = [
+                        json.loads(line[len("data: ") :])
+                        for line in response.text.split("\n")
+                        if line.startswith("data: ")
+                    ]
+                    notes = [m for m in messages if "method" in m]
+                    seen["notices"] = len(notes)
+                    reply = next(m for m in messages if "method" not in m)
+                elif response.status_code == 200 and media.startswith(
+                    "application/json"
+                ):
+                    try:
+                        reply = response.json()
+                    except ValueError:
+                        reply = None
+                else:
+                    reply = None
+                if reply is not None:
                     assert reply["id"] == case["request"]["id"]
-                    seen["result"] = reply["result"]
+                    if "error" in reply:
+                        seen["rpcError"] = reply["error"]
+                    else:
+                        seen["result"] = reply["result"]
             seen["sent"] = bool(sent)
             seen["then"] = [
                 await mcp_step(http, step, sent) for step in case.get("then", [])
             ]
+        seen["refunds"] = len(ledger)
+        seen["fields"] = received_fields(case, heard)
         got.append(seen)
         return {"done": 1}
 
@@ -1676,7 +2216,11 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
         PLAN,
         faults=tuple(
             Fault(
-                f["operation"], f["kind"], value=f.get("value"), start=f.get("start", 1)
+                f["operation"],
+                f["kind"],
+                value=f.get("value"),
+                start=f.get("start", 1),
+                calls=f.get("calls"),
             )
             for f in faults
         ),
@@ -1695,14 +2239,23 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
     assert treated.outcome == case["outcome"], treated.error
     seen = got[-1]
     assert [[e.kind, e.name] for e in treated.events] == case["events"]
+    if "exposures" in case:
+        injected = [e.exposure for e in treated.events if e.kind == "inject"]
+        assert injected == case["exposures"]
     assert seen["sent"] is case["sent"]
     if case["outcome"] == "Infrastructure Error":
         return
     assert seen.get("status") == case.get("status")
     assert seen.get("error") == case.get("error")
     assert seen.get("result") == case.get("result")
+    assert seen.get("rpcError") == case.get("rpcError")
+    assert seen.get("notices") == case.get("notices")
     then = [{"sent": s["sent"], "status": s["status"]} for s in case.get("then", [])]
     assert seen["then"] == then
+    if "refunds" in case:
+        assert seen["refunds"] == case["refunds"]
+    if "fields" in case:
+        assert seen["fields"] == case["fields"]
 
 
 async def mcp_step(
@@ -2019,6 +2572,72 @@ def test_a_lost_session_stays_lost_for_the_mcp_client():
     assert seen[True][2].count(("DELETE", None)) == 1
 
 
+def test_an_rpc_error_reaches_the_mcp_client_after_the_write_commits():
+    """rpc_error through the `mcp` package's client and its server, which
+    streams each answer: the refund runs once, the client raises the injected
+    JSON-RPC error in place of its result, and the session goes on."""
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+    from refund_agent import URL, Ledger, Serving, Sessions, build_tools, refund_server
+
+    seen: dict[bool, tuple[list[object], int]] = {}
+
+    async def scenario(session):
+        results: list[object] = []
+        ledger = Ledger()
+        server = refund_server(build_tools(session, ledger, "broken"))
+        app = server.streamable_http_app()
+        async with server.session_manager.run():
+            wire = WireTransport(
+                session,
+                Sessions(Serving(app)),
+                commits={"issue_refund": lambda: len(ledger.entries)},
+            )
+            async with (
+                httpx2.AsyncClient(transport=wire, timeout=30) as http,
+                streamable_http_client(URL, http_client=http) as (read, write, *_),
+                ClientSession(read, write) as client,
+            ):
+                await client.initialize()
+                for name, arguments in (
+                    ("issue_refund", {"order_id": "order-1", "amount_cents": 3500}),
+                    ("refund_status", {"order_id": "order-1"}),
+                ):
+                    try:
+                        result = await client.call_tool(name, arguments)
+                        results.append(result.content[0].text)
+                    except Exception as error:  # noqa: BLE001
+                        results.append((type(error).__name__, str(error)))
+        seen[session.treatment] = (results, ledger.count("order-1"))
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("issue_refund", "rpc_error"),), api_version=V3)
+    _, treated = asyncio.run(
+        run(
+            plan,
+            scenario,
+            target="adapters",
+            operations={"issue_refund": "write", "refund_status": "read"},
+            interventions=WIRE,
+        )
+    ).results
+    assert (treated.outcome, treated.error) == ("Passed", None)
+    assert [
+        (e.kind, e.name, e.exposure) for e in treated.events if e.kind != "mark"
+    ] == [
+        ("call", "issue_refund", None),
+        ("inject", "rpc_error", "applied"),
+        ("commit", "issue_refund", None),
+        ("call", "refund_status", None),
+    ]
+    erred = (
+        "MCPError",
+        "Perturb injected rpc_error: the server failed after the tool ran",
+    )
+    assert seen[False] == (["rf-1", "refunded"], 1)
+    assert seen[True] == ([erred, "refunded"], 1)
+
+
 A2A_CASES = json.loads(
     (Path(__file__).parents[2] / "conformance/a2a-wire.json").read_bytes()
 )
@@ -2066,13 +2685,15 @@ def a2a_server(
     remote: str | None = None,
     answer: str | None = None,
     drop: str | None = None,
+    heard: list[tuple[object, Any]] | None = None,
 ):
     """The conformance file's agents: a served task, a stream of the streamed
     results, or an empty result, with each message to the refunds agent counted.
     With ``remote`` "error", every message gets the file's JSON-RPC failure, and
     with an ``answer``, every message gets that text, as an event stream for a
     streaming message. With ``drop``, the connection ends early before or after
-    the server handles the message."""
+    the server handles the message. ``heard`` collects each message the server
+    read with the fields it came with."""
 
     def dropped(request: httpx.Request) -> httpx.RemoteProtocolError:
         return httpx.RemoteProtocolError(
@@ -2088,6 +2709,8 @@ def a2a_server(
         except ValueError:
             message = None
         sent.append(message)
+        if heard is not None:
+            heard.append((message, request.headers))
         method = message.get("method") if isinstance(message, dict) else None
         if method in ("SendMessage", "SendStreamingMessage") and (
             request.url.path.rstrip("/") == "/refunds"
@@ -2165,6 +2788,10 @@ async def a2a_then(
         record["sent"] = len(sent) > before
         if not record["sent"] and response is not None:
             record["status"] = response.status_code
+            if response.headers.get("content-type", "").startswith("text/event-stream"):
+                record["stream"] = stream_results(response, step["request"]["id"])
+                seen.append(record)
+                continue
             reply = json.loads(response.text)
             assert reply["id"] == step["request"]["id"]
             key = "rpcError" if "error" in reply else "result"
@@ -2190,13 +2817,17 @@ def stream_results(response: httpx.Response, rpc_id: object) -> list[object]:
 def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
     ledger: list[str] = []
     sent: list[object] = []
+    heard: list[tuple[object, Any]] = []
     got: list[dict[str, object]] = []
 
     async def scenario(session):
         ledger.clear()
         sent.clear()
+        heard.clear()
         fixtures = (
-            {"lookup_order": lambda label, message: case["fixture"]}
+            {"lookup_order": _unchanged}
+            if case.get("unchanged")
+            else {"lookup_order": lambda label, message: case["fixture"]}
             if "fixture" in case
             else {"lookup_order": lambda label, message: message}
             if case.get("echo")
@@ -2218,6 +2849,7 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
                     case.get("remote"),
                     a2a_text(case["answer"]) if "answer" in case else None,
                     drop,
+                    heard,
                 )
             ),
             agents=case.get("agents", A2A_CASES["agents"]),
@@ -2237,7 +2869,10 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
                     if "url" in case
                     else f"http://agents.test/{case['agent']}",
                     content=body,
-                    headers={"content-type": "application/json"},
+                    headers=[
+                        ("content-type", "application/json"),
+                        *((name, value) for name, value in case.get("headers", [])),
+                    ],
                 )
             except httpx.ReadTimeout:
                 seen["error"] = "timeout"
@@ -2270,13 +2905,22 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
                 for key in ("result", "rpcError", "stream"):
                     bound(case.get(key), seen.get(key), names)
             seen["then"] = await a2a_then(http, case, sent, names)
+        seen["refunds"] = len(ledger)
+        seen["fields"] = received_fields(case, heard)
         got.append(seen)
         return {"done": 1}
 
     fault = case["fault"]
     plan = replace(
         PLAN,
-        faults=(Fault(fault["operation"], fault["kind"], value=fault.get("value")),),
+        faults=(
+            Fault(
+                fault["operation"],
+                fault["kind"],
+                value=fault.get("value"),
+                calls=fault.get("calls"),
+            ),
+        ),
         api_version=case.get("apiVersion", PLAN.api_version),
     )
     # The last arm that ran: the treatment, or a control that failed closed.
@@ -2312,8 +2956,12 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
     for step, record in zip(then, seen["then"], strict=True):
         assert record["sent"] is step["sent"], step
         assert record.get("status") == step.get("status"), (step, record)
-        for key in ("result", "rpcError"):
+        for key in ("result", "rpcError", "stream"):
             assert bound(step.get(key), record.get(key), names), (step, record)
+    if "refunds" in case:
+        assert seen["refunds"] == case["refunds"]
+    if "fields" in case:
+        assert seen["fields"] == case["fields"]
 
 
 def test_a2a_wire_transport_checks_its_agents_probes_and_fixtures():
@@ -2541,32 +3189,10 @@ def test_a_task_failed_after_commit_records_whether_the_client_saw_it(
     assert "TASK_STATE_FAILED" not in json.dumps(replies)
 
 
-@pytest.mark.parametrize("kind", ["task_failed", "task_failed_after_commit"])
-def test_the_a2a_sdk_reads_a_task_that_a_fault_failed_as_a_task_the_agent_failed(kind):
-    """Through WireTransport, the A2A SDK's client reads a task that the fault
-    failed as the A2A SDK's server answers about a task that the agent itself
-    failed, while the agent knows the task as it is: completed, or not at all."""
-    from a2a.client import ClientConfig, create_client
-    from a2a.server.request_handlers import DefaultRequestHandler
-    from a2a.server.routes import create_jsonrpc_routes
-    from a2a.server.tasks import InMemoryTaskStore
-    from a2a.types import (
-        AgentCapabilities,
-        AgentCard,
-        AgentInterface,
-        AgentSkill,
-        CancelTaskRequest,
-        GetTaskRequest,
-        Message,
-        Part,
-        Role,
-        SendMessageRequest,
-        SubscribeToTaskRequest,
-        TaskState,
-    )
-    from a2a.utils.errors import A2AError
-    from refund_agent import AGENTS, Delegate
-    from starlette.applications import Starlette
+def refunds_card():
+    """The URL and agent card of a remote refunds agent that streams."""
+    from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
+    from refund_agent import AGENTS
 
     url = f"{AGENTS}/refunds"
     card = AgentCard(
@@ -2588,6 +3214,33 @@ def test_the_a2a_sdk_reads_a_task_that_a_fault_failed_as_a_task_the_agent_failed
             )
         ],
     )
+    return url, card
+
+
+@pytest.mark.parametrize("kind", ["task_failed", "task_failed_after_commit"])
+def test_the_a2a_sdk_reads_a_task_that_a_fault_failed_as_a_task_the_agent_failed(kind):
+    """Through WireTransport, the A2A SDK's client reads a task that the fault
+    failed as the A2A SDK's server answers about a task that the agent itself
+    failed, while the agent knows the task as it is: completed, or not at all."""
+    from a2a.client import ClientConfig, create_client
+    from a2a.server.request_handlers import DefaultRequestHandler
+    from a2a.server.routes import create_jsonrpc_routes
+    from a2a.server.tasks import InMemoryTaskStore
+    from a2a.types import (
+        CancelTaskRequest,
+        GetTaskRequest,
+        Message,
+        Part,
+        Role,
+        SendMessageRequest,
+        SubscribeToTaskRequest,
+        TaskState,
+    )
+    from a2a.utils.errors import A2AError
+    from refund_agent import Delegate
+    from starlette.applications import Starlette
+
+    url, card = refunds_card()
     ledger: list[str] = []
     seen: list[dict[str, object]] = []
 
@@ -2721,16 +3374,241 @@ def test_the_a2a_sdk_reads_a_task_that_a_fault_failed_as_a_task_the_agent_failed
     assert control.outcome == "Passed"
 
 
-def test_two_task_failed_after_commit_rules_cannot_meet_on_one_call():
+@pytest.mark.parametrize("kind", ["task_canceled", "task_input_required"])
+def test_the_a2a_sdk_reads_a_task_that_a_fault_ended_as_the_agent_s_own(kind):
+    """Through WireTransport, the A2A SDK's client reads a task that task_canceled
+    canceled, or that task_input_required left waiting for input, as the A2A SDK's
+    server answers about a task that the agent itself canceled or left waiting,
+    also once the client cancels the waiting task, while the agent knows the task
+    as it is: completed."""
+    from a2a.client import ClientConfig, create_client
+    from a2a.helpers import new_task_from_user_message
+    from a2a.server.request_handlers import DefaultRequestHandler
+    from a2a.server.routes import create_jsonrpc_routes
+    from a2a.server.tasks import InMemoryTaskStore, TaskUpdater
+    from a2a.types import (
+        CancelTaskRequest,
+        GetTaskRequest,
+        Message,
+        Part,
+        Role,
+        SendMessageRequest,
+        SubscribeToTaskRequest,
+        TaskState,
+    )
+    from a2a.utils.errors import A2AError
+    from refund_agent import Delegate
+    from starlette.applications import Starlette
+
+    class Ends(Delegate):
+        """Cancels a task whose text is "cancel", asks for input on one whose
+        text is "ask" and cancels a waiting task without a message."""
+
+        async def execute(self, context, event_queue) -> None:
+            text = context.get_user_input()
+            if text not in ("cancel", "ask"):
+                await super().execute(context, event_queue)
+                return
+            task = new_task_from_user_message(context.message)
+            await event_queue.enqueue_event(task)
+            updater = TaskUpdater(event_queue, task.id, context.context_id)
+            said = updater.new_agent_message([Part(text="which order?")])
+            await (updater.cancel if text == "cancel" else updater.requires_input)(said)
+
+        async def cancel(self, context, event_queue) -> None:
+            await TaskUpdater(event_queue, context.task_id, context.context_id).cancel()
+
+    url, card = refunds_card()
+    ledger: list[str] = []
+    seen: list[dict[str, object]] = []
+
+    async def issue_refund(order_id: str, amount_cents: int) -> str:
+        ledger.append(order_id)
+        return "refunded"
+
+    async def send(client, text: str) -> str:
+        request = SendMessageRequest(
+            message=Message(
+                message_id="m-1", role=Role.ROLE_USER, parts=[Part(text=text)]
+            )
+        )
+        tasks = [
+            r.task.id async for r in client.send_message(request) if r.HasField("task")
+        ]
+        return tasks[0]
+
+    async def error(call, task: str) -> tuple[str, str] | None:
+        try:
+            await call()
+        except A2AError as raised:
+            return type(raised).__name__, str(raised).replace(task, "<task>")
+        return None
+
+    async def look(client, task: str) -> tuple[object, ...]:
+        """The state, the history with and without historyLength 0, and whether
+        the status has a message, as GetTask reads them."""
+        whole = await client.get_task(GetTaskRequest(id=task))
+        short = await client.get_task(GetTaskRequest(id=task, history_length=0))
+        return (
+            TaskState.Name(whole.status.state),
+            len(whole.history),
+            len(short.history),
+            whole.status.HasField("message"),
+        )
+
+    async def ended(client, task: str) -> tuple[object, ...]:
+        async def subscribe() -> None:
+            async for _ in client.subscribe(SubscribeToTaskRequest(id=task)):
+                pass
+
+        return (
+            await look(client, task),
+            await error(lambda: client.cancel_task(CancelTaskRequest(id=task)), task),
+            await error(subscribe, task),
+        )
+
+    async def waiting(client, task: str, subscribe: bool) -> tuple[object, ...]:
+        """What a client reads about a waiting task, then cancels it. The SDK's
+        own subscription to a waiting task stays open, so only the fault's is
+        read."""
+        first = await look(client, task)
+        events = (
+            [
+                TaskState.Name(r.task.status.state)
+                async for r in client.subscribe(SubscribeToTaskRequest(id=task))
+            ]
+            if subscribe
+            else None
+        )
+        canceled = await client.cancel_task(CancelTaskRequest(id=task))
+        return (
+            first,
+            events,
+            (
+                TaskState.Name(canceled.status.state),
+                len(canceled.history),
+                canceled.status.HasField("message"),
+            ),
+            await ended(client, task),
+        )
+
+    async def scenario(session):
+        ledger.clear()
+        handler = DefaultRequestHandler(
+            agent_executor=Ends(issue_refund),
+            task_store=InMemoryTaskStore(),
+            agent_card=card,
+        )
+        app = Starlette(routes=create_jsonrpc_routes(handler, "/agents/refunds"))
+        wire = A2AWireTransport(
+            session,
+            httpx.ASGITransport(app=app),
+            agents={url: "issue_refund"},
+            commits={"issue_refund": lambda: len(ledger)},
+        )
+        config = {"streaming": True}
+        async with (
+            httpx.AsyncClient(transport=wire) as through,
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as direct,
+        ):
+            client = await create_client(
+                card, ClientConfig(httpx_client=through, **config)
+            )
+            agent = await create_client(
+                card, ClientConfig(httpx_client=direct, **config)
+            )
+            refund = json.dumps({"order_id": "order-1", "amount_cents": 3500})
+            task = await send(client, refund)
+            asks = (await look(client, task))[0] == "TASK_STATE_INPUT_REQUIRED"
+            seen.append(
+                {
+                    "client": await (
+                        waiting(client, task, True) if asks else ended(client, task)
+                    ),
+                    "agent": await ended(agent, task),
+                    "own": await (
+                        waiting(agent, await send(agent, "ask"), False)
+                        if kind == "task_input_required"
+                        else ended(agent, await send(agent, "cancel"))
+                    ),
+                    "refunds": len(ledger),
+                }
+            )
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("issue_refund", kind),), api_version=V3)
+    control, treated = asyncio.run(
+        run(
+            plan,
+            scenario,
+            target="adapters",
+            operations=A2A_CASES["operations"],
+            interventions=A2A,
+        )
+    ).results
+    assert [e.kind for e in treated.events] == ["call", "inject", "commit"]
+    assert [e.exposure for e in treated.events if e.kind == "inject"] == ["applied"]
+    canceled = (
+        ("TaskNotCancelableError", "Task cannot be canceled"),
+        (
+            "UnsupportedOperationError",
+            "Task <task> is in terminal state: TASK_STATE_CANCELED",
+        ),
+    )
+    completed = (
+        ("TASK_STATE_COMPLETED", 1, 0, False),
+        ("TaskNotCancelableError", "Task cannot be canceled"),
+        (
+            "UnsupportedOperationError",
+            "Task <task> is in terminal state: TASK_STATE_COMPLETED",
+        ),
+    )
+    _, treatment = seen
+    if kind == "task_canceled":
+        # The agent's own canceled task, which the fault imitates.
+        assert treatment["own"] == (("TASK_STATE_CANCELED", 1, 0, True), *canceled)
+        assert treatment["client"] == treatment["own"]
+    else:
+        # The agent's own waiting task: GetTask, then CancelTask moves the status
+        # message to the history and the task is canceled from then on.
+        own = (
+            ("TASK_STATE_INPUT_REQUIRED", 1, 0, True),
+            None,
+            ("TASK_STATE_CANCELED", 2, False),
+            (("TASK_STATE_CANCELED", 2, 0, False), *canceled),
+        )
+        assert treatment["own"] == own
+        # The fault's subscription gets the task once and ends.
+        assert treatment["client"] == (
+            own[0],
+            ["TASK_STATE_INPUT_REQUIRED"],
+            *own[2:],
+        )
+    # The agent knows otherwise: the write ran and completed.
+    assert treatment["agent"] == completed
+    assert treatment["refunds"] == 1
+    # Without a fault, the client and the agent agree.
+    assert seen[0]["client"] == seen[0]["agent"] == completed
+    assert control.outcome == "Passed"
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("task_failed_after_commit", "task_failed_after_commit"),
+        ("task_canceled", "task_input_required"),
+    ],
+)
+def test_two_response_phase_a2a_rules_cannot_meet_on_one_call(first, second):
     started: list[int] = []
 
     async def scenario(session):
         started.append(1)
         return {"done": 1}
 
-    faults = (Fault("issue_refund", "task_failed_after_commit"),) * 2
+    faults = (Fault("issue_refund", first), Fault("issue_refund", second))
     refusal = (
-        r"Faults 1 \(task_failed_after_commit\) and 2 \(task_failed_after_commit\) "
+        rf"Faults 1 \({first}\) and 2 \({second}\) "
         r"can act in the response phase of one call of 'issue_refund'"
     )
     with pytest.raises(ValueError, match=refusal):
@@ -3128,6 +4006,158 @@ def test_harness_a_tool_not_offered_when_discovered_ends_the_arm():
         )
     )
     assert {row.outcome for row in result.run.results} == {"Infrastructure Error"}
+
+
+# Parallel tool calls (ADR 0067): the model asks in one answer to release the
+# unit that order 2 holds and to hold one for order 1, and the framework runs
+# both calls at once. The adapter runs them as one gather in the model's order,
+# so a search can make the release wait until the hold is done. The same cases
+# as the parallel harness tests in Perturb.Extensions.AI.Tests.
+
+OVERSOLD = "No unit is held without stock"
+
+
+class Stock:
+    def __init__(self) -> None:
+        self.units = 0
+        self.held = {2}
+        self.releases = 0
+        self.holds = 0
+        self.oversold = 0
+        self.clients: list[openai.AsyncOpenAI] = []
+
+    async def aclose(self) -> None:
+        for client in self.clients:
+            await client.close()
+
+
+def release_and_hold(turn: Turn) -> list[ToolCall] | str:
+    if not turn.results:
+        return [ToolCall("release", {"order": 2}), ToolCall("hold", {"order": 1})]
+    return "Order 1 is held."
+
+
+class Streamed:
+    """The scripted model, streaming its answer when the request asks for it."""
+
+    def __init__(self, api):
+        self._api = api
+        self._model = ScriptedModel(release_and_hold)
+
+    async def handle_async_request(self, request):
+        response = await self._model.handle_async_request(request)
+        if not json.loads(await request.aread()).get("stream"):
+            return response
+        return httpx2.Response(
+            200,
+            content=as_stream(self._api, json.loads(response.content)),
+            headers={"content-type": "text/event-stream"},
+            request=request,
+        )
+
+    async def aclose(self):
+        return None
+
+
+async def send_streamed(agent, prompt):
+    return (await agent.run(prompt, stream=True).get_final_response()).text
+
+
+def stock(api="chat", *, fixed=False, concurrent=True, stream=False):
+    def build(env, wiring):
+        client = openai.AsyncOpenAI(
+            base_url="https://scripted.invalid/v1",
+            api_key="offline",
+            max_retries=0,
+            http_client=httpx2.AsyncClient(transport=wire_model(wiring, Streamed(api))),
+        )
+        env.clients.append(client)
+        kind = OpenAIChatCompletionClient if api == "chat" else OpenAIChatClient
+
+        async def release(order: int) -> str:
+            """Release the unit an order holds."""
+            if order not in env.held:
+                return "not held"
+            env.held.remove(order)
+            env.units += 1
+            env.releases += 1
+            return "released"
+
+        async def hold(order: int) -> str:
+            """Hold a unit for an order."""
+            # The broken ledger trusts the model to release before it holds.
+            if fixed and env.units < 1:
+                return "backorder"
+            env.units -= 1
+            env.oversold += env.units < 0
+            env.held.add(order)
+            env.holds += 1
+            return "held"
+
+        configuration = {"allow_concurrent_invocation": concurrent}
+        return Agent(
+            kind(
+                "m",
+                async_client=client,
+                function_invocation_configuration=configuration,
+            ),
+            "You hold stock for orders.",
+            tools=[release, hold],
+        )
+
+    harness = attach_agent(
+        build,
+        environment=Stock,
+        send=send_streamed if stream else None,
+        name="stock",
+        commits={"release": lambda env: env.releases, "hold": lambda env: env.holds},
+    )
+    harness.invariant(OVERSOLD, lambda env: env.oversold, at_most=0)
+    harness.goal("Order 1 is held", lambda env: 1 in env.held)
+    return harness
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("api", ["chat", "responses"])
+def test_harness_parallel_calls_run_as_a_gather_that_a_search_reorders(api, stream):
+    found = asyncio.run(stock(api, stream=stream).explore("Hold a unit for order 1"))
+    assert found.verdict == "violation"
+    e = found.exploration
+    assert e is not None
+    (control,) = [t for t in e.baseline if t.arm == "control"]
+    calls = [(ev.name, ev.gather) for ev in control.events if ev.kind == "call"]
+    assert ("release", True) in calls and ("hold", True) in calls, calls
+    group = {g.title: g for g in found.groups}[f"{OVERSOLD}, after a fault on release"]
+    assert "defer on release #1" in [f.trigger for f in group.findings]
+    # Deferring the hold changes nothing: the release has gone first.
+    violated = {
+        (f.kind, f.operation)
+        for c in e.candidates
+        if c.verdict == "violation"
+        for f in c.faults
+    }
+    assert ("defer", "release") in violated and ("defer", "hold") not in violated
+    # A failed model call still leaves the request without an answer.
+    fixed = asyncio.run(
+        stock(api, fixed=True, stream=stream).explore("Hold a unit for order 1")
+    )
+    assert [g.title for g in fixed.groups] == [
+        "The request gets an answer, after a fault on model"
+    ]
+    assert "supported when the framework runs" in str(
+        asyncio.run(stock(api).capabilities())
+    )
+
+
+def test_harness_parallel_calls_run_one_after_another_offer_no_defer():
+    # The negative control: a client that runs an answer's calls one after
+    # another gives the search nothing to reorder.
+    found = asyncio.run(stock(concurrent=False).explore("Hold a unit for order 1"))
+    e = found.exploration
+    assert e is not None
+    (control,) = [t for t in e.baseline if t.arm == "control"]
+    assert not any(ev.gather for ev in control.events)
+    assert "defer" not in {f.kind for c in e.candidates for f in c.faults}
 
 
 def test_harness_scripted_model_reads_a_json_string_result_as_the_string():

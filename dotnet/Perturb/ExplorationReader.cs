@@ -25,7 +25,7 @@ public sealed partial record Exploration
     internal sealed record ExtensionDocument(int After, IReadOnlyList<Run.Row> Rows);
 
     internal sealed record CallDocument(int After, string Operation, string Agent, int Invocation, int Ordinal,
-        string Capability, bool Committed, bool Concurrent, string[] Offers);
+        string Capability, bool Committed, bool Concurrent, string[] Offers, string? Phase = null);
 
     internal sealed record OmittedDocument(int Incompatible, int Superset, int Varied, int Alone, int Budget, int Stopped,
         int Size);
@@ -163,23 +163,24 @@ public sealed partial record Exploration
             var offers = new Dictionary<(string, string, int), IReadOnlyList<string>>();
             foreach (var c in listedSites) offers.TryAdd((c.Operation, c.Agent, c.Invocation), c.Offers);
             var (every, some) = Runner.Sites([.. rows.Select(r => new Runner.Arm(r, Shown(r, offers)))],
-                registered.Operations);
+                registered.Operations, registered.Kinds, plan.Timed);
             if (!every.Select(s => SiteKey(n, s.Operation, s.Agent, s.Invocation, s.Ordinal, s.Capability, s.Committed,
-                    s.Concurrent, s.Offers.Order(StringComparer.Ordinal)))
+                    s.Concurrent, s.Offers.Order(StringComparer.Ordinal), s.Phase))
                 .SequenceEqual(listedSites.Select(c => SiteKey(c.After, c.Operation, c.Agent, c.Invocation, c.Ordinal,
-                    c.Capability, c.Committed, c.Concurrent, c.Offers)))
+                    c.Capability, c.Committed, c.Concurrent, c.Offers, c.Phase)))
                 || !some.Select(s => new VariedCall(n, s.Site.Operation, s.Site.Agent, s.Site.Invocation, s.Trials))
                     .SequenceEqual(others.GetValueOrDefault(n, [])))
                 throw new FormatException(n == 0 ? "The calls listed after the control must be the ones it made."
                     : $"The calls listed after candidate {n} must be the ones its arms made.");
         }
 
-        var search = new Runner.Search(Runner.Effects(plan, kinds), single);
+        var search = new Runner.Search(Runner.Effects(plan, kinds, registered.Kinds), single);
         void Frontier(int n, Fault[] prefix)
         {
             if (sites.TryGetValue(n, out var listedSites))
                 search.Add(prefix, [.. listedSites.Select(c => new Runner.Site(c.Operation, c.Agent, c.Invocation,
-                    c.Capability, c.Committed, c.Concurrent, c.Offers.ToHashSet(StringComparer.Ordinal), c.Ordinal))]);
+                    c.Capability, c.Committed, c.Concurrent, c.Offers.ToHashSet(StringComparer.Ordinal), c.Ordinal,
+                    c.Phase))]);
         }
         if (doc.Control == "passed") Frontier(0, []);
         int ran = 0, pending = 0;
@@ -238,8 +239,8 @@ public sealed partial record Exploration
     }
 
     private static string SiteKey(int after, string operation, string agent, int invocation, int ordinal,
-        OperationKind capability, bool committed, bool concurrent, IEnumerable<string> offers) =>
-        $"{after} {operation} {agent} {invocation} {ordinal} {capability} {committed} {concurrent} {string.Join(' ', offers)}";
+        OperationKind capability, bool committed, bool concurrent, IEnumerable<string> offers, FaultPhase? phase) =>
+        $"{after} {operation} {agent} {invocation} {ordinal} {capability} {committed} {concurrent} {string.Join(' ', offers)} {phase}";
 
     private static Extension ReadExtension(ExtensionDocument? x, Document doc, Experiment plan, Candidate[] candidates,
         HashSet<string> custom, Func<int, bool> extends, Registered registered)
@@ -380,6 +381,17 @@ public sealed partial record Exploration
             || c.Ordinal < 0 || c.Ordinal > plan.MaxCalls)
             throw new FormatException("Invalid searched call.");
         return new SearchedCall(c.After, operation, Experiment.ValidateLabel(c.Agent),
-            c.Invocation, c.Ordinal, capability, c.Committed, c.Concurrent, Array.AsReadOnly(c.Offers));
+            c.Invocation, c.Ordinal, capability, c.Committed, c.Concurrent, Array.AsReadOnly(c.Offers))
+        {
+            // The phases after which a call can take another effect (ADR 0066).
+            Phase = c.Phase switch
+            {
+                null => null,
+                "admit" => FaultPhase.Admit,
+                "dispatch" => FaultPhase.Dispatch,
+                "response" => FaultPhase.Response,
+                _ => throw new FormatException("Invalid phase."),
+            },
+        };
     }
 }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -123,6 +124,48 @@ internal static class Wire
     }
 
     internal static readonly JsonElement EmptyObject = JsonDocument.Parse("{}").RootElement.Clone();
+
+    // The fields that belong to one connection (RFC 9110, section 7.6.1, and the hop-by-hop fields of RFC 2616, section
+    // 13.5.1), and the length, which a copy's content states again.
+    private static readonly HashSet<string> Hop = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Connection", "Content-Length", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection",
+        "TE", "Trailer", "Transfer-Encoding", "Upgrade",
+    };
+
+    // A copy of a request whose body the adapter read, for the completion of a late write (ADR 0064): the same method,
+    // URL, version, fields and bytes, without the fields that belong to one connection or that its Connection field
+    // names. It is taken while the client's exchange is open; the copy goes when the client stopped waiting long ago and
+    // may have disposed its request, so it keeps its own bytes, and each call makes a new message.
+    internal static async Task<Func<HttpRequestMessage>> DetachedAsync(HttpRequestMessage request,
+        CancellationToken cancellationToken)
+    {
+        var body = request.Content is null
+            ? null
+            : await request.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        var named = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (request.Headers.NonValidated.TryGetValues("Connection", out var connection))
+            foreach (var value in connection)
+                foreach (var token in value.Split(','))
+                    named.Add(token.Trim());
+        static List<(string Name, string[] Values)> Kept(IEnumerable<KeyValuePair<string, HeaderStringValues>> fields,
+            HashSet<string> named) =>
+            [.. fields.Where(f => !Hop.Contains(f.Key) && !named.Contains(f.Key)).Select(f => (f.Key, f.Value.ToArray()))];
+        var fields = Kept(request.Headers.NonValidated, named);
+        var content = request.Content is null ? [] : Kept(request.Content.Headers.NonValidated, named);
+        var (method, uri, version, policy) = (request.Method, request.RequestUri, request.Version, request.VersionPolicy);
+        return () =>
+        {
+            var copy = new HttpRequestMessage(method, uri) { Version = version, VersionPolicy = policy };
+            foreach (var (name, values) in fields) copy.Headers.TryAddWithoutValidation(name, values);
+            if (body is not null)
+            {
+                copy.Content = new ByteArrayContent(body);
+                foreach (var (name, values) in content) copy.Content.Headers.TryAddWithoutValidation(name, values);
+            }
+            return copy;
+        };
+    }
 
     internal static string? MethodOf(JsonElement message)
     {

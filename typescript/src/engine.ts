@@ -37,6 +37,8 @@ export type Reason =
   | "uniform";
 /** Bounds what one arm adds to a record, so the largest record stays readable. */
 export const MAX_METRICS = 256;
+/** Waits on an arm's clock beyond this stop the arm, so that a loop of waits ends instead of spinning (ADR 0065). */
+const WAIT_LIMIT = 4096;
 
 /** The exceptions whose message the core wrote (ADR 0050). */
 const AUTHORED = new WeakSet<object>();
@@ -76,6 +78,19 @@ export class ExperimentStopped extends Error {
   override name = "ExperimentStopped";
   constructor() {
     super("The experiment stopped this arm");
+  }
+}
+
+/**
+ * Thrown by a replacement, or the fixture it calls, when the value it would
+ * return equals what the real read returns. A perturb.dev/v3alpha1 record then
+ * states the replace ineffective, and the call goes on to its later rules and
+ * its read (ADR 0073); a v1 arm ends as Infrastructure Error.
+ */
+export class Unchanged extends Error {
+  override name = "Unchanged";
+  constructor() {
+    super("The replacement equals the real value");
   }
 }
 
@@ -154,7 +169,7 @@ export class Event {
       agent: this.agent,
       rule: this.rule,
     };
-    if (attempts && ["inject", "commit", "unknown"].includes(this.kind)) {
+    if (attempts && ["inject", "commit", "unknown", "complete"].includes(this.kind)) {
       doc["call"] = this.call;
       if (this.kind === "inject") {
         doc["stop"] = this.stop;
@@ -696,6 +711,8 @@ export class Schedule {
 }
 
 interface Waiter {
+  /** Whether the wait was resolved or rejected, as a done future is in Python. */
+  readonly settled: boolean;
   resolve(): void;
   reject(error: unknown): void;
 }
@@ -707,10 +724,40 @@ function waiter(): [Promise<void>, Waiter] {
     resolve = yes;
     reject = no;
   });
-  return [promise, { resolve, reject }];
+  let settled = false;
+  const handle: Waiter = {
+    get settled() {
+      return settled;
+    },
+    resolve() {
+      settled = true;
+      resolve();
+    },
+    reject(error: unknown) {
+      settled = true;
+      reject(error);
+    },
+  };
+  return [promise, handle];
 }
 
-type MemberState = "running" | "waiting" | "deferred" | "done";
+/**
+ * A write request that a late injection ended (ADR 0064): the engine keeps its
+ * action and runs it once, after remaining later calls of the arm, once the
+ * virtual clock reaches due, or when the host settles.
+ */
+interface Late {
+  readonly call: number;
+  readonly rule: number;
+  readonly name: string;
+  readonly agent: string;
+  readonly action: () => Promise<unknown>;
+  remaining: number | null;
+  readonly due: number | null;
+  readonly injection: number;
+}
+
+type MemberState = "running" | "waiting" | "deferred" | "sleeping" | "done";
 
 /**
  * What exploration may place at one call: whether another member of its
@@ -731,26 +778,60 @@ export class Facts {
 /**
  * Turns for the members of one session.gather. An operation of a member
  * starts only when no member of the group is running code: every member waits
- * for an operation, is deferred or has finished. The lowest-numbered waiting
- * member goes first; when none waits, deferred members resume in the order
- * they were deferred. So the order of operations does not depend on timing.
+ * for an operation, is deferred, sleeps on the arm's clock or has finished.
+ * The lowest-numbered waiting member goes first; when none waits, the clock
+ * advances to the earliest wake-up, ties in the order the waits began, and
+ * that member goes (ADR 0065); when none sleeps, deferred members resume in
+ * the order they were deferred. So the order of operations and the time of
+ * every event do not depend on timing.
  */
 class Group {
   readonly state: MemberState[];
   readonly busy: boolean[];
   private readonly turns = new Map<number, Waiter>();
   private readonly deferred: number[] = [];
+  /** The members that sleep on the arm's clock: [wake-up time, order]. */
+  private readonly sleeping = new Map<number, readonly [number, number]>();
 
-  constructor(readonly size: number) {
+  constructor(
+    readonly size: number,
+    private readonly advance: (target: number) => void,
+  ) {
     this.state = Array.from({ length: size }, () => "running" as MemberState);
     this.busy = Array.from({ length: size }, () => false);
+  }
+
+  /**
+   * Whether every other member has finished, so that a deferral of this
+   * member has nothing to let go first (#106).
+   */
+  alone(member: number): boolean {
+    return this.state.every((s, i) => i === member || s === "done");
+  }
+
+  /** The earliest time a sleeping member wakes up. */
+  earliest(): number | null {
+    let first: number | null = null;
+    for (const [wake] of this.sleeping.values()) if (first === null || wake < first) first = wake;
+    return first;
   }
 
   private pump(): void {
     if (this.state.includes("running")) return;
     let member: number;
+    // A member whose wait was cancelled leaves by itself.
+    const awake = [...this.sleeping.keys()].filter((m) => this.turns.get(m)?.settled === false);
     if (this.state.includes("waiting")) {
       member = this.state.indexOf("waiting");
+    } else if (awake.length > 0) {
+      member = awake.reduce((best, m) => {
+        const [wake, order] = this.sleeping.get(m) as readonly [number, number];
+        const [first, before] = this.sleeping.get(best) as readonly [number, number];
+        return wake < first || (wake === first && order < before) ? m : best;
+      });
+      const [wake] = this.sleeping.get(member) as readonly [number, number];
+      this.sleeping.delete(member);
+      this.advance(wake);
     } else if (this.deferred.length > 0) {
       member = this.deferred.shift() as number;
     } else {
@@ -762,12 +843,18 @@ class Group {
     turn?.resolve();
   }
 
-  async wait(member: number, state: "waiting" | "deferred", request: AbortSignal | null = null): Promise<void> {
+  async wait(
+    member: number,
+    state: "waiting" | "deferred" | "sleeping",
+    request: AbortSignal | null = null,
+    wake: readonly [number, number] | null = null,
+  ): Promise<void> {
     request?.throwIfAborted();
     const [turn, handle] = waiter();
     this.state[member] = state;
     this.turns.set(member, handle);
     if (state === "deferred") this.deferred.push(member);
+    if (wake !== null) this.sleeping.set(member, wake);
     this.pump();
     const onAbort = (): void => handle.reject((request as AbortSignal).reason);
     request?.addEventListener("abort", onAbort, { once: true });
@@ -778,6 +865,7 @@ class Group {
         this.turns.delete(member);
         const at = this.deferred.indexOf(member);
         if (at >= 0) this.deferred.splice(at, 1);
+        this.sleeping.delete(member);
         if (this.state[member] === state) this.state[member] = "running";
         this.pump();
       }
@@ -792,6 +880,7 @@ class Group {
     this.turns.delete(member);
     const at = this.deferred.indexOf(member);
     if (at >= 0) this.deferred.splice(at, 1);
+    this.sleeping.delete(member);
     this.pump();
   }
 
@@ -801,6 +890,41 @@ class Group {
     this.turns.clear();
     for (const turn of turns) turn.reject(error);
   }
+}
+
+/**
+ * The tool calls of one model answer that an adapter runs at once (ADR 0067):
+ * the indexes that have arrived, and once the batch started, the gather its
+ * members run in, by index, or null for a member alone.
+ */
+class Batch {
+  readonly arrived = new Set<number>();
+  started = false;
+  group: Group | null = null;
+  positions = new Map<number, number>();
+  running = 0;
+
+  constructor(readonly count: number) {}
+}
+
+/** One turn of the event loop, or the request's reason as soon as it aborts. */
+function turnOf(request: AbortSignal | null): Promise<void> {
+  if (request === null) return pause();
+  return new Promise((resolve, reject) => {
+    if (request.aborted) {
+      reject(request.reason);
+      return;
+    }
+    const onAbort = (): void => {
+      clearImmediate(timer);
+      reject(request.reason);
+    };
+    const timer = setImmediate(() => {
+      request.removeEventListener("abort", onAbort);
+      resolve();
+    });
+    request.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 /** A first-in, first-out lock: release hands it to the oldest waiter. */
@@ -966,8 +1090,11 @@ function pause(): Promise<void> {
  * 0030). Waiting on it advances it at once instead of waiting in real time, so
  * a five-minute outage fits in a test. A definition that declares domains
  * records its time on every event; a delay advances it too, and with domains it
- * does not wait in real time either. The arm deadline stays on the real clock,
- * and the virtual clock is never a latency.
+ * does not wait in real time either. With domains, the members of a gather
+ * share the clock: a member that waits, or whose call a delay holds, sleeps
+ * while the others run, and the clock advances to the earliest wake-up only
+ * when every member waits (ADR 0065). The arm deadline stays on the real
+ * clock, and the virtual clock is never a latency.
  */
 export class Clock {
   /** @internal */
@@ -982,9 +1109,14 @@ export class Clock {
 
   /**
    * Advance the clock by ms (0 to 86,400,000), ending each outage whose time is
-   * up on the way. Waiting outside an operation from a gather member or a
-   * spawned task, or while one can run, is a host defect: the arm ends as
-   * Infrastructure Error. A wait past 86,400,000 ms stops the arm.
+   * up on the way. In a definition with domains, a gather member that waits
+   * outside an operation sleeps until the other members wait too, and the
+   * clock then advances to the earliest wake-up (ADR 0065). Waiting outside an
+   * operation from a spawned task, or while one can run, from a gather member
+   * in a definition without domains, or from the scenario while a gather
+   * member can run, is a host defect: the arm ends as Infrastructure Error. So
+   * is a wait inside an operation that would pass a sleeping member's wake-up.
+   * A wait past 86,400,000 ms, or more than 4,096 waits in an arm, stop the arm.
    */
   sleep(ms: number): Promise<void> {
     return this.wait(ms);
@@ -1020,6 +1152,20 @@ export class Session {
   /** Members of a gather whose bodies may already run but are not yet in members. */
   private starting = 0;
   private readonly groups: Group[] = [];
+  /**
+   * The gathers running now, whose members can sleep on the clock; how many
+   * waits on the clock the arm made; and the order of the wake-ups registered
+   * so far, which breaks ties (ADR 0065).
+   */
+  private readonly active: Group[] = [];
+  private waits = 0;
+  private order = 0;
+  /**
+   * The stop with which the scenario's end cancels its unfinished work. A
+   * member it ends was cancelled, as Python cancels its task, so its gather
+   * does not abort the arm.
+   */
+  private joined: ExperimentStopped | null = null;
   /** Injections whose handler continued, by attempt and rule: the index of the inject event. */
   private readonly open = new Map<string, number>();
   /** The facts of each call, by the seq of its call event. */
@@ -1029,6 +1175,8 @@ export class Session {
    * operation keeps its call, but names it in a fact only while it runs (#78).
    */
   private readonly running = new Set<number>();
+  /** The requests late injections hold, in the order their calls were admitted (ADR 0064). */
+  private readonly held: Late[] = [];
   private readonly controller = new AbortController();
 
   constructor(
@@ -1121,30 +1269,38 @@ export class Session {
       throw this.fail(new Error("session.gather cannot run inside a member of a gather"));
     }
     if (this.children.length + this.members.length + this.starting + works.length > 256) this.stop();
-    const group = new Group(works.length);
+    let settled: PromiseSettledResult<T>[];
+    const group = new Group(works.length, (target) => this.wake(target));
     this.groups.push(group);
-    // A member's body runs up to its first await inside map, so its slots are reserved first, as
-    // .NET counts members before it starts them.
-    this.starting += works.length;
-    let tasks: Promise<T>[];
+    this.active.push(group);
     try {
-      tasks = works.map((work, index) =>
-        this.within({ ...this.context, member: [group, index] }, async () => {
-          try {
-            return await work();
-          } finally {
-            group.finish(index);
-          }
-        }),
-      );
+      // A member's body runs up to its first await inside map, so its slots are reserved first, as
+      // .NET counts members before it starts them.
+      this.starting += works.length;
+      let tasks: Promise<T>[];
+      try {
+        tasks = works.map((work, index) =>
+          this.within({ ...this.context, member: [group, index] }, async () => {
+            try {
+              return await work();
+            } finally {
+              group.finish(index);
+            }
+          }),
+        );
+      } finally {
+        this.starting -= works.length;
+      }
+      this.members.push(...tasks.map(track));
+      settled = await Promise.allSettled(tasks);
     } finally {
-      this.starting -= works.length;
+      this.active.splice(this.active.indexOf(group), 1);
     }
-    this.members.push(...tasks.map(track));
-    const settled = await Promise.allSettled(tasks);
     if (
       this.aborted ||
-      settled.some((s) => s.status === "rejected" && s.reason instanceof ExperimentStopped)
+      settled.some(
+        (s) => s.status === "rejected" && s.reason instanceof ExperimentStopped && s.reason !== this.joined,
+      )
     ) {
       this.aborted = true;
       throw new ExperimentStopped();
@@ -1153,6 +1309,29 @@ export class Session {
       if (outcome.status === "rejected") throw outcome.reason;
     }
     return settled.map((s) => (s as PromiseFulfilledResult<T>).value);
+  }
+
+  /** @internal Whether the running code is a member of a gather. */
+  get gathered(): boolean {
+    return this.context.member !== null;
+  }
+
+  /** @internal Open the gather of a port's batch of tool calls (ADR 0067). */
+  assemble(size: number): Group {
+    const group = new Group(size, (target) => this.wake(target));
+    this.groups.push(group);
+    this.active.push(group);
+    return group;
+  }
+
+  /** @internal The last member of a batch's gather has finished. */
+  disband(group: Group): void {
+    this.active.splice(this.active.indexOf(group), 1);
+  }
+
+  /** @internal Run work as member position of group. */
+  enlist<T>(group: Group, position: number, work: () => Promise<T>): Promise<T> {
+    return this.within({ ...this.context, member: [group, position] }, work);
   }
 
   /** Abort the arm and raise ExperimentStopped. */
@@ -1171,8 +1350,7 @@ export class Session {
    * member waiting for its turn and every operation waiting for the lock
    * raises ExperimentStopped, and the session's signal aborts for host code.
    */
-  private cancel(): void {
-    const stopped = new ExperimentStopped();
+  private cancel(stopped = new ExperimentStopped()): void {
     for (const group of this.groups) group.halt(stopped);
     this.lock.halt(stopped);
     if (!this.controller.signal.aborted) this.controller.abort(stopped);
@@ -1302,7 +1480,8 @@ export class Session {
     // waits on the session, and is joined, as Python and .NET join their
     // cancelled tasks; the arm's deadline bounds the join (#48).
     if (pendingChildren.length > 0 || pendingMembers.length > 0) {
-      this.cancel();
+      this.joined = new ExperimentStopped();
+      this.cancel(this.joined);
       await Promise.allSettled([...pendingChildren, ...pendingMembers].map((t) => t.promise));
     }
     if (this.children.length > 0 || pendingMembers.length > 0) {
@@ -1373,14 +1552,39 @@ export class Session {
     }
   }
 
-  /** Advance the arm's clock, recording each timed release on the way. Past the clock's limit the arm stops. */
+  /**
+   * Advance the arm's clock, recording each timed release on the way. Past the
+   * clock's limit the arm stops. Passing the wake-up of a sleeping gather
+   * member is a host defect: that member would wake late (ADR 0065).
+   */
   private advance(ms: number): void {
     const target = this.schedule.clock + ms;
     if (target > CLOCK_LIMIT) this.stop();
+    if (
+      this.active.some((g) => {
+        const wake = g.earliest();
+        return wake !== null && wake < target;
+      })
+    ) {
+      throw this.fail(new Error("A wait on the arm's clock would pass the wake-up of a sleeping gather member"));
+    }
+    this.wake(target);
+  }
+
+  /** Move the clock to target, recording the timed releases it passes at their own times. */
+  private wake(target: number): void {
     for (let due = this.schedule.due(); due !== null && due[0] <= target; due = this.schedule.due()) {
       this.transitions([this.schedule.lapse(due[0], due[1])]);
     }
     this.schedule.clock = target;
+  }
+
+  /** A wake-up ms from now and the order it was registered in. One past the clock's limit stops the arm at once. */
+  private wakeup(ms: number): [number, number] {
+    const target = this.schedule.clock + ms;
+    if (target > CLOCK_LIMIT) this.stop();
+    this.order += 1;
+    return [target, this.order];
   }
 
   private async wait(ms: number): Promise<void> {
@@ -1388,20 +1592,30 @@ export class Session {
     if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 0 || ms > CLOCK_LIMIT) {
       throw this.fail(new ValidationError(`Wait 0 to ${CLOCK_LIMIT} virtual milliseconds`));
     }
-    // Outside an operation, other running work could record events before or
-    // after the wait, so the time of its events would depend on timing.
+    this.waits += 1;
+    if (this.waits > WAIT_LIMIT) this.stop();
     const scope = this.context;
-    if (
-      !scope.executing &&
-      (scope.member !== null ||
-        scope.forked ||
-        [...this.children, ...this.members].some((t) => !t.settled))
-    ) {
-      throw this.fail(
-        new Error(
-          "Wait on the arm's clock outside an operation only when no spawned task or gather member can run",
-        ),
-      );
+    const member = scope.member;
+    if (!scope.executing) {
+      const spawned = scope.forked || this.children.some((t) => !t.settled);
+      if (member !== null && this.plan.timed && !spawned) {
+        // A member sleeps until every member waits: the group then wakes the
+        // earliest (ADR 0065).
+        await member[0].wait(member[1], "sleeping", null, this.wakeup(ms));
+        this.guard();
+        return;
+      }
+      // Outside an operation, other running work could record events before
+      // or after the wait, so the time of its events would depend on timing.
+      if (member !== null || spawned || this.members.some((t) => !t.settled)) {
+        throw this.fail(
+          new Error(
+            "Wait on the arm's clock outside an operation only when no spawned task can run, " +
+              "from a gather member only in a definition with domains, and from the scenario " +
+              "only when no gather member can run",
+          ),
+        );
+      }
     }
     this.advance(ms);
     await pause();
@@ -1436,6 +1650,18 @@ export class Session {
     }
     this.open.delete(key);
     this.exposed(index, applied ? "applied" : "ineffective");
+  }
+
+  /**
+   * expose unless the arm has ended, reached its deadline or is stopping: then
+   * the report is dropped and the effect stays unknown.
+   * @internal
+   */
+  tryExpose(attempt: number, rule: number, applied: boolean): boolean {
+    if (this.closed) return false;
+    if (this.aborted || killed() || this.stopRequested()) return false;
+    this.expose(attempt, rule, applied);
+    return true;
   }
 
   /** Record a state that rules (after) and checks can refer to. */
@@ -1577,7 +1803,9 @@ export class Session {
 
   /**
    * Let the other members of the group go first, releasing the lock so that
-   * they can. The deferral is applied when any event but a note was recorded
+   * they can. Outside a gather, and in one whose other members have all
+   * finished, the call keeps the lock, so that a spawned task cannot go first
+   * either (R-GATHER-2, #106). The deferral is applied when any event but a note was recorded
    * while it waited: a mark or an event of another call, an unknown effect
    * included. Notes never count, so observing cannot change exposure; a
    * transition counts through the mark or call that caused it.
@@ -1588,7 +1816,7 @@ export class Session {
     deferrals: readonly number[],
     request: AbortSignal | null,
   ): Promise<void> {
-    if (member === null || deferrals.length === 0) return;
+    if (member === null || deferrals.length === 0 || member[0].alone(member[1])) return;
     this.lock.release();
     held.value = false;
     const start = this.events.length;
@@ -1609,6 +1837,128 @@ export class Session {
     this.guard();
   }
 
+  /**
+   * A delay at a call of a gather member in a definition with domains: the
+   * call sleeps on the arm's clock, releasing the lock so that the other
+   * members can run until it wakes (ADR 0065).
+   */
+  private async park(
+    member: readonly [Group, number],
+    held: { value: boolean },
+    ms: number,
+    request: AbortSignal | null,
+  ): Promise<void> {
+    const wake = this.wakeup(ms);
+    this.lock.release();
+    held.value = false;
+    await member[0].wait(member[1], "sleeping", request, wake);
+    await this.lock.acquire(request);
+    held.value = true;
+    this.guard();
+  }
+
+  /**
+   * Before a call is admitted: count it for every held late request and
+   * complete those it makes due, in the order their calls were admitted. A
+   * request timed by ms is due once the clock has reached its time.
+   */
+  private async due(request: AbortSignal | null): Promise<void> {
+    const clock = this.schedule.clock;
+    const due: Late[] = [];
+    for (const item of this.held) {
+      if (item.remaining !== null) {
+        item.remaining -= 1;
+        if (item.remaining === 0) due.push(item);
+      } else if (item.due !== null && item.due <= clock) {
+        due.push(item);
+      }
+    }
+    for (const item of due) {
+      this.held.splice(this.held.indexOf(item), 1);
+      await this.complete(item, request);
+    }
+  }
+
+  /**
+   * Run a held request once, under the operation lock, as the call it belongs
+   * to, and record what it did. Its injection is then applied. Its reply and
+   * its error reach nobody: the agent saw a timeout long ago.
+   */
+  private async complete(item: Late, request: AbortSignal | null): Promise<void> {
+    this.emit("complete", item.name, item.agent, item.rule, item.call);
+    this.exposed(item.injection, "applied");
+    await this.within({ ...this.context, executing: item.call }, async () => {
+      this.running.add(item.call);
+      try {
+        let result: unknown;
+        try {
+          result = await item.action();
+        } catch (error) {
+          if (error instanceof ExperimentStopped) throw error;
+          if (request?.aborted === true && error === request.reason) {
+            // The record cannot show what the request did.
+            if (!(this.aborted || this.closed)) {
+              this.interrupted = true;
+              this.fail(new Error("A request was cancelled while a late request completed"));
+            }
+            throw error;
+          }
+          // Nobody can receive the error, so the record could not show what
+          // the request did: a host defect.
+          this.fail(error, false);
+          throw error;
+        }
+        if (
+          !(result instanceof Receipt) ||
+          !(result.committed === null || typeof result.committed === "boolean") ||
+          !(result.error === undefined || result.error instanceof Error)
+        ) {
+          throw this.fail(
+            new TypeError(`The action for write '${item.name}' must return new Receipt(value, committed)`),
+          );
+        }
+        if (result.committed === null) {
+          this.emit("unknown", item.name, item.agent, 0, item.call);
+        } else if (result.committed) {
+          this.emit("commit", item.name, item.agent, 0, item.call);
+          (this.calls.get(item.call) as Facts).committed = true;
+        }
+      } finally {
+        this.running.delete(item.call);
+      }
+    });
+  }
+
+  /**
+   * Complete every request that a late injection still holds, in the order
+   * their calls were admitted (perturb.dev/v3alpha1, ADR 0064). Call it when
+   * the agent has finished and before measuring: a request that never
+   * completes leaves its injection ineffective, so the arm is Not Exercised.
+   * It does nothing when nothing is held. Calling it inside an operation, or
+   * while a spawned task or a gather member can run, is a host defect: the arm
+   * ends as Infrastructure Error.
+   */
+  async settle(): Promise<void> {
+    this.guard();
+    const scope = this.context;
+    if (
+      scope.executing ||
+      scope.member !== null ||
+      scope.forked ||
+      [...this.children, ...this.members].some((t) => !t.settled)
+    ) {
+      throw this.fail(
+        new Error("Settle outside an operation, when no spawned task or gather member can run"),
+      );
+    }
+    await this.lock.acquire();
+    try {
+      while (this.held.length > 0) await this.complete(this.held.shift() as Late, null);
+    } finally {
+      this.lock.release();
+    }
+  }
+
   private async admitted<T>(
     name: string,
     agent: string,
@@ -1624,6 +1974,15 @@ export class Session {
     if (this.schedule.calls >= this.plan.maxCalls || this.events.length > 2028) {
       this.cap = true;
       this.stop();
+    }
+    if (this.held.length > 0) {
+      // The late requests due at this call complete before it, and before the
+      // outage transitions of its window.
+      await this.due(request);
+      if (this.events.length > 2028) {
+        this.cap = true;
+        this.stop();
+      }
     }
     this.transitions(this.schedule.entering());
     const call = this.events.length + 1;
@@ -1650,6 +2009,8 @@ export class Session {
         const deferrals: number[] = [];
         // Whether a cancelled request would leave the call owing an injection (#48).
         let owed = false;
+        // The redeliver injection whose action runs twice (ADR 0066).
+        let again: number | null = null;
         try {
           for (const [position, [idx, f]] of rules.entries()) {
             if (f.kind === "response_loss") continue;
@@ -1657,20 +2018,47 @@ export class Session {
             this.schedule.hits[idx] = (this.schedule.hits[idx] ?? 0) + 1;
             const custom = f.kind !== "defer" && this.interventions.has(f.kind);
             // A custom effect ends the call unless its handler says continue. A
-            // deferral changes nothing until another call goes first; a custom
-            // effect is unknown until it fails or an adapter reports.
+            // deferral changes nothing until another call goes first, a late
+            // request until it completes and a redelivery until the second
+            // delivery runs; a custom effect is unknown until it fails or an
+            // adapter reports.
             this.emit(
               "inject",
               f.kind,
               agent,
               idx + 1,
               call,
-              f.kind !== "delay" && f.kind !== "defer",
-              f.kind === "defer" ? "ineffective" : custom ? "unknown" : "applied",
+              f.kind !== "delay" && f.kind !== "defer" && f.kind !== "redeliver",
+              f.kind === "defer" || f.kind === "late" || f.kind === "redeliver"
+                ? "ineffective"
+                : custom
+                  ? "unknown"
+                  : "applied",
             );
             const injection = this.events.length - 1;
             if (f.kind === "defer") {
               deferrals.push(injection);
+            } else if (f.kind === "late") {
+              // The request goes on without the agent: the engine keeps the
+              // action, and the agent sees a timeout.
+              owed = true;
+              this.held.push({
+                call,
+                rule: idx + 1,
+                name,
+                agent,
+                action,
+                remaining: f.calls,
+                due: f.ms === null ? null : this.schedule.clock + f.ms,
+                injection,
+              });
+              await this.defer(member, held, deferrals, request);
+              request?.throwIfAborted();
+              throw this.raise("timeout");
+            } else if (f.kind === "redeliver") {
+              // The action runs twice once the call's other effects have acted
+              // (ADR 0066).
+              again = injection;
             } else if (custom) {
               const handler = this.interventions.get(f.kind) as Intervention;
               const context = new FaultContext(f, this.trial, idx + 1, this.schedule.calls, agent, call);
@@ -1698,10 +2086,15 @@ export class Session {
               }
               this.open.set(`${call}:${idx + 1}`, injection);
             } else if (f.ms !== null) {
-              this.advance(f.ms);
               owed = later;
-              if (this.plan.timed) await pause();
-              else await sleep(f.ms, this.signal, request);
+              if (this.plan.timed && facts.concurrent && member !== null) {
+                // The call waits on the clock while the other members run (ADR 0065).
+                await this.park(member, held, f.ms, request);
+              } else {
+                this.advance(f.ms);
+                if (this.plan.timed) await pause();
+                else await sleep(f.ms, this.signal, request);
+              }
             } else if (f.value !== null) {
               owed = true;
               await this.defer(member, held, deferrals, request);
@@ -1710,9 +2103,21 @@ export class Session {
               try {
                 return replacement(f.value);
               } catch (error) {
-                this.fail(error, false);
-                throw error;
+                if (!(error instanceof Unchanged)) {
+                  this.fail(error, false);
+                  throw error;
+                }
+                if (this.plan.apiVersion !== V3) {
+                  throw this.fail(new ValidationError(`Unchanged needs apiVersion ${V3}`));
+                }
               }
+              // The replacement changed nothing: the call goes on to its later
+              // rules and its read, and its deferrals have waited (ADR 0073).
+              this.events[injection] = (this.events[injection] as Event).with({
+                stop: false,
+                exposure: "ineffective",
+              });
+              deferrals.length = 0;
             } else {
               owed = true;
               await this.defer(member, held, deferrals, request);
@@ -1742,6 +2147,8 @@ export class Session {
           }
           // A v1 record cannot say what a failed write did.
           if (result.error !== undefined && this.plan.apiVersion !== V3) throw result.error;
+          // Both deliveries run before either is recorded (ADR 0066).
+          const copy = again !== null ? await this.redeliver(name, action, again, request) : null;
           if (result.committed === null) {
             if (this.plan.apiVersion !== V3) {
               throw this.fail(
@@ -1752,6 +2159,10 @@ export class Session {
           } else if (result.committed) {
             this.emit("commit", name, agent, 0, call);
             facts.committed = true;
+          }
+          if (copy !== null) this.redelivered(name, agent, call, copy, facts);
+          if (facts.committed) {
+            // The reply is lost after the last delivery when one committed.
             const lost = this.schedule.lost(rules);
             if (lost !== null) {
               this.schedule.hits[lost] = (this.schedule.hits[lost] ?? 0) + 1;
@@ -1766,6 +2177,49 @@ export class Session {
         this.running.delete(call);
       }
     });
+  }
+
+  /**
+   * Deliver a write's request a second time, right after the first (ADR
+   * 0066). The redelivery is applied once its action runs. The agent gets the
+   * first result, so the second's exception, or its error, is dropped; its
+   * receipt, if any, is what it did.
+   */
+  private async redeliver(
+    name: string,
+    action: () => Promise<unknown>,
+    injection: number,
+    request: AbortSignal | null,
+  ): Promise<Receipt<unknown> | null> {
+    this.exposed(injection, "applied");
+    let copy: unknown;
+    try {
+      copy = await action();
+    } catch (error) {
+      if (error instanceof ExperimentStopped) throw error;
+      if (request?.aborted === true && error === request.reason) throw error;
+      this.guard();
+      return null;
+    }
+    this.guard();
+    if (!(copy instanceof Receipt) || !(copy.committed === null || typeof copy.committed === "boolean")) {
+      throw this.fail(
+        new TypeError(
+          `The action for write '${name}' must return new Receipt(value, committed), each time it is delivered`,
+        ),
+      );
+    }
+    return copy;
+  }
+
+  /** Record what the second delivery did, after the first. */
+  private redelivered(name: string, agent: string, call: number, copy: Receipt<unknown>, facts: Facts): void {
+    if (copy.committed === null) {
+      this.emit("unknown", name, agent, 0, call);
+    } else if (copy.committed) {
+      this.emit("commit", name, agent, 0, call);
+      facts.committed = true;
+    }
   }
 }
 
@@ -1799,6 +2253,8 @@ export interface PortReadOptions<T> extends ReadOptions<T> {
  */
 export class Port {
   private readonly session: Session;
+  /** The open batches of this port's model answers, by turn (ADR 0067). */
+  private readonly batches = new Map<number, Batch>();
 
   constructor(session: Session) {
     if (!(session instanceof Session)) throw new TypeError("A port drives a Session");
@@ -1861,6 +2317,112 @@ export class Port {
   }
 
   /**
+   * Run work, the adapter's call of tool call index of the count that the
+   * model asked for in its answer turn, as a member of one gather with the
+   * other calls of that answer that the framework runs at once (ADR 0067).
+   * turn numbers the answers this port sees, from 0; index is the call's place
+   * among the count calls of the answer that the adapter routes, from 0.
+   *
+   * The first call to arrive opens the answer's batch. The batch starts when
+   * count calls have arrived, or when no call arrived during two turns of the
+   * event loop; a call that never arrives is left out. Then each call that
+   * arrived runs work: two or more run as the members of one gather, in index
+   * order, as session.gather runs its members, and their calls record gather;
+   * a call alone, a call that arrives after its batch started and a call with
+   * count 1 run work as an ordinary call. Inside a member of a gather, work
+   * runs as it is. options.signal takes a call that still waits out of its
+   * batch, with its reason. A turn, index or count out of range, a count that
+   * differs from the one the batch opened with, and an index that arrives
+   * twice are adapter defects.
+   */
+  async member<T>(
+    turn: number,
+    index: number,
+    count: number,
+    work: () => Promise<T>,
+    options: { readonly signal?: AbortSignal | null } = {},
+  ): Promise<T> {
+    const session = this.session;
+    session.guard();
+    const limits: ReadonlyArray<readonly [string, unknown, number]> = [
+      ["turn", turn, 2 ** 31 - 1],
+      ["count", count, 256],
+      ["index", index, (Number.isInteger(count) ? count : 1) - 1],
+    ];
+    for (const [name, value, top] of limits) {
+      const low = name === "count" ? 1 : 0;
+      if (typeof value !== "number" || !Number.isInteger(value)) {
+        throw this.defect(new TypeError(`A tool call's ${name} is an integer`));
+      }
+      if (value < low || value > top) {
+        throw this.defect(new ValidationError(`A tool call's ${name} is ${low} to ${top}, not ${value}`));
+      }
+    }
+    const request = options.signal ?? null;
+    request?.throwIfAborted();
+    if (count === 1 || session.gathered) return await work();
+    let batch = this.batches.get(turn);
+    if (batch === undefined) {
+      batch = new Batch(count);
+      this.batches.set(turn, batch);
+    } else if (batch.count !== count) {
+      throw this.defect(new ValidationError(`Turn ${turn} has ${batch.count} tool calls, not ${count}`));
+    }
+    // The batch started without this call, which runs alone.
+    if (batch.started) return await work();
+    if (batch.arrived.has(index)) {
+      throw this.defect(new ValidationError(`Tool call ${index} of turn ${turn} arrived twice`));
+    }
+    batch.arrived.add(index);
+    try {
+      while (!batch.started) {
+        const seen = batch.arrived.size;
+        if (seen === batch.count) {
+          this.start(batch);
+          break;
+        }
+        await turnOf(request);
+        await turnOf(request);
+        if (!batch.started && batch.arrived.size === seen) this.start(batch);
+      }
+    } catch (error) {
+      if (batch.started) {
+        this.finish(turn, batch, index);
+      } else {
+        batch.arrived.delete(index);
+        if (batch.arrived.size === 0 && this.batches.get(turn) === batch) this.batches.delete(turn);
+      }
+      throw error;
+    }
+    const group = batch.group;
+    try {
+      if (group === null) return await work();
+      return await session.enlist(group, batch.positions.get(index) as number, work);
+    } finally {
+      this.finish(turn, batch, index);
+    }
+  }
+
+  private start(batch: Batch): void {
+    batch.started = true;
+    const order = [...batch.arrived].sort((a, b) => a - b);
+    batch.running = order.length;
+    if (order.length > 1) {
+      batch.group = this.session.assemble(order.length);
+      batch.positions = new Map(order.map((index, n) => [index, n]));
+    }
+  }
+
+  private finish(turn: number, batch: Batch, index: number): void {
+    if (batch.group !== null) batch.group.finish(batch.positions.get(index) as number);
+    batch.running -= 1;
+    if (batch.running === 0) {
+      if (batch.group !== null) this.session.disband(batch.group);
+      if (this.batches.get(turn) === batch) this.batches.delete(turn);
+    }
+  }
+
+  /**
    * Latch an adapter or host defect and return error to throw: the arm ends
    * as Infrastructure Error even if a framework swallows it. A summary names
    * its type and not its message, which can hold a payload.
@@ -1872,6 +2434,16 @@ export class Port {
   /** session.expose: what a continued effect did. */
   expose(attempt: number, rule: number, applied: boolean): void {
     this.session.expose(attempt, rule, applied);
+  }
+
+  /**
+   * expose for a report that can come after the arm ended, such as whether the
+   * client read a response body: once the arm has ended, reached its deadline
+   * or is stopping, the report is dropped, the effect stays unknown and the
+   * result is false. Otherwise it reports as expose does and returns true.
+   */
+  tryExpose(attempt: number, rule: number, applied: boolean): boolean {
+    return this.session.tryExpose(attempt, rule, applied);
   }
 
   /** session.note: a diagnostic observation that no rule or check reads. */

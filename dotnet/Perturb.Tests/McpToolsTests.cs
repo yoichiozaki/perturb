@@ -58,4 +58,25 @@ public sealed class McpToolsTests
         Assert.Equal(Expected(@case), McpTools.Operations(tools, Registered(@case)).Select(p => (p.Key, p.Value)));
         Assert.Throws<FormatException>(() => McpTools.Operations([("lookup", true), ("lookup", null)]));
     }
+
+    [Fact]
+    public void SdkPagesGiveTheOperationsOfTheirWireForm()
+    {
+        // Every page of a paged result as its cursor and its tools' names and hints, as a ListToolsResult states them.
+        var @case = Fixture.GetProperty("accepted")[Fixture.GetProperty("accepted").GetArrayLength() - 2];
+        static IEnumerable<(string Name, bool? ReadOnlyHint)> Tools(JsonElement page) =>
+            [.. page.GetProperty("tools").EnumerateArray().Select(tool => (tool.GetProperty("name").GetString()!,
+                tool.TryGetProperty("annotations", out var a) && a.TryGetProperty("readOnlyHint", out var hint)
+                    ? hint.GetBoolean() : (bool?)null))];
+        var wire = @case.GetProperty("tools").EnumerateArray().ToArray();
+        (string?, IEnumerable<(string, bool?)>)[] Pages(Func<JsonElement, string?> cursor) =>
+            [.. wire.Select(page => (cursor(page), Tools(page)))];
+        var derived = McpTools.Operations(Pages(page =>
+            page.TryGetProperty("nextCursor", out var next) ? next.GetString() : null), Registered(@case));
+        Assert.Equal(Expected(@case), derived.Select(p => (p.Key, p.Value)));
+        Assert.StartsWith("Only the last page",
+            Assert.Throws<FormatException>(() => McpTools.Operations(Pages(_ => null))).Message);
+        Assert.Contains("one page of several",
+            Assert.Throws<FormatException>(() => McpTools.Operations(Pages(_ => "more"))).Message);
+    }
 }

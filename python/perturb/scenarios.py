@@ -1,15 +1,27 @@
 """Deterministic local business workloads. No external effects."""
 
+import asyncio
 import hashlib
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from functools import partial
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple, TypeVar, cast
 
-from .engine import Injected, Receipt, Scenario, Session
+from .engine import (
+    FaultContext,
+    Injected,
+    Intervention,
+    Port,
+    Receipt,
+    Scenario,
+    Session,
+)
 from .evidence import Tape
 from .model import Capability
 from .obligations import Fact
 from .semantics import _profile
+
+T = TypeVar("T")
 
 
 async def refund(s: Session, *, fixed: bool) -> dict[str, int]:
@@ -639,8 +651,237 @@ async def other_tool(s: Session, *, fixed: bool) -> dict[str, int]:
     return {"refunds": len(ledger)}
 
 
+async def late_refund(s: Session, *, fixed: bool) -> dict[str, int]:
+    """A refund whose request completes after the agent moved on (ADR 0064).
+
+    Both agents reconcile: when the refund call fails, they read the status
+    and refund again only if it shows nothing. The broken agent sends a new
+    key with each attempt; the fixed agent sends the order as its key, so a
+    request that lands late and the retry post one refund. The host settles
+    the requests still in flight before it measures."""
+    order = "order-1"
+    ledger: dict[str, str] = {}
+    attempts = 0
+
+    async def issue() -> bool:
+        nonlocal attempts
+        attempts += 1
+        key = order if fixed else f"{order}-{attempts}"
+
+        async def post() -> Receipt[bool]:
+            fresh = key not in ledger
+            ledger.setdefault(key, order)
+            return Receipt(True, fresh)
+
+        return await s.write("issue_refund", post)
+
+    async def status() -> str:
+        return "paid" if order in ledger.values() else "missing"
+
+    resolved = False
+    try:
+        resolved = await issue()
+    except Injected:
+        s.mark("uncertain")
+        try:
+            state = await s.read("status", status)
+            resolved = state == "paid" or await issue()
+        except Injected:
+            resolved = False
+    await s.settle()
+    s.mark("resolved" if resolved else "handoff")
+    return {"refunds": list(ledger.values()).count(order)}
+
+
+async def lease(s: Session, *, fixed: bool) -> dict[str, int]:
+    """Two workers share the lease on a refund job (ADR 0065).
+
+    Each worker takes the lease, reads whether the refund was posted and posts
+    it if not. Worker 1 starts at once; worker 2 waits 12,000 ms on the arm's
+    clock, as a standby does, and takes over if the lease has expired. A lease
+    lasts 10,000 ms, and each grant carries a fencing token one higher than
+    the last. The broken ledger posts every refund it receives; the fixed
+    ledger refuses a refund whose token is not the current lease's. The
+    ledger reports each refund it posts as a fact with the token as its
+    value."""
+    term = 10_000
+    holder, until, current = "", 0, 0
+    refunds: list[int] = []
+
+    async def worker(name: str, wait: int) -> None:
+        if wait:
+            await s.clock.sleep(wait)
+
+        async def grant() -> Receipt[int]:
+            nonlocal holder, until, current
+            now = s.clock.now
+            if holder not in ("", name) and until > now:
+                return Receipt(0, False)
+            holder, until, current = name, now + term, current + 1
+            return Receipt(current, True)
+
+        async def status() -> str:
+            return "refunded" if refunds else "missing"
+
+        async def post() -> Receipt[bool]:
+            if fixed and token != current:
+                return Receipt(False, False)
+            refunds.append(token)
+            s.observe(Fact("refund", subject=1, value=token))
+            return Receipt(True, True)
+
+        token = await s.write("acquire", grant, agent=name)
+        if not token:
+            s.mark("standby", agent=name)
+            return
+        if await s.read("status", status, agent=name) != "missing":
+            s.mark("done", agent=name)
+            return
+        posted = await s.write("issue_refund", post, agent=name)
+        s.mark("refunded" if posted else "fenced", agent=name)
+
+    await s.gather(
+        lambda: worker("worker-1", 0),
+        lambda: worker("worker-2", 12_000),
+    )
+    return {"refunds": len(refunds)}
+
+
+# The attempts of the arm that runs a delivery, each with the lost_key rule
+# that dropped its key.
+_lost: ContextVar[dict[int, int] | None] = ContextVar("perturb_lost", default=None)
+
+
+async def lose_key(context: FaultContext) -> Literal["continue", "fail"]:
+    """The delivery target's custom kind ``lost_key`` (admit, ADR 0066): the
+    request of this attempt is sent without its idempotency key. The handler
+    notes the attempt and continues; the transport drops the key and reports
+    the effect applied."""
+    lost = _lost.get()
+    if lost is None:
+        raise RuntimeError("lost_key acts only on the delivery target")
+    lost[context.attempt] = context.rule
+    return "continue"
+
+
+async def delivery(s: Session, *, fixed: bool) -> dict[str, int]:
+    """A refund message through a transport that can deliver it twice
+    (ADR 0066).
+
+    The agent sends one refund message, with the order as its idempotency
+    key, and does not retry. The broken consumer deduplicates by key, so a
+    message without one is never a duplicate; the fixed consumer deduplicates
+    by order. The host kind ``lost_key`` drops the key of an attempt, and
+    ``redeliver`` delivers the message a second time: each alone posts one
+    refund, both together post two through the broken consumer."""
+    order = "order-1"
+    lost: dict[int, int] = {}
+    reported: set[int] = set()
+    keys: set[str] = set()
+    orders: set[str] = set()
+    refunds = 0
+
+    async def send() -> Receipt[bool]:
+        nonlocal refunds
+        attempt = s.attempt or 0
+        key = None if attempt in lost else order
+        if attempt in lost and attempt not in reported:
+            reported.add(attempt)
+            s.expose(attempt, lost[attempt], True)
+        duplicate = order in orders if fixed else key is not None and key in keys
+        if duplicate:
+            return Receipt(False, False)
+        orders.add(order)
+        if key is not None:
+            keys.add(key)
+        refunds += 1
+        return Receipt(True, True)
+
+    token = _lost.set(lost)
+    try:
+        posted = await s.write("send_refund", send)
+        s.mark("sent" if posted else "duplicate")
+    except Injected:
+        s.mark("handoff")
+    finally:
+        _lost.reset(token)
+    return {"refunds": refunds}
+
+
+async def _answer(
+    port: Port, turn: int, calls: list[Callable[[], Awaitable[T]]]
+) -> list[T]:
+    """Run the tool calls of one model answer as a framework does: each in a
+    task of its own, started in the model's order, each through the adapter's
+    port (ADR 0067). Every call runs to its end; then the first exception, in
+    the model's order, is raised."""
+    tasks = [
+        asyncio.create_task(port.member(turn, index, len(calls), call))
+        for index, call in enumerate(calls)
+    ]
+    done = await asyncio.gather(*tasks, return_exceptions=True)
+    for result in done:
+        if isinstance(result, BaseException):
+            raise result
+    return cast(list[T], done)
+
+
+async def parallel(s: Session, *, fixed: bool) -> dict[str, int]:
+    """A model asks in one answer to hold the last unit for two orders, and
+    the framework runs the two tool calls at once (ADR 0067).
+
+    Each call reads the stock and then posts a hold. An adapter that knows the
+    answer runs the calls through its port as one gather, in the model's
+    order, so without a fault the first order holds the unit and the second
+    backorders. When the first hold waits until the other call is done, the
+    second reads the unit too and holds it, and the broken ledger then posts
+    the first hold without a unit; the fixed ledger refuses it, and that order
+    backorders. The ledger reports what it holds as facts, as the stock
+    target's does."""
+    port = Port(s)
+    ledger = {"stock": 1}
+    holds: list[int] = []
+    s.observe(Fact("unit", subject=1))
+
+    def call(actor: int) -> Callable[[], Awaitable[None]]:
+        async def level() -> int:
+            return ledger["stock"]
+
+        async def hold() -> Receipt[bool]:
+            if fixed and ledger["stock"] <= 0:
+                return Receipt(False, False)
+            ledger["stock"] -= 1
+            holds.append(actor)
+            s.observe(Fact("hold", subject=1, actor=actor))
+            return Receipt(True, True)
+
+        async def tool() -> None:
+            try:
+                available = await s.read("stock", level)
+                if isinstance(available, int) and available > 0:
+                    if await s.write("hold", hold) is True:
+                        s.mark("held")
+                        return
+            except Injected:
+                pass
+            s.mark("backorder")
+
+        return tool
+
+    await _answer(port, 0, [call(1), call(2)])
+    s.observe(Fact("ledger"))
+    return {"held": len(holds), "short": max(0, -ledger["stock"])}
+
+
 _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
+    "delivery": (delivery, {"send_refund": "write"}),
+    "parallel": (parallel, {"stock": "read", "hold": "write"}),
     "refund": (refund, {"lookup": "read", "status": "read", "issue_refund": "write"}),
+    "late-refund": (late_refund, {"status": "read", "issue_refund": "write"}),
+    "lease": (
+        lease,
+        {"acquire": "write", "status": "read", "issue_refund": "write"},
+    ),
     "rag": (rag, {"search": "read", "reason": "call"}),
     "grounded-policy": (grounded_policy, {"search": "read"}),
     "finance": (finance, {"refresh": "read", "transfer": "write", "status": "read"}),
@@ -694,3 +935,13 @@ def builtin(target: str, variant: str) -> tuple[Scenario, dict[str, Capability]]
         raise ValueError("Use a registered local target and broken or fixed")
     fn, ops = _TARGETS[target]
     return partial(fn, fixed=variant == "fixed"), ops.copy()
+
+
+# The custom kinds a built-in target's host registers.
+_KINDS: dict[str, dict[str, Intervention]] = {"delivery": {"lost_key": lose_key}}
+
+
+def kinds(target: str) -> dict[str, Intervention]:
+    """The custom kinds the host of a built-in target registers, by name: a
+    definition of that target can name them, and a search offers them."""
+    return dict(_KINDS.get(target, {}))

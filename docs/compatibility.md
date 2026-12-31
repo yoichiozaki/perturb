@@ -423,7 +423,7 @@ A `perturb.dev/v3alpha1` search places the failures that last and the outages th
 - **Comparisons.** `compare-search` takes a later finding of a failure that lasts as `masked` by an earlier finding of the single fail it contains, so a comparison that reported it `new` now passes.
 - **API.** `SearchedCall` gains `ordinal` after `invocation`: a Python field, a C# positional parameter and a TypeScript constructor parameter. Code that constructs one must pass it.
 
-### Call budgets (unreleased)
+### Call budgets (1.20.0)
 
 A `perturb.dev/v3alpha1` definition may state a `calls` check, and a `v3alpha1` arm that the call cap stops after it broke one is `Failed` with the issue `exhausted` ([ADR 0062](adr/0062-call-budgets.md), [#77](https://github.com/yoichiozaki/perturb/issues/77)). `v1` definitions and records do not change, and a definition without a `calls` check runs and reads as before.
 
@@ -440,7 +440,7 @@ No moved finding is inferred when either search has no boundary. A moved finding
 
 `changes.json` gains `moved`; `changes.xml` gains a skipped `moved` testcase. The public API's `SearchComparison` gains the moved list and the move item gains `earlier`. Records, definitions and `explore.json` do not change. A moved finding is not fixed or unresolved.
 
-### Reconciled facts (unreleased)
+### Reconciled facts (1.20.0)
 
 A `perturb.dev/v3alpha1` fact names the call that reported it, and a definition may state a `reconciled` check ([ADR 0063](adr/0063-reconciled-facts.md), [#78](https://github.com/yoichiozaki/perturb/issues/78)). `v1` definitions and records and `v2` semantic records do not change.
 
@@ -449,6 +449,112 @@ A `perturb.dev/v3alpha1` fact names the call that reported it, and a definition 
 - **Hosts.** A host fact that states a call is a host defect, like one that states an anchor; the refusal now reads `Report a Fact without an anchor or a call`. A semantic profile's evaluator receives the facts without calls, so its decisions do not change.
 - **Built-in targets.** The registry gains `other-tool`.
 - **API.** `Fact` gains `call`: the last field in Python, the last positional parameter `int Call = 0` in C#, so code that deconstructs a `Fact` must take one more value, and a property in TypeScript, whose `FactSlots` gains an optional `call`.
+
+### Late requests (1.21.0)
+
+A `perturb.dev/v3alpha1` definition may hold a write's request past its call with the fault kind `late` ([ADR 0064](adr/0064-late-requests.md), [#80](https://github.com/yoichiozaki/perturb/issues/80)). `v1` definitions and records and `v2` semantic records do not change.
+
+- **Definitions.** `late` is a built-in kind, so a host can no longer register a custom kind named `late`. Faults gain `calls`, their last canonical field, which only `late` takes; a canonical `late` fault without `ms` states `calls`. A `v1` or `v1alpha1` definition with `late` is refused. The refusal of a `replace` rule on a write now reads `Operation 'x' cannot be both a read (replace) and a write (response_loss, late, committed or reconciled)`, and the refusal of an unknown fault kind lists `late`.
+- **Records.** The event kind `complete` is new. A 1.20 reader refuses a record with `late` or `complete` as an unknown fault or event kind. `spec/run.schema.json`, `spec/experiment.schema.json` and `spec/explore.schema.json` accept them.
+- **Hosts.** A host whose agent may be held by `late` calls `settle` after the agent has finished and before it measures; the harness does. Calling it inside an operation, from a gather member or a spawned task, or while such a task can run, ends the arm as Infrastructure Error.
+- **Built-in targets.** The registry gains `late-refund`.
+- **API.** Python `Session.settle()` and `Fault.calls` (last field); C# `Trial.SettleAsync()` and `Fault.Calls`; TypeScript `Session.settle()` and `Fault.calls`.
+
+### Virtual time for gather members (1.21.0)
+
+In a `perturb.dev/v3alpha1` definition with domains, the members of one gather share the arm's clock ([ADR 0065](adr/0065-virtual-time-for-gather-members.md), [#81](https://github.com/yoichiozaki/perturb/issues/81)).
+
+- **Hosts.** A gather member's wait on the clock outside an operation, which ended the arm as Infrastructure Error, now sleeps the member until the others wait. A `delay` at a call whose event states `gather` now lets the other members run while it holds its call, so their events may come between the delay and the call's next event, and that event is at the delay's time plus `ms`. No shipped definition delays a call in a gather. A wait inside an operation that would pass a sleeping member's wake-up ends the arm as Infrastructure Error. Waits from spawned tasks, and a member's wait while a spawned task can run, stay refused.
+- **Every definition.** The 4,097th wait on the clock in one arm stops the arm (Aborted), in every definition; before, only a wait past 86,400,000 ms did.
+- **Records.** A 1.20 reader refuses a timed record in which another call's event follows a `delay` injection at a gather call before that call's next event.
+- **Built-in targets.** The registry gains `lease`.
+- **API.** None: `session.clock.sleep` / `trial.Clock.SleepAsync` keep their signatures.
+
+### Redelivery and same-site placement (1.21.0)
+
+A `perturb.dev/v3alpha1` definition may deliver a write's request twice with the fault kind `redeliver`, and a `v3alpha1` search tries a call again after a fault that let it go on ([ADR 0066](adr/0066-redelivery-and-same-site-placement.md), [#82](https://github.com/yoichiozaki/perturb/issues/82)). `v1` definitions, records and explorations and `v2` semantic records do not change.
+
+- **Definitions.** `redeliver` is a built-in kind, so a host can no longer register a custom kind named `redeliver`. A `v1` or `v1alpha1` definition with `redeliver` is refused. The refusal of a `replace` rule on a write now reads `Operation 'x' cannot be both a read (replace) and a write (response_loss, late, redeliver, committed or reconciled)`, and the refusal of an unknown fault kind lists `redeliver`.
+- **Records.** A call with a `redeliver` injection may record a second `commit` or `unknown` right after its first. A 1.20 reader refuses a record with `redeliver` as an unknown fault kind. `spec/run.schema.json` and `spec/experiment.schema.json` accept it.
+- **Searches.** A `v3alpha1` search whose last fault continued its call, such as a `defer` inside a gather or a custom kind that continues, now lists that call again in `boundary.calls` with `phase` and may run more candidates and report more findings. Four of the shared boundary searches count more `incompatible` placements and run the same candidates. A `v3alpha1` `explore.json` written before this change whose search continued a call no longer verifies: explore again. `spec/explore.schema.json` admits `phase` on a call.
+- **Command lines.** `run`, `validate` and `explore` read a definition of a built-in target with the custom kinds its host registers; only `delivery` registers one, `lost_key`.
+- **Built-in targets.** The registry gains `delivery`.
+
+### Parallel tool calls (1.21.0)
+
+Adapters run the tool calls that a framework runs at once for one model answer as one gather ([ADR 0067](adr/0067-parallel-tool-calls.md), [#83](https://github.com/yoichiozaki/perturb/issues/83)). Definitions, records and readers do not change.
+
+- **Agent Framework (Python).** `attach` adds `PerturbMiddleware.answers`, a chat middleware, beside the tool middleware. The calls of one answer now record `gather`, in `v1` records too, and a `defer` on one of them acts where it used to be `ineffective`, so a run or a search of an agent whose model answers with several tool calls can change. A tool of such an answer that starts a gather or runs two operations at once now ends the arm as Infrastructure Error. A host that builds `PerturbMiddleware` itself keeps the old behaviour until it adds `middleware.answers` to the agent.
+- **Microsoft.Extensions.AI (C#).** `wiring.Chat(inner, configure)` is a new overload whose callback sets the tool loop's options; `wiring.Chat(inner)` stays, for compiled callers too. With `AllowConcurrentInvocation` on, the calls of one answer run as a gather; it is off by default, as in `FunctionInvokingChatClient`, and then nothing changes.
+- **Capabilities.** `capabilities()` prints one more row, "Reordered parallel tool calls (defer)". Python `Capabilities` gains a trailing field `gathers` that defaults to false, and C# an init-only property `Gathers`, so the C# constructor and `Deconstruct` keep their signatures; `Wiring` gains `gather()` / `Gather()`.
+- **Scripted model.** A script may return several tool calls for one answer: a list in Python, an array in C#. A Responses answer then has one `function_call` item per call and `parallel_tool_calls` true.
+- **Built-in targets.** The registry gains `parallel`.
+- **API.** Python `Port.member`, `Wiring.gather`, `Capabilities.gathers` and `PerturbMiddleware.answers`; C# `Port.MemberAsync` (with and without a result), `Wiring.Gather`, `Capabilities.Gathers`, the `PerturbChat.Chat` overload with `configure`, `ScriptStep.Calls` and an implicit conversion from `ToolCall[]` (`ScriptStep.Call` is the first call); TypeScript `Port.member`, whose optional last argument `{ signal }` takes a waiting call out of its answer.
+
+### Deferrals outside a gather (1.21.0)
+
+A `defer` waits only while another member of its gather is unfinished, and the readers refuse an applied `defer` at a call that does not state `gather` (R-GATHER-2, [#106](https://github.com/yoichiozaki/perturb/issues/106)). Definitions do not change.
+
+- **Runs.** In a gather whose other members have all finished, a gather of one included, a deferred call keeps its place: a spawned task's call, or any other call queued meanwhile, no longer goes first, and the deferral is `ineffective`. A run that relied on that reordering can go from Failed to Not Exercised. A gather with another unfinished member, and the tool calls of one model answer, behave as before.
+- **Records.** A `v3alpha1` record with an applied `defer` at a call without `gather` is refused with `A defer is applied only at a call in a gather`, so `replay` of such a record, which only the case above could produce, exits 2. `v1` records state no exposure and read as before.
+
+### Model and protocol faults (1.21.0)
+
+The HTTP adapters gain the custom kinds `unknown_tool`, `wrong_type_arguments`, `repeated_call`, `refusal`, `stream_error`, `unauthorized` and `forbidden` ([ADR 0068](adr/0068-model-and-protocol-faults.md), [#84](https://github.com/yoichiozaki/perturb/issues/84)). Definitions, records and readers do not change.
+
+- **Registrations.** Python `INTERVENTIONS`, C# `FaultHttpHandler.Faults` and TypeScript `INTERVENTIONS` hold the seven kinds. A host that registers a kind of its own under one of these names beside them must rename it.
+- **Searches.** With the HTTP kinds registered, a search offers the seven kinds at every Chat Completions or Responses request, so it runs more candidates, may report more findings, and may reach its budget sooner. A search record lists the offers of each call, so one written before this change still verifies. The streamed answer of `conformance/explore-model.json` has 42 candidates where it had 21.
+- **Retried statuses.** `fail`, `server_error`, `rate_limit` and `overloaded` carry `retry-after-ms: 1` where they carried `0`, so the Python and Node.js OpenAI SDKs retry after a millisecond rather than after their own back-off, and a run with retries ends sooner. Pass `retry_after=False` / `RetryAfter = false` / `retryAfter: false` to send them without retry headers and keep each SDK's own back-off, as the previous headers did.
+- **API.** Python `FaultTransport(..., retry_after=True)` and `wire_model(..., retry_after=True)`, keyword arguments with defaults; C# `FaultHttpHandler.RetryAfter`, an init-only property, so the constructor keeps its signature, and the overload `wiring.Model(inner, operation, retryAfter)` beside `wiring.Model(inner, operation = "model")`, which compiled callers keep; TypeScript `FaultFetchOptions.retryAfter`.
+
+### JSON-RPC errors and paged tool lists (1.21.0)
+
+The MCP wire adapters gain the custom kind `rpc_error`, and the operations of an MCP server can come from every page of its tool list ([ADR 0069](adr/0069-rpc-errors-and-paged-tool-lists.md), [#84](https://github.com/yoichiozaki/perturb/issues/84)). Definitions, records and readers do not change.
+
+- **Registrations.** Python `perturb.adapters.mcp.INTERVENTIONS`, C# `McpWireHandler.Faults` and TypeScript `INTERVENTIONS` of the MCP module hold `session_lost` and `rpc_error`. A host that registers a kind of its own called `rpc_error` must rename it, as the reference hosts did (`server_rpc_error`): whichever mapping comes later wins.
+- **Searches.** With the MCP kinds registered, a search offers `rpc_error` at every tool call through the wire adapters, so it runs more candidates and may report more findings: a write that the agent asks again after an error.
+- **Tool lists.** `operations()` and `McpTools.Operations` now accept a list of every page of a `tools/list` result, in order. A single page with a `nextCursor` is still refused. A C# JSON object with both `tools` and `name` is now refused, as in Python.
+- **API.** C# gains the overload `McpTools.Operations(IEnumerable<(string? NextCursor, IEnumerable<(string Name, bool? ReadOnlyHint)> Tools)> pages, registered)`; the other overloads keep their signatures. Python and TypeScript take the pages in the argument they had.
+
+### Canceled and waiting A2A tasks (1.21.0)
+
+The A2A wire adapters gain the custom kinds `task_canceled` and `task_input_required`, and their answers about a task that a fault answered follow its state ([ADR 0070](adr/0070-a2a-tasks-canceled-or-waiting.md), [#84](https://github.com/yoichiozaki/perturb/issues/84)). Definitions, records and readers do not change.
+
+- **Registrations.** Python `perturb.adapters.a2a.INTERVENTIONS`, C# `A2AWireHandler.Faults` and TypeScript `INTERVENTIONS` of the A2A module hold four kinds, all but `task_failed` in the `response` phase. A host that registers a kind of its own with either new name must rename it: whichever mapping comes later wins.
+- **Searches.** With the A2A kinds registered, a search offers both new kinds at every delegated call, two more candidates per message site and four more on the reference A2A hosts, which try 55 single faults in `safety.json`.
+- **Task methods.** The terminal-state error of `SubscribeToTask` now names the task's state, `TASK_STATE_CANCELED` for a canceled task. About a task that waits for input, `CancelTask` and `SubscribeToTask` answer as described in the ADR, without reaching the agent.
+
+### Repeated calls in stored conversations (1.21.0)
+
+After `repeated_call` changed a Responses answer, the model transports state the copy in a later Responses request that answers it without stating it ([ADR 0071](adr/0071-repeated-calls-in-stored-conversations.md), [#84](https://github.com/yoichiozaki/perturb/issues/84)). Definitions, records, readers and APIs do not change.
+
+- **Requests.** In an arm where `repeated_call` was applied to a Responses answer, the service can now receive a request with one more `input` item than the client sent: `{"type": "function_call", "call_id", "name", "arguments"}`, before the first output that answers the copy or its call. A host that asserts on the exact bytes its model server receives sees it. Every other request is sent as the client wrote it.
+- **Searches.** A client that continues a stored response, such as Agent Framework .NET, used to end every `repeated_call` candidate on the Responses API as Infrastructure Error, so its searches were `incomplete` (exit 3). They now complete, and a broken agent's `repeated_call` finding appears where it was hidden.
+
+### A cut the client never read (1.21.0)
+
+The HTTP adapters report `cut` applied when the client reads up to it, ineffective when the client closes the body first, and leave it `unknown` when neither happens while the arm runs ([ADR 0072](adr/0072-a-cut-the-client-never-read.md), [#84](https://github.com/yoichiozaki/perturb/issues/84)). Definitions, records and readers keep their shape.
+
+- **Outcomes.** A `cut` was applied as soon as the adapter returned its response. A `perturb.dev/v3alpha1` arm whose agent never reads a cut body, or closes it before the cut, used to pass; it is now Not Exercised with `unexposed-N`, and a search marks that candidate `ineffective` or `incomplete`. An agent that reads every answer, as the OpenAI SDKs and the reference hosts do, keeps its records.
+- **Timing.** The report comes from the client's read or close, so a host that inspects the record between returning a cut response and reading it sees the effect unreported. A TypeScript response whose status cannot carry a body gets the error at once, and its cut is applied then.
+- **API.** `Port` gains `try_expose(attempt, rule, applied)` (C# `TryExpose`, TypeScript `tryExpose`), which reports as `expose` does unless the arm has ended, reached its deadline or is stopping, and then returns false. `expose` keeps its behavior.
+
+### A replacement that changed nothing (1.21.0)
+
+A replacement, or the fixture an adapter calls inside it, can raise `perturb.Unchanged()` (C# `UnchangedException`, TypeScript `Unchanged`) to say that its value equals what the real read returns ([ADR 0073](adr/0073-a-replacement-that-changed-nothing.md), [#84](https://github.com/yoichiozaki/perturb/issues/84)). Replacements that never raise it keep their behavior and records.
+
+- **Records.** In `perturb.dev/v3alpha1` the `replace` injection is then `ineffective` with `stop: false`, the call goes on to its later rules and its real action, and the treatment is Not Exercised with `unexposed-N` unless a later effect fails a check. A reader before 1.21.0 refuses such a record, because it held a `replace` to `applied` and `stop: true`.
+- **Readers.** A `replace` may now be `applied` or `ineffective`, and readers refuse one whose `stop` differs from whether it is `applied`. Every earlier record satisfies that.
+- **`v1`.** A `v1` or `v1alpha1` record cannot say it, so the signal ends the arm as Infrastructure Error.
+- **Wire adapters.** A read whose fixture raises it is sent: the server or remote agent runs it, and an MCP `rpc_error` on the same read can then act.
+
+### Late requests over the wire adapters (1.21.0)
+
+The MCP and A2A wire adapters complete a request that `late` held ([ADR 0064](adr/0064-late-requests.md#amendment-late-requests-over-the-wire-adapters-105), [#105](https://github.com/yoichiozaki/perturb/issues/105)). Definitions, records, readers and public API keep their shape.
+
+- **Records.** A held write over a wire adapter used to complete without a commit in C#, and in TypeScript when the client had aborted the request's signal: the adapter sent the client's request, which the client had disposed or aborted. It now commits as the server commits it, so a `perturb.dev/v3alpha1` treatment with `late` on a wire write may now fail a check where it passed, or pass where it was Not Exercised.
+- **What reaches the server.** The completion is a copy of the request, sent through the adapter's inner transport without the client's signal or cancellation. It keeps the method, URL, HTTP version and body, and drops the fields of one connection (`Connection`, `Content-Length`, `Keep-Alive`, `Proxy-*`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`) and those that `Connection` names; Python used to send them as the client did. Its answer is read whole and discarded.
+- **Lost sessions.** A held MCP tool call whose session `session_lost` ended is answered 404 without being sent, as every later request in that session is; its commit probe decides the effect.
 
 ## Migrating from 0.1.0
 

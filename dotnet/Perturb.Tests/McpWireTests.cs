@@ -55,8 +55,19 @@ public sealed class McpWireTests
     // Answers every tools/call with the fixture's served result and anything else with an empty result. A body that it
     // cannot read, such as one with NaN or nested beyond its limit, has no method and no id, and a property whose name
     // is not Unicode text is none. With drop, the connection ends early before or after the server handles the request.
-    private sealed class Server(List<string> ledger, List<JsonElement?> sent, string? drop = null) : HttpMessageHandler
+    // With media, it answers each tools/call with the body 'served' of that type; with serves 'error', with the
+    // JSON-RPC error 'refused'; with depth, with a result whose response nests that deep; and with stream, it answers
+    // every request as an event stream: a notification, then the response.
+    private sealed class Server(List<string> ledger, List<JsonElement?> sent, string? drop = null,
+        JsonElement @case = default, List<(JsonElement? Message, HashSet<string> Fields)>? heard = null)
+        : HttpMessageHandler
     {
+        private bool Has(string name, out JsonElement value)
+        {
+            value = default;
+            return @case.ValueKind == JsonValueKind.Object && @case.TryGetProperty(name, out value);
+        }
+
         private static HttpRequestException Dropped() =>
             new(HttpRequestError.ResponseEnded, "The response ended prematurely.");
 
@@ -77,19 +88,58 @@ public sealed class McpWireTests
                 message = null;
             }
             sent.Add(message);
+            heard?.Add((message, Received(request)));
             JsonNode result = new JsonObject();
-            if (Text(Member(message, "method")) == "tools/call")
+            var calls = Text(Member(message, "method")) == "tools/call";
+            if (calls)
             {
                 if (Text(Member(Member(message, "params"), "name")) == "issue_refund") ledger.Add("refunded");
                 result = JsonNode.Parse(Fixture.GetProperty("served").GetRawText())!;
             }
             if (drop is not null) throw Dropped();
+            if (calls && Has("media", out var media))
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent("served"u8.ToArray())
+                    {
+                        Headers = { { "Content-Type", media.GetString() } },
+                    },
+                };
             var reply = new JsonObject
             {
                 ["jsonrpc"] = "2.0",
                 ["id"] = Member(message, "id") is { } id ? JsonNode.Parse(id.GetRawText()) : null,
-                ["result"] = result,
             };
+            if (calls && Has("depth", out var depth))
+            {
+                // Written by hand: a JsonNode refuses to write deeper than 64 levels.
+                var nested = string.Concat(Enumerable.Repeat("[", depth.GetInt32() - 2)) +
+                    string.Concat(Enumerable.Repeat("]", depth.GetInt32() - 2));
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        $"{{\"jsonrpc\":\"2.0\",\"id\":{reply["id"]?.ToJsonString() ?? "null"},\"result\":{{\"nested\":{nested}}}}}",
+                        Encoding.UTF8, "application/json"),
+                };
+            }
+            if (calls && Has("serves", out var serves) && serves.GetString() == "error")
+                reply["error"] = JsonNode.Parse(Fixture.GetProperty("refused").GetRawText());
+            else reply["result"] = result;
+            if (Has("stream", out var stream) && stream.GetBoolean())
+            {
+                var note = new JsonObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["method"] = "notifications/message",
+                    ["params"] = new JsonObject { ["level"] = "info", ["data"] = "working" },
+                };
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent($"event: message\ndata: {note.ToJsonString()}\n\n" +
+                        $"event: message\nid: 1\ndata: {reply.ToJsonString()}\n\n", Encoding.UTF8,
+                        "text/event-stream"),
+                };
+            }
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(reply.ToJsonString(), Encoding.UTF8, "application/json"),
@@ -143,10 +193,39 @@ public sealed class McpWireTests
             Assert.True(request.Headers.TryAddWithoutValidation(pair[0].GetString()!, pair[1].GetString()));
     }
 
+    // The names of the fields a server received with a request, in lower case.
+    internal static HashSet<string> Received(HttpRequestMessage request) =>
+    [
+        .. request.Headers.NonValidated.Select(f => f.Key.ToLowerInvariant()),
+        .. request.Content?.Headers.NonValidated.Select(f => f.Key.ToLowerInvariant()) ?? [],
+    ];
+
+    // The names of the case's header fields that the server received with the case's own request, sorted, or null
+    // when the server never received it. Only a case that states them calls it: a message may hold a property name
+    // that is not Unicode text, which no lookup can compare.
+    internal static string[]? ReceivedFields(JsonElement @case, List<(JsonElement? Message, HashSet<string> Fields)> heard)
+    {
+        var id = @case.GetProperty("request").GetProperty("id");
+        foreach (var (message, fields) in heard)
+        {
+            if (message is not { ValueKind: JsonValueKind.Object } found || !found.TryGetProperty("id", out var named) ||
+                !JsonElement.DeepEquals(named, id))
+                continue;
+            var names = @case.TryGetProperty("headers", out var headers)
+                ? headers.EnumerateArray().Select(p => p[0].GetString()!.ToLowerInvariant()).Distinct()
+                : [];
+            return [.. names.Where(fields.Contains).Order(StringComparer.Ordinal)];
+        }
+        return null;
+    }
+
     private static Fault FaultOf(JsonElement fault) => new(fault.GetProperty("operation").GetString()!,
         fault.GetProperty("kind").GetString()!,
         Start: fault.TryGetProperty("start", out var start) ? start.GetInt32() : 1,
-        Value: fault.TryGetProperty("value", out var value) ? value.GetString() : null);
+        Value: fault.TryGetProperty("value", out var value) ? value.GetString() : null)
+    {
+        Calls = fault.TryGetProperty("calls", out var calls) ? calls.GetInt32() : null,
+    };
 
     // Whether the server received one of a case's later requests, and the status the client got.
     private static async Task<(bool Sent, int Status)> Step(HttpClient http, JsonElement step,
@@ -177,6 +256,7 @@ public sealed class McpWireTests
             : [FaultOf(@case.GetProperty("fault"))];
         var ledger = new List<string>();
         var sent = new List<JsonElement?>();
+        var heard = new List<(JsonElement? Message, HashSet<string> Fields)>();
         var seen = new Dictionary<string, object?>();
         var then = new List<(bool Sent, int Status)>();
         var run = await Execute(faults, operations,
@@ -184,9 +264,15 @@ public sealed class McpWireTests
             {
                 ledger.Clear();
                 sent.Clear();
+                heard.Clear();
                 seen.Clear();
                 then.Clear();
-                var fixtures = @case.TryGetProperty("fixture", out var answer)
+                var fixtures = @case.TryGetProperty("unchanged", out var unchanged) && unchanged.GetBoolean()
+                    ? new Dictionary<string, Func<string, JsonElement, JsonNode?>>
+                    {
+                        ["lookup_order"] = (_, _) => throw new UnchangedException(),
+                    }
+                    : @case.TryGetProperty("fixture", out var answer)
                     ? new Dictionary<string, Func<string, JsonElement, JsonNode?>>
                     {
                         ["lookup_order"] = (_, _) => JsonNode.Parse(answer.GetRawText()),
@@ -198,7 +284,8 @@ public sealed class McpWireTests
                         }
                         : null;
                 string? drop = @case.TryGetProperty("drop", out var dropped) ? dropped.GetString() : null;
-                using var http = new HttpClient(new McpWireHandler(trial, new Server(ledger, sent, drop),
+                using var http = new HttpClient(new McpWireHandler(trial,
+                    new Server(ledger, sent, drop, @case, heard),
                     new Dictionary<string, Func<CancellationToken, ValueTask<object?>>>
                     {
                         ["issue_refund"] = _ => drop == "down" && ledger.Count > 0
@@ -223,12 +310,27 @@ public sealed class McpWireTests
                 {
                     using var response = await http.SendAsync(request, ct);
                     seen["status"] = (int)response.StatusCode;
-                    if (response.StatusCode == HttpStatusCode.OK)
+                    var media = response.Content.Headers.ContentType?.MediaType ?? "";
+                    JsonNode? reply = null;
+                    if (response.StatusCode == HttpStatusCode.OK && media == "text/event-stream")
                     {
-                        var reply = JsonNode.Parse(await response.Content.ReadAsStringAsync(ct))!;
+                        var messages = (await response.Content.ReadAsStringAsync(ct)).Split('\n')
+                            .Where(l => l.StartsWith("data: ", StringComparison.Ordinal))
+                            .Select(l => JsonNode.Parse(l["data: ".Length..])!.AsObject()).ToList();
+                        seen["notices"] = messages.Count(m => m.ContainsKey("method"));
+                        reply = messages.First(m => !m.ContainsKey("method"));
+                    }
+                    else if (response.StatusCode == HttpStatusCode.OK && media == "application/json")
+                    {
+                        try { reply = JsonNode.Parse(await response.Content.ReadAsStringAsync(ct)); }
+                        catch (JsonException) { reply = null; }
+                    }
+                    if (reply is not null)
+                    {
                         Assert.True(JsonNode.DeepEquals(reply["id"],
                             JsonNode.Parse(@case.GetProperty("request").GetProperty("id").GetRawText())));
-                        seen["result"] = reply["result"];
+                        if (reply.AsObject().ContainsKey("error")) seen["rpcError"] = reply["error"];
+                        else seen["result"] = reply["result"];
                     }
                 }
                 catch (TaskCanceledException error) when (error.InnerException is TimeoutException)
@@ -243,16 +345,23 @@ public sealed class McpWireTests
                 {
                     seen["error"] = "infrastructure";
                 }
+                // As the MCP client does: a request is disposed once its exchange ended.
+                request.Dispose();
                 seen["sent"] = sent.Count > 0;
                 if (@case.TryGetProperty("then", out var steps))
                     foreach (var step in steps.EnumerateArray())
                         then.Add(await Step(http, step, sent, ct));
+                seen["refunds"] = ledger.Count;
+                if (@case.TryGetProperty("fields", out _)) seen["fields"] = ReceivedFields(@case, heard);
             }, @case.TryGetProperty("apiVersion", out var apiVersion) ? apiVersion.GetString()! : Experiment.Version);
         // The last arm that ran: the treatment, or a control that failed closed.
         var row = run.Results[^1];
         Assert.Equal(@case.GetProperty("outcome").GetString(), row.Outcome);
         Assert.Equal(@case.GetProperty("events").EnumerateArray().Select(e => (e[0].GetString(), e[1].GetString())),
             row.Events.Select(e => ((string?)e.Kind, (string?)e.Name)));
+        if (@case.TryGetProperty("exposures", out var exposures))
+            Assert.Equal(exposures.EnumerateArray().Select(e => e.GetString()),
+                row.Events.Where(e => e.Kind == "inject").Select(e => e.Exposure));
         Assert.Equal(@case.GetProperty("sent").GetBoolean(), seen.GetValueOrDefault("sent") as bool? ?? false);
         if (row.Outcome == "Infrastructure Error") return;
         Assert.Equal(@case.TryGetProperty("status", out var status) ? status.GetInt32() : null,
@@ -262,9 +371,18 @@ public sealed class McpWireTests
         var expected = @case.TryGetProperty("result", out var result) ? JsonNode.Parse(result.GetRawText()) : null;
         Assert.True(JsonNode.DeepEquals(expected, seen.GetValueOrDefault("result") as JsonNode),
             (seen.GetValueOrDefault("result") as JsonNode)?.ToJsonString());
+        var refused = @case.TryGetProperty("rpcError", out var rpcError) ? JsonNode.Parse(rpcError.GetRawText()) : null;
+        Assert.True(JsonNode.DeepEquals(refused, seen.GetValueOrDefault("rpcError") as JsonNode),
+            (seen.GetValueOrDefault("rpcError") as JsonNode)?.ToJsonString());
+        Assert.Equal(@case.TryGetProperty("notices", out var notices) ? notices.GetInt32() : null,
+            seen.GetValueOrDefault("notices") as int?);
         Assert.Equal(@case.TryGetProperty("then", out var later)
             ? later.EnumerateArray().Select(s => (s.GetProperty("sent").GetBoolean(), s.GetProperty("status").GetInt32()))
             : [], then);
+        if (@case.TryGetProperty("refunds", out var refunds))
+            Assert.Equal(refunds.GetInt32(), seen["refunds"]);
+        if (@case.TryGetProperty("fields", out var fields))
+            Assert.Equal(fields.EnumerateArray().Select(f => f.GetString()), (string[]?)seen["fields"]);
     }
 
     [Fact]

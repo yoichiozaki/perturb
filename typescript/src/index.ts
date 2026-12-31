@@ -12,6 +12,7 @@ export {
   Session,
   Tape,
   Trial,
+  Unchanged,
   assuranceText,
   evaluate,
   phaseOf,

@@ -15,7 +15,7 @@ read-only except ``issue_refund``, and the agent reaches them through Agent
 Framework's MCP client; the operations come from the server's annotations. With
 ``--instrument server`` Perturb wraps the server's tools instead of the client's, so a
 fault fails inside the server, which reports it to the client: as a result with
-``isError``, or, for the host's ``rpc_error`` kind, as a JSON-RPC error.
+``isError``, or, for the host's ``server_rpc_error`` kind, as a JSON-RPC error.
 ``--transport http`` serves the tools over Streamable HTTP in the same process, with
 no socket, and Agent Framework opens and owns the connection; ``--sessions`` serves
 the session-based protocol that servers before 2026-07-28 speak. With
@@ -160,20 +160,21 @@ def refund_server(tools: list[Callable[..., Awaitable[str]]]) -> MCPServer:
     return server
 
 
-async def rpc_error(context: FaultContext) -> Literal["continue", "fail"]:
-    """The host's ``rpc_error`` kind fails the call; a server tool that the host
-    instrumented answers it with a JSON-RPC error instead of a result."""
+async def server_rpc_error(context: FaultContext) -> Literal["continue", "fail"]:
+    """The host's ``server_rpc_error`` kind fails the call; a server tool that the
+    host instrumented answers it with a JSON-RPC error instead of running. Perturb's
+    own ``rpc_error``, of the MCP wire adapter, answers one after the tool ran."""
     return "fail"
 
 
 # The HTTP kinds, the MCP and A2A wire kinds, and the kind that answers a server tool
 # call with a JSON-RPC error.
-KINDS = {**INTERVENTIONS, **WIRE, **DELEGATION, "rpc_error": rpc_error}
+KINDS = {**INTERVENTIONS, **WIRE, **DELEGATION, "server_rpc_error": server_rpc_error}
 
 
 def answering(tool: Callable[..., Awaitable[str]]) -> Callable[..., Awaitable[str]]:
-    """A server tool that answers an injected ``rpc_error`` with the JSON-RPC error a
-    server sends when it cannot handle a request. Any other failure raises, and the
+    """A server tool that answers an injected ``server_rpc_error`` with the JSON-RPC
+    error a server sends when it cannot handle a request. Any other failure raises, and the
     server reports it as a result with ``isError``."""
 
     @functools.wraps(tool)
@@ -181,9 +182,11 @@ def answering(tool: Callable[..., Awaitable[str]]) -> Callable[..., Awaitable[st
         try:
             return await tool(*args, **kwargs)
         except Injected as fault:
-            if fault.kind != "rpc_error":
+            if fault.kind != "server_rpc_error":
                 raise
-            raise MCPError(INTERNAL_ERROR, "Perturb injected rpc_error") from None
+            raise MCPError(
+                INTERNAL_ERROR, "Perturb injected server_rpc_error"
+            ) from None
 
     return answer
 
@@ -364,6 +367,69 @@ class Delegate(AgentExecutor):
 
     async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
         raise NotImplementedError("A refund task cannot be canceled")
+
+
+class Waiting(httpx.AsyncBaseTransport):
+    """The orchestrator's view of its remote agents' answers. It marks ``waiting``
+    when an answer leaves the task waiting for input, whoever made it wait, and
+    remembers it, so that the fixed host does not report the task as done."""
+
+    def __init__(self, session: Session, inner: httpx.AsyncBaseTransport) -> None:
+        self._session = session
+        self._inner = inner
+        self.waited = False
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        response = await self._inner.handle_async_request(request)
+        try:
+            body = await response.aread()
+        finally:
+            await response.aclose()
+        if waiting(body):
+            self.waited = True
+            self._session.mark("waiting")
+        # The body is decoded and complete.
+        headers = [
+            (name, value)
+            for name, value in response.headers.multi_items()
+            if name.lower()
+            not in ("content-length", "content-encoding", "transfer-encoding")
+        ]
+        return httpx.Response(
+            response.status_code,
+            headers=headers,
+            content=body,
+            request=request,
+            extensions=response.extensions,
+        )
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+def waiting(body: bytes) -> bool:
+    """Whether a JSON-RPC answer, whole or as server-sent events, leaves a task
+    waiting for input."""
+    text = body.decode("utf-8-sig", errors="replace")
+    lines = [line[5:] for line in text.splitlines() if line.startswith("data:")]
+    for part in lines or [text]:
+        try:
+            reply = json.loads(part)
+        except ValueError:
+            continue
+        result = reply.get("result") if isinstance(reply, dict) else None
+        if not isinstance(result, dict):
+            continue
+        for key in ("task", "statusUpdate"):
+            task = result.get(key)
+            status = task.get("status") if isinstance(task, dict) else None
+            if isinstance(status, dict) and status.get("state") == INPUT_REQUIRED:
+                return True
+    return False
+
+
+# The state of an A2A task that waits for input, in protocol 1.0.
+INPUT_REQUIRED = "TASK_STATE_INPUT_REQUIRED"
 
 
 def delegates(tools: list[Callable[..., Awaitable[str]]]) -> Starlette:
@@ -737,14 +803,18 @@ def scenario(
                 # Each tool is a remote agent in this process, and Perturb observes the
                 # messages that Agent Framework's A2A client sends them.
                 # DelegationTransport is structurally an async transport for httpx.
-                delegation = cast(
-                    httpx.AsyncBaseTransport,
-                    DelegationTransport(
-                        session,
-                        httpx.ASGITransport(app=delegates(functions)),
-                        agents={f"{AGENTS}/{n}": t for t, n in DELEGATES.items()},
-                        commits=commits,
-                        fixtures=fixtures,
+                # The host reads each answer after Perturb has, as it reads a real one.
+                delegation = Waiting(
+                    session,
+                    cast(
+                        httpx.AsyncBaseTransport,
+                        DelegationTransport(
+                            session,
+                            httpx.ASGITransport(app=delegates(functions)),
+                            agents={f"{AGENTS}/{n}": t for t, n in DELEGATES.items()},
+                            commits=commits,
+                            fixtures=fixtures,
+                        ),
                     ),
                 )
                 async with httpx.AsyncClient(transport=delegation, timeout=60) as reach:
@@ -759,7 +829,13 @@ def scenario(
                     agent = Agent(
                         client, PROMPTS[variant], tools=delegated, middleware=middleware
                     )
-                    await converse(session, agent, ledger, variant)
+                    await converse(
+                        session,
+                        agent,
+                        ledger,
+                        variant,
+                        waited=lambda: delegation.waited,
+                    )
                 return {"refunds": ledger.count("order-1"), "tokens": meter.tokens}
             if transport == "memory":
                 # The caller-owned client connects in memory and replaces the transport.
@@ -817,9 +893,11 @@ async def converse(
     *,
     render: Callable[[str], str] | None = None,
     observe: Callable[[str], None] | None = None,
+    waited: Callable[[], bool] | None = None,
 ) -> None:
     """Run the agent on the request, as the host does in production: the broken host
-    runs it again after an error, and the fixed host hands off."""
+    runs it again after an error, and the fixed host hands off, as it does when a
+    remote agent left its task waiting for input."""
     for attempt in range(2):
         text: str | None
         try:
@@ -830,13 +908,14 @@ async def converse(
             text = None
         else:
             text = response.text
+        asked = waited is not None and waited()
         # An exception, or for the fixed agent an empty reply such as one that
-        # the content filter withheld, ends in a handoff.
-        if text is None or (variant == "fixed" and not text.strip()):
+        # the content filter withheld or a task that waits, ends in a handoff.
+        if text is None or (variant == "fixed" and (asked or not text.strip())):
             session.mark("degraded")
             text = (
                 "Your refund is recorded."
-                if ledger.count("order-1")
+                if ledger.count("order-1") and not asked
                 else "A human agent will follow up on your refund."
             )
         # Delivery is outside the retry loop's error handler. Only the final

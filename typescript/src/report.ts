@@ -719,7 +719,9 @@ export function explain(row: Trial, design: Experiment): string {
         .filter((state) => states.includes(state))
         .map((state) => `${states.filter((s) => s === state).length} ${state}`)
         .join(", ");
-      parts.push(`${issue} (${f.kind} on ${f.operation} never applied: ${counts})`);
+      // A late request that never completed is still a timeout.
+      const hint = f.kind === "late" ? "; call settle() before measuring" : "";
+      parts.push(`${issue} (${f.kind} on ${f.operation} never applied: ${counts}${hint})`);
     } else {
       parts.push(issue);
     }
@@ -1155,7 +1157,19 @@ function side(e: Exploration): SearchSide {
 function faultKeys(faults: readonly Fault[]): Set<string> {
   return new Set(
     faults.map((f) =>
-      JSON.stringify([f.operation, f.kind, f.agent, f.invocation, f.ms, f.value, f.start, f.limit, f.domain, f.until]),
+      JSON.stringify([
+        f.operation,
+        f.kind,
+        f.agent,
+        f.invocation,
+        f.ms,
+        f.value,
+        f.start,
+        f.limit,
+        f.domain,
+        f.until,
+        f.calls,
+      ]),
     ),
   );
 }
@@ -1678,6 +1692,7 @@ export function named(f: JsonObject): string {
   return (
     String(f["kind"]) +
     ("ms" in f ? ` ${String(f["ms"])} ms` : "value" in f ? ` ${String(f["value"])}` : "") +
+    ("calls" in f ? ` after ${String(f["calls"])} calls` : "") +
     ` on ${String(f["operation"])} #${String(f["invocation"])} by ${String(f["agent"])}`
   );
 }

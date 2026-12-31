@@ -15,7 +15,10 @@ namespace Perturb.Adapters;
 /// <remarks>
 /// <c>timeout</c> throws <see cref="TaskCanceledException"/> with an inner <see cref="TimeoutException"/>, the
 /// shape <see cref="HttpClient"/> uses for its own timeout. <c>fail</c> and <c>server_error</c> return 500,
-/// <c>rate_limit</c> 429 and <c>overloaded</c> 503, each with <c>retry-after: 0</c>. <c>delay</c> waits and then
+/// <c>rate_limit</c> 429 and <c>overloaded</c> 503, each with <c>retry-after: 0</c> and <c>retry-after-ms: 1</c>, which
+/// the OpenAI SDKs honor, so their back-off does not slow an offline search; with <see cref="RetryAfter"/> false they
+/// carry no retry header, and each SDK waits its own back-off. <c>unauthorized</c> returns 401 and <c>forbidden</c>
+/// 403, which the SDKs do not retry, without retry headers. <c>delay</c> waits and then
 /// sends the real request. <c>cut</c> sends the real request and returns the real status and headers, but the body
 /// stops after the first half of its bytes with <see cref="HttpIOException"/>
 /// (<see cref="HttpRequestError.ResponseEnded"/>), as when a proxy drops the connection: a stream yields its first
@@ -26,11 +29,19 @@ namespace Perturb.Adapters;
 /// their first half, so they no longer parse; text, stop reason and a response without tool calls are unchanged.
 /// <c>content_filter</c> returns it as Azure OpenAI returns a completion its content filter withheld: no text, no tool
 /// calls, and the filter stop (<c>finish_reason</c> <c>content_filter</c>; <c>status</c> <c>incomplete</c> for
-/// <c>content_filter</c>), streamed or not. For all three, a real error response passes unchanged; on any other
-/// request, or a body that is not the API's result, the arm ends as Infrastructure Error. <c>prompt_filter</c> does not
-/// send the request and answers a Chat Completions or Responses request as Azure OpenAI answers a filtered prompt: 400,
-/// with error code <c>content_filter</c> and the inner error <c>ResponsibleAIPolicyViolation</c>; on any other request
-/// the arm ends as Infrastructure Error. With
+/// <c>content_filter</c>), streamed or not. <c>unknown_tool</c> renames the first function call of each answer to
+/// <c>perturb_unknown_tool</c>. <c>wrong_type_arguments</c> replaces the first scalar of each function call's arguments
+/// that parse to an object by another JSON type: a string by its length, any other value by a string of its text.
+/// <c>repeated_call</c> adds a copy of each answer's first function call, with <c>_perturb</c> after its ids; the
+/// service stored the answer without it, so a later Responses request through the handler that answers a copy without
+/// stating it, as a client that continues a stored response sends it, gets the copy stated (ADR 0071).
+/// <c>refusal</c> returns the API's refusal instead of the text. <c>stream_error</c> keeps the first half of a stream's
+/// events and ends it with the API's error event, still with status 200; a JSON answer passes unchanged. For all of
+/// them, a real error response passes unchanged; on any other request, or a body that is not the API's result, the arm
+/// ends as Infrastructure Error, and the fault is applied when it changed what the client parses.
+/// <c>prompt_filter</c> does not send the request and answers a Chat Completions or Responses request as Azure OpenAI
+/// answers a filtered prompt: 400, with error code <c>content_filter</c> and the inner error
+/// <c>ResponsibleAIPolicyViolation</c>; on any other request the arm ends as Infrastructure Error. With
 /// <c>errorNote</c>, a real response with status 400 or above, or a real exception other than a cancellation,
 /// records that note; injected faults never do. A cancellation, including the <see cref="HttpClient"/> timeout, is
 /// not noted, because the handler cannot tell it from the caller's own. Notes do not affect rules or checks.
@@ -43,12 +54,20 @@ public sealed class FaultHttpHandler : DelegatingHandler
         ["server_error"] = HttpStatusCode.InternalServerError,
         ["rate_limit"] = HttpStatusCode.TooManyRequests,
         ["overloaded"] = HttpStatusCode.ServiceUnavailable,
+        ["unauthorized"] = HttpStatusCode.Unauthorized,
+        ["forbidden"] = HttpStatusCode.Forbidden,
     };
+
+    // The statuses that the SDKs do not retry, which carry no retry headers.
+    private static readonly FrozenSet<string> Final = FrozenSet.Create(StringComparer.Ordinal, "unauthorized", "forbidden");
 
     private readonly Port port;
     private readonly string operation;
     private readonly string agent;
     private readonly string? errorNote;
+
+    // The function calls repeated_call added to Responses answers, which the service never stored (ADR 0071).
+    private readonly List<ModelResponses.StatedCall> copies = [];
 
     // The request in flight in this async flow: its operation, the model API it calls, if any, and the fault that
     // rewrites its response (cut or a rewriting kind). A fault handler marks that fault on this object.
@@ -68,12 +87,13 @@ public sealed class FaultHttpHandler : DelegatingHandler
 
     private static readonly AsyncLocal<Flight?> Sending = new();
 
-    // Exploration tries these kinds at every request of a handler: the rewrites only where the request calls a model
-    // API. The status kinds are left to the fail signal, which returns 500 at the same place.
+    // Exploration tries these kinds at every request of a handler: the rewrites and the statuses that the SDKs do not
+    // retry only where the request calls a model API. The retried status kinds are left to the fail signal, which
+    // returns 500 at the same place.
     private static readonly FrozenSet<string> Offers = FrozenSet.Create(StringComparer.Ordinal, "cut");
 
     private static readonly FrozenSet<string> ModelOffers =
-        FrozenSet.Create(StringComparer.Ordinal, ["cut", PromptFilter, .. ModelResponses.Kinds]);
+        FrozenSet.Create(StringComparer.Ordinal, ["cut", PromptFilter, .. ModelResponses.Kinds, .. Final]);
 
     private const string PromptFilter = "prompt_filter";
     private const string Swap = "swap_subject";
@@ -97,12 +117,25 @@ public sealed class FaultHttpHandler : DelegatingHandler
         ["rate_limit"] = Signal,
         ["server_error"] = Signal,
         ["overloaded"] = Signal,
+        ["unauthorized"] = Signal,
+        ["forbidden"] = Signal,
         ["cut"] = Response,
         ["truncate"] = Response,
         ["malformed_arguments"] = Response,
         ["content_filter"] = Response,
+        ["unknown_tool"] = Response,
+        ["wrong_type_arguments"] = Response,
+        ["repeated_call"] = Response,
+        ["refusal"] = Response,
+        ["stream_error"] = Response,
         [PromptFilter] = Signal,
     };
+
+    /// <summary>
+    /// Whether <c>fail</c>, <c>server_error</c>, <c>rate_limit</c> and <c>overloaded</c> carry <c>retry-after: 0</c>
+    /// and <c>retry-after-ms: 1</c>; when false they carry no retry header, and the SDK waits its own back-off.
+    /// </summary>
+    public bool RetryAfter { get; init; } = true;
 
     public FaultHttpHandler(Trial trial, HttpMessageHandler inner, string operation = "model", string agent = "agent",
         string? errorNote = null)
@@ -142,6 +175,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
                 throw port.Defect(new InvalidOperationException("Expected a model request."));
             }
         }
+        if (flight.Api == ModelResponses.Responses) await RestateAsync(request, cancellationToken).ConfigureAwait(false);
         Sending.Value = flight;
         try
         {
@@ -172,12 +206,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
                 Expose(flight, false);
                 throw;
             }
-            if (flight.Effect == "cut")
-            {
-                var cut = await CutAsync(response, cancellationToken).ConfigureAwait(false);
-                Expose(flight, true);
-                return cut;
-            }
+            if (flight.Effect == "cut") return await CutAsync(response, flight, cancellationToken).ConfigureAwait(false);
             if (flight.Effect is { } kind && (kind == Swap || ModelResponses.Kinds.Contains(kind)))
             {
                 var (rewritten, changed) = await RewriteAsync(response, flight, cancellationToken).ConfigureAwait(false);
@@ -210,8 +239,11 @@ public sealed class FaultHttpHandler : DelegatingHandler
                 RequestMessage = request,
                 Content = new StringContent(body, Encoding.UTF8, "application/json"),
             };
-            response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.Zero);
-            response.Headers.TryAddWithoutValidation("retry-after-ms", "0");
+            if (RetryAfter && !Final.Contains(fault.Kind))
+            {
+                response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.Zero);
+                response.Headers.TryAddWithoutValidation("retry-after-ms", "1");
+            }
             return response;
         }
         finally
@@ -307,6 +339,13 @@ public sealed class FaultHttpHandler : DelegatingHandler
             throw port.Defect(new InvalidOperationException(
                 $"Fault kind '{flight.Effect}' cannot rewrite this response: {e.Message}", e));
         }
+        if (changed && flight.Effect == "repeated_call" && flight.Api == ModelResponses.Responses)
+        {
+            var found = ModelResponses.Copies(real.Headers.ContentType?.MediaType, rewritten);
+            lock (copies)
+                foreach (var copy in found)
+                    if (!copies.Contains(copy)) copies.Add(copy);
+        }
         // The body is decoded and has a new length, so no encoding or framing of the old body stays.
         var content = new ByteArrayContent(rewritten);
         foreach (var header in real.Headers)
@@ -317,6 +356,21 @@ public sealed class FaultHttpHandler : DelegatingHandler
         response.Headers.TransferEncodingChunked = null;
         real.Dispose();
         return (response, changed);
+    }
+
+    // A Responses request whose input answers a call repeated_call added without stating it, as a client that continues
+    // a stored response sends it, with that call stated before its first answer; any other passes unchanged (ADR 0071).
+    private async Task RestateAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        ModelResponses.StatedCall[] added;
+        lock (copies) added = [.. copies];
+        if (added.Length == 0 || request.Content is not { } real) return;
+        var body = await real.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        if (ModelResponses.Restated(body, added) is not { } restated) return;
+        var content = new ByteArrayContent(restated);
+        foreach (var header in real.Headers)
+            if (header.Key != "Content-Length") content.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        request.Content = content;
     }
 
     // The body as httpx reads it, and fetch where it knows every coding: each coding it knows undone, the last first,
@@ -373,8 +427,10 @@ public sealed class FaultHttpHandler : DelegatingHandler
         return output.ToArray();
     }
 
-    // The real response, whose body stops halfway with a dropped connection.
-    private async Task<HttpResponseMessage> CutAsync(HttpResponseMessage response,
+    // The real response, whose body stops halfway with a dropped connection. The cut is applied when the client reads
+    // up to it and ineffective when the client disposes the body first; the effects before it on the request are
+    // ineffective at once (ADR 0072).
+    private async Task<HttpResponseMessage> CutAsync(HttpResponseMessage response, Flight flight,
         CancellationToken cancellationToken)
     {
         var real = response.Content;
@@ -389,14 +445,23 @@ public sealed class FaultHttpHandler : DelegatingHandler
             if (errorNote is not null && ex is not OperationCanceledException) port.Note(errorNote, agent);
             throw;
         }
-        var content = new StreamContent(new CutStream(body.AsMemory(0, body.Length / 2)));
+        var (attempt, rule) = flight.Injections[^1];
+        for (int n = 0; n < flight.Injections.Count - 1; n++)
+            port.Expose(flight.Injections[n].Attempt, flight.Injections[n].Rule, false);
+        flight.Injections.Clear();
+        int reported = 0;
+        void Report(bool applied)
+        {
+            if (Interlocked.Exchange(ref reported, 1) == 0) port.TryExpose(attempt, rule, applied);
+        }
+        var content = new StreamContent(new CutStream(body.AsMemory(0, body.Length / 2), Report));
         foreach (var header in real.Headers) content.Headers.TryAddWithoutValidation(header.Key, header.Value);
         response.Content = content;
         real.Dispose();
         return response;
     }
 
-    private sealed class CutStream(ReadOnlyMemory<byte> kept) : Stream
+    private sealed class CutStream(ReadOnlyMemory<byte> kept, Action<bool> report) : Stream
     {
         private int position;
 
@@ -420,8 +485,11 @@ public sealed class FaultHttpHandler : DelegatingHandler
         {
             if (buffer.IsEmpty) return 0;
             if (position == kept.Length)
+            {
+                report(true);
                 throw new HttpIOException(HttpRequestError.ResponseEnded,
                     "Perturb cut the response body: the connection closed early.");
+            }
             var count = Math.Min(buffer.Length, kept.Length - position);
             kept.Span.Slice(position, count).CopyTo(buffer);
             position += count;
@@ -444,5 +512,11 @@ public sealed class FaultHttpHandler : DelegatingHandler
         public override void SetLength(long value) => throw new NotSupportedException();
 
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) report(false);
+            base.Dispose(disposing);
+        }
     }
 }

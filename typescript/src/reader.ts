@@ -97,23 +97,30 @@ function refuse(message: string): never {
 const EXPOSURES: ReadonlyMap<string, readonly string[]> = new Map([
   ["fail", ["applied"]],
   ["timeout", ["applied"]],
-  ["replace", ["applied"]],
+  ["replace", ["applied", "ineffective"]],
   ["response_loss", ["applied"]],
   ["delay", ["applied"]],
   ["defer", ["applied", "ineffective"]],
   ["outage", ["applied"]],
+  ["late", ["applied", "ineffective"]],
+  ["redeliver", ["applied", "ineffective"]],
 ]);
 const CUSTOM = ["applied", "ineffective", "unknown"];
 
-/** Whether a built-in effect ends the call it is injected into. */
+/**
+ * Whether a built-in effect ends the call it is injected into. A custom effect
+ * ends it when its handler returns "fail", and a replace unless its
+ * replacement changed nothing (ADR 0073).
+ */
 const ENDS: ReadonlyMap<string, boolean> = new Map([
   ["fail", true],
   ["timeout", true],
-  ["replace", true],
   ["response_loss", true],
   ["delay", false],
   ["defer", false],
   ["outage", true],
+  ["late", true],
+  ["redeliver", false],
 ]);
 
 const INCOMPLETE: ReadonlyMap<string, Outcome> = new Map([
@@ -164,10 +171,14 @@ function verify(row: Trial, plan: Experiment, legacy: boolean, control: readonly
 /**
  * Replay a v3alpha1 trace, where every injection and commit names its call.
  * Returns whether the arm injected and whether a selected injection is still
- * owed at the end. A call runs alone until it defers or ends, so its
+ * owed at the end. A call runs alone until it defers, sleeps or ends, so its
  * injections follow it before any other call or commit; a deferred call can
- * commit later, after calls it let pass. A fact that names a call must be
- * anchored while that call could still run (#78).
+ * commit later, after calls it let pass, and so can a call that a delay put
+ * to sleep in a gather, once the clock reached its wake-up (ADR 0065). A fact
+ * that names a call must be anchored while that call could still run (#78).
+ * The request of a call that a late injection ended completes once, as that
+ * call, right before the call that makes it due or when the host settles (ADR
+ * 0064).
  */
 function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
   const schedule = new Schedule(plan, row.trial, row.arm === "treatment");
@@ -219,6 +230,35 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
   let floor: number | null = null;
   let still = false;
   let strike = false;
+  // Delays at calls of a gather member (ADR 0065): the call sleeps on the
+  // clock while the other members run, so it holds no lock until it wakes.
+  // Each such call, until its next own event, with the time it wakes and the
+  // injections it still owes; and whether one would wake past the clock's
+  // limit.
+  const parked = new Map<number, [number, number[]]>();
+  let beyond = false;
+  // Late requests (ADR 0064): each call a late injection ended and whose
+  // request is still held, in admission order, with its rule index, the later
+  // calls it still waits for or the time it is due; the exposure of each late
+  // injection; the calls whose request completed; the call whose completion
+  // runs, from the seq of its complete; and the completions recorded at one
+  // point, with what was held and due there.
+  const lateHeld = new Map<number, [number, number | null, number | null]>();
+  const lates = new Map<number, string | null>();
+  const finished = new Set<number>();
+  let completing = 0;
+  let since = 0;
+  const windows = new Map<number, [number, number]>();
+  const group: number[] = [];
+  let groupHeld: number[] = [];
+  let groupDue: number[] = [];
+  let groupTime = 0;
+  // Redeliveries (ADR 0066): the exposure of each call's redeliver injection,
+  // and the call whose second delivery may record what it did next.
+  const again = new Map<number, string | null>();
+  let second = 0;
+  const same = (a: readonly number[], b: readonly number[]): boolean =>
+    a.length === b.length && a.every((x, i) => x === b[i]);
 
   const leave = (): void => {
     if (!deferred.has(current)) eligible.delete(current);
@@ -246,8 +286,24 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
     }
   };
 
+  /**
+   * The completions recorded at one point are those the next call made due,
+   * or every held request when the host settled.
+   */
+  const close = (admitted: boolean): void => {
+    if (!same(group, groupHeld) && !(admitted && same(group, groupDue))) {
+      refuse(
+        "Late requests complete before the call that makes them due, or all at once " +
+          "when the host settles, in admission order",
+      );
+    }
+    group.length = 0;
+  };
+
   for (const event of row.events) {
-    if (owed !== null && (event.kind !== "inject" || event.call !== owed[0])) {
+    const redelivery = (event.kind === "commit" || event.kind === "unknown") && event.call === second;
+    second = 0;
+    if (owed !== null && (event.kind !== "inject" || event.call !== owed[0]) && !redelivery) {
       refuse("A selected response_loss must follow its commit");
     }
     if (owed !== null && timed && event.time !== committedAt) {
@@ -303,6 +359,19 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
       }
     }
     if (event.kind === "note") continue;
+    // A completion's own commit or unknown, and marks while it runs, keep its
+    // window open (ADR 0064); any other event closes it, and any event but
+    // another completion closes the completions recorded at one point.
+    const mine =
+      completing !== 0 &&
+      (event.kind === "mark" ||
+        ((event.kind === "commit" || event.kind === "unknown") && event.call === completing));
+    if (completing !== 0 && !mine) {
+      windows.set(completing, [since, event.seq]);
+      completing = 0;
+    }
+    const admission = group.length > 0 ? groupTime : (event.time ?? 0);
+    if (group.length > 0 && event.kind !== "complete" && !mine) close(event.kind === "call");
     const own = ["inject", "commit", "unknown"].includes(event.kind) ? event.call : 0;
     if ((event.kind === "commit" || event.kind === "unknown") && quiet.has(own)) {
       refuse(
@@ -320,8 +389,55 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
       queue = schedule.marked(event.name);
       continue;
     }
+    const sleeper = parked.get(own);
+    if (sleeper !== undefined && owed === null) {
+      // A sleeping call resumes when the clock reaches its wake-up, with the
+      // injections it still owes (ADR 0065).
+      const [wake, owes] = sleeper;
+      parked.delete(own);
+      if ((event.time ?? 0) < wake) refuse("A delay advances virtual time by its duration");
+      if (pending.length > 0 || (owes.length > 0 && event.kind !== "inject")) {
+        refuse("Selected injection missing after its call");
+      }
+      if (event.kind === "inject") {
+        current = own;
+        pending = owes;
+      }
+    }
     if (event.kind !== "inject" && pending.length > 0) {
       refuse("Selected injection missing after its call");
+    }
+    if (event.kind === "complete") {
+      // The request of a call that a late injection ended completes once, as
+      // that call, after the calls before have ended.
+      const origin = calls.get(event.call);
+      const entry = lateHeld.get(event.call);
+      if (
+        origin === undefined ||
+        entry === undefined ||
+        origin.name !== event.name ||
+        origin.agent !== event.agent ||
+        event.rule !== entry[0] + 1 ||
+        (group.length > 0 && event.call < (group[group.length - 1] as number))
+      ) {
+        refuse("A complete names a request that a late injection holds, once, in admission order");
+      }
+      if (group.length === 0) {
+        groupHeld = [...lateHeld.keys()];
+        groupTime = event.time ?? 0;
+        groupDue = [...lateHeld.entries()]
+          .filter(([, [, left, at]]) => left === 1 || (at !== null && at <= groupTime))
+          .map(([c]) => c);
+      }
+      group.push(event.call);
+      lateHeld.delete(event.call);
+      finished.add(event.call);
+      leave();
+      end(event);
+      current = 0;
+      completing = event.call;
+      since = event.seq;
+      continue;
     }
     if (event.kind === "call") {
       if (schedule.calls >= plan.maxCalls || event.seq - before > 2029) {
@@ -329,6 +445,14 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
       }
       if (before === 0 && schedule.entering().length > 0) {
         refuse("Outage transition missing before a call");
+      }
+      // Every held late request counts the call; one it makes due completed
+      // before it.
+      for (const [c, [index, left, at]] of lateHeld) {
+        if (left === 1 || (at !== null && at <= admission)) {
+          refuse("A late request completes before the call that makes it due");
+        }
+        lateHeld.set(c, [index, left === null ? null : left - 1, at]);
       }
       before = 0;
       leave();
@@ -352,23 +476,37 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
       }
       still = pending.length > 0;
       eligible.add(current);
+    } else if ((event.kind === "commit" || event.kind === "unknown") && mine) {
+      // What a completing request did: no response_loss follows it, and it
+      // ends no other call.
+      const origin = calls.get(event.call) as Event;
+      if (origin.name !== event.name || origin.agent !== event.agent) {
+        refuse("Commit must match an open call");
+      }
+      windows.set(completing, [since, event.seq]);
+      completing = 0;
     } else if (event.kind === "commit" || event.kind === "unknown") {
       // An unknown effect ends its call where a commit would, but no
       // response_loss follows it.
       const target = calls.get(event.call);
       if (
         target === undefined ||
-        !eligible.has(event.call) ||
+        (!eligible.has(event.call) && !redelivery) ||
         target.name !== event.name ||
         target.agent !== event.agent ||
         reads.has(event.name)
       ) {
         refuse("Commit must match an open call");
       }
+      if (redelivery && again.get(event.call) !== "applied") {
+        refuse("A redeliver injection is applied when its second delivery ran");
+      }
       if (current !== event.call) leave();
       end(event);
       eligible.delete(event.call);
       current = 0;
+      // The second delivery records what it did right after the first.
+      if (again.has(event.call) && !redelivery) second = event.call;
       const lost =
         event.kind === "commit" ? schedule.lost(losses.get(event.call) ?? []) : null;
       if (lost !== null) {
@@ -396,9 +534,11 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
         source.agent !== event.agent ||
         fault.kind !== event.name ||
         (ends !== undefined && event.stop !== ends) ||
+        (fault.kind === "replace" && event.stop !== (event.exposure === "applied")) ||
         !allowed.includes(event.exposure as string) ||
         (event.stop === true &&
           event.exposure !== "applied" &&
+          fault.kind !== "late" &&
           !(ended && !EXPOSURES.has(fault.kind) && event.exposure === "unknown"))
       ) {
         refuse("Injection does not match schedule or phase");
@@ -406,8 +546,26 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
       schedule.hits[index] = (schedule.hits[index] ?? 0) + 1;
       injected = true;
       owed = null;
+      if (fault.kind === "late") {
+        lateHeld.set(source.seq, [index, fault.calls, fault.ms === null ? null : (event.time ?? 0) + fault.ms]);
+        lates.set(source.seq, event.exposure);
+      }
       if (fault.kind === "outage") queue = schedule.struck(index);
-      if (timed && fault.kind === "delay") {
+      if (fault.kind === "redeliver") {
+        again.set(source.seq, event.exposure);
+      } else if (event.stop === true && fault.kind !== "response_loss" && again.get(source.seq) === "applied") {
+        refuse("A redeliver injection is applied when its second delivery ran");
+      }
+      if (timed && fault.kind === "delay" && source.gather) {
+        // The call sleeps while the other members run, and the clock passes
+        // the releases on the way when it advances.
+        const wake = schedule.clock + (fault.ms ?? 0);
+        parked.set(source.seq, [wake, [...pending]]);
+        beyond = beyond || wake > CLOCK_LIMIT;
+        pending = [];
+        deferred.add(source.seq);
+        if (current === source.seq) current = 0;
+      } else if (timed && fault.kind === "delay") {
         // The delay advanced the clock at once, recording the releases it
         // passed at their own times.
         const start = schedule.clock;
@@ -420,6 +578,10 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
         }
       }
       if (fault.kind === "defer") {
+        // Only another member of its gather can go first (R-GATHER-2).
+        if (event.exposure === "applied" && source.gather !== true) {
+          refuse("A defer is applied only at a call in a gather");
+        }
         deferred.add(source.seq);
         if (!holds.has(source.seq)) holds.set(source.seq, event.exposure);
         else if (holds.get(source.seq) !== event.exposure) {
@@ -441,16 +603,32 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
       "A deferral recorded as applied needs a mark or another call's event after its call's injections",
     );
   }
+  if (completing !== 0) windows.set(completing, [since, 2049]);
+  if (group.length > 0 && !ended) close(false);
+  for (const [c, exposure] of lates) {
+    if ((exposure === "applied") !== finished.has(c)) {
+      refuse("A late injection is applied exactly when its request completed");
+    }
+  }
   for (const fact of row.facts) {
-    if (fact.call && (!calls.has(fact.call) || fact.anchor >= (stops.get(fact.call) ?? 2049))) {
+    const [start, stop] = windows.get(fact.call) ?? [0, 0];
+    if (
+      fact.call &&
+      (!calls.has(fact.call) ||
+        (fact.anchor >= (stops.get(fact.call) ?? 2049) && !(start <= fact.anchor && fact.anchor < stop)))
+    ) {
       refuse("A fact names a call that could not run at its anchor");
     }
   }
   // A delay past the clock's limit stops the arm at once.
-  if (floor !== null && floor > CLOCK_LIMIT && !(row.issues.length === 1 && row.issues[0] === "aborted")) {
+  if (
+    ((floor !== null && floor > CLOCK_LIMIT) || beyond) &&
+    !(row.issues.length === 1 && row.issues[0] === "aborted")
+  ) {
     refuse("A delay past the clock's limit ends its arm as Aborted at the delay");
   }
-  return [injected, pending.length > 0 || owed !== null || queue.length > 0 || before > 0];
+  const owing = [...parked.values()].some(([, owes]) => owes.length > 0);
+  return [injected, pending.length > 0 || owed !== null || queue.length > 0 || before > 0 || owing];
 }
 
 /** Replay a v1 or v1alpha1 trace; returns what attempts returns. */
@@ -748,7 +926,8 @@ function readRun(document: unknown, controls: boolean, given: Registered | null)
     recorded.forEach((rawEvent: unknown, at: number) => {
       const seq = at + 1;
       const named = isObject(rawEvent) ? get(rawEvent, "kind") : undefined;
-      const owner = withAttempts && (named === "inject" || named === "commit" || named === "unknown");
+      const owner =
+        withAttempts && (named === "inject" || named === "commit" || named === "unknown" || named === "complete");
       const event = fields(
         rawEvent,
         "seq kind name agent rule" +
@@ -759,9 +938,9 @@ function readRun(document: unknown, controls: boolean, given: Registered | null)
       );
       const kind = label(event["kind"]);
       if (
-        !["call", "commit", "mark", "inject", "note", "unknown", "outage", "release"].includes(kind) ||
+        !["call", "commit", "mark", "inject", "note", "unknown", "outage", "release", "complete"].includes(kind) ||
         (kind === "note" && legacy) ||
-        (kind === "unknown" && !withAttempts) ||
+        ((kind === "unknown" || kind === "complete") && !withAttempts) ||
         ((kind === "outage" || kind === "release") && !plan.timed) ||
         integer(event["seq"], 1, 2048) !== seq
       ) {
@@ -771,7 +950,7 @@ function readRun(document: unknown, controls: boolean, given: Registered | null)
       if (has(event, "gather") && event["gather"] !== true) {
         refuse("A call states gather only when it was in one");
       }
-      const rule = ["inject", "outage", "release"].includes(kind)
+      const rule = ["inject", "outage", "release", "complete"].includes(kind)
         ? integer(event["rule"], 1, 16)
         : integer(event["rule"], 0, 0);
       if (rule && arm === "control") refuse("Control cannot contain injections");
@@ -1279,7 +1458,7 @@ function readCandidate(
 }
 
 function readCall(raw: unknown, registered: Registered, plan: Experiment): SearchedCall {
-  const obj = fields(raw, "after operation agent invocation ordinal capability committed concurrent offers");
+  const obj = fields(raw, "after operation agent invocation ordinal capability committed concurrent offers", "phase");
   const kinds = registered.kinds;
   const offers = list(obj["offers"], kinds.size).map(label);
   const capability = choice(obj["capability"], CAPABILITIES);
@@ -1303,8 +1482,12 @@ function readCall(raw: unknown, registered: Registered, plan: Experiment): Searc
     committed,
     flag(obj["concurrent"]),
     offers,
+    has(obj, "phase") ? choice(obj["phase"], CALL_PHASES) : null,
   );
 }
+
+/** The phases after which a call can take another effect (ADR 0066). */
+const CALL_PHASES: readonly CustomPhase[] = ["admit", "dispatch", "response"];
 
 /** Verify a decoded perturb.dev/v3alpha1 exploration and return it. */
 export function readExplorationDocument(document: JsonObject): Exploration {
@@ -1438,6 +1621,8 @@ export function readExplorationDocument(document: JsonObject): Exploration {
     const [every, some] = sites(
       rows.map((r) => [r, shown(r, offers)] as const),
       registered.operations,
+      registered.kinds,
+      plan.timed,
     );
     if (
       !same(
@@ -1457,7 +1642,7 @@ export function readExplorationDocument(document: JsonObject): Exploration {
     }
   }
 
-  const search = new Search(effects(plan, kinds), single);
+  const search = new Search(effects(plan, kinds, registered.kinds), single);
   const frontier = (n: number, prefix: readonly Fault[]): void => {
     const listed = listedSites.get(n);
     if (listed === undefined) return;
@@ -1474,6 +1659,7 @@ export function readExplorationDocument(document: JsonObject): Exploration {
             c.concurrent,
             new Set(c.offers),
             c.ordinal,
+            c.phase,
           ),
       ),
     );

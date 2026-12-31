@@ -6,7 +6,19 @@
 
 import { createHash } from "node:crypto";
 
-import { Injected, Receipt, Tape, type MetricsLike, type Scenario, type Session } from "./engine.js";
+import {
+  Injected,
+  Port,
+  Receipt,
+  Tape,
+  carried,
+  carrying,
+  type FaultContext,
+  type Intervention,
+  type MetricsLike,
+  type Scenario,
+  type Session,
+} from "./engine.js";
 import { ValidationError, type Capability } from "./model.js";
 import { Fact } from "./obligations.js";
 import { operations as served, simulation } from "./semantics.js";
@@ -681,8 +693,237 @@ async function otherTool(s: Session, fixed: boolean): Promise<MetricsLike> {
   return new Map([["refunds", ledger.length]]);
 }
 
+/**
+ * A refund whose request completes after the agent moved on (ADR 0064).
+ *
+ * Both agents reconcile: when the refund call fails, they read the status and
+ * refund again only if it shows nothing. The broken agent sends a new key with
+ * each attempt; the fixed agent sends the order as its key, so a request that
+ * lands late and the retry post one refund. The host settles the requests
+ * still in flight before it measures.
+ */
+async function lateRefund(s: Session, fixed: boolean): Promise<MetricsLike> {
+  const order = "order-1";
+  const ledger = new Map<string, string>();
+  let attempts = 0;
+  const issue = async (): Promise<boolean> => {
+    attempts += 1;
+    const key = fixed ? order : `${order}-${attempts}`;
+    return s.write("issue_refund", async () => {
+      const fresh = !ledger.has(key);
+      if (fresh) ledger.set(key, order);
+      return new Receipt(true, fresh);
+    });
+  };
+  const status = async (): Promise<string> => ([...ledger.values()].includes(order) ? "paid" : "missing");
+  let resolved = false;
+  try {
+    resolved = await issue();
+  } catch (error) {
+    rethrow(error);
+    s.mark("uncertain");
+    try {
+      const state = await s.read("status", status);
+      resolved = state === "paid" || (await issue());
+    } catch (inner) {
+      rethrow(inner);
+      resolved = false;
+    }
+  }
+  await s.settle();
+  s.mark(resolved ? "resolved" : "handoff");
+  return new Map([["refunds", [...ledger.values()].filter((v) => v === order).length]]);
+}
+
+/**
+ * Two workers share the lease on a refund job (ADR 0065).
+ *
+ * Each worker takes the lease, reads whether the refund was posted and posts
+ * it if not. Worker 1 starts at once; worker 2 waits 12,000 ms on the arm's
+ * clock, as a standby does, and takes over if the lease has expired. A lease
+ * lasts 10,000 ms, and each grant carries a fencing token one higher than the
+ * last. The broken ledger posts every refund it receives; the fixed ledger
+ * refuses a refund whose token is not the current lease's. The ledger reports
+ * each refund it posts as a fact with the token as its value.
+ */
+async function lease(s: Session, fixed: boolean): Promise<MetricsLike> {
+  const term = 10_000;
+  let holder = "";
+  let until = 0;
+  let current = 0;
+  const refunds: number[] = [];
+
+  const worker = async (name: string, wait: number): Promise<void> => {
+    if (wait) await s.clock.sleep(wait);
+    let token = 0;
+    const grant = async (): Promise<Receipt<number>> => {
+      const now = s.clock.now;
+      if (holder !== "" && holder !== name && until > now) return new Receipt(0, false);
+      holder = name;
+      until = now + term;
+      current += 1;
+      return new Receipt(current, true);
+    };
+    const status = async (): Promise<string> => (refunds.length > 0 ? "refunded" : "missing");
+    const post = async (): Promise<Receipt<boolean>> => {
+      if (fixed && token !== current) return new Receipt(false, false);
+      refunds.push(token);
+      s.observe(new Fact("refund", { subject: 1, value: token }));
+      return new Receipt(true, true);
+    };
+    token = await s.write("acquire", grant, { agent: name });
+    if (!token) {
+      s.mark("standby", { agent: name });
+      return;
+    }
+    if ((await s.read("status", status, { agent: name })) !== "missing") {
+      s.mark("done", { agent: name });
+      return;
+    }
+    const posted = await s.write("issue_refund", post, { agent: name });
+    s.mark(posted ? "refunded" : "fenced", { agent: name });
+  };
+
+  await s.gather(
+    () => worker("worker-1", 0),
+    () => worker("worker-2", 12_000),
+  );
+  return new Map([["refunds", refunds.length]]);
+}
+
+/** The attempts of the arm that runs a delivery, each with the lost_key rule that dropped its key. */
+class Lost {
+  readonly attempts = new Map<number, number>();
+}
+
+/**
+ * The delivery target's custom kind lost_key (admit, ADR 0066): the request
+ * of this attempt is sent without its idempotency key. The handler notes the
+ * attempt and continues; the transport drops the key and reports the effect
+ * applied.
+ */
+async function loseKey(context: FaultContext): Promise<"continue" | "fail"> {
+  const lost = carried();
+  if (!(lost instanceof Lost)) throw new Error("lost_key acts only on the delivery target");
+  lost.attempts.set(context.attempt, context.rule);
+  return "continue";
+}
+
+/**
+ * A refund message through a transport that can deliver it twice (ADR 0066).
+ *
+ * The agent sends one refund message, with the order as its idempotency key,
+ * and does not retry. The broken consumer deduplicates by key, so a message
+ * without one is never a duplicate; the fixed consumer deduplicates by order.
+ * The host kind lost_key drops the key of an attempt, and redeliver delivers
+ * the message a second time: each alone posts one refund, both together post
+ * two through the broken consumer.
+ */
+async function delivery(s: Session, fixed: boolean): Promise<MetricsLike> {
+  const order = "order-1";
+  const lost = new Lost();
+  const reported = new Set<number>();
+  const keys = new Set<string>();
+  const orders = new Set<string>();
+  let refunds = 0;
+
+  const send = async (): Promise<Receipt<boolean>> => {
+    const attempt = s.attempt ?? 0;
+    const rule = lost.attempts.get(attempt);
+    const key = rule === undefined ? order : null;
+    if (rule !== undefined && !reported.has(attempt)) {
+      reported.add(attempt);
+      s.expose(attempt, rule, true);
+    }
+    const duplicate = fixed ? orders.has(order) : key !== null && keys.has(key);
+    if (duplicate) return new Receipt(false, false);
+    orders.add(order);
+    if (key !== null) keys.add(key);
+    refunds += 1;
+    return new Receipt(true, true);
+  };
+
+  await carrying(lost, async () => {
+    try {
+      const posted = await s.write("send_refund", send);
+      s.mark(posted ? "sent" : "duplicate");
+    } catch (error) {
+      rethrow(error);
+      s.mark("handoff");
+    }
+  });
+  return new Map([["refunds", refunds]]);
+}
+
+/**
+ * Run the tool calls of one model answer as a framework does: each started in
+ * the model's order, each through the adapter's port (ADR 0067). Every call
+ * runs to its end; then the first exception, in the model's order, is raised.
+ */
+export async function answer<T>(port: Port, turn: number, calls: ReadonlyArray<() => Promise<T>>): Promise<T[]> {
+  const tasks = calls.map((call, index) => port.member(turn, index, calls.length, call));
+  const done = await Promise.allSettled(tasks);
+  for (const result of done) {
+    if (result.status === "rejected") throw result.reason;
+  }
+  return done.map((result) => (result as PromiseFulfilledResult<T>).value);
+}
+
+/**
+ * A model asks in one answer to hold the last unit for two orders, and the
+ * framework runs the two tool calls at once (ADR 0067).
+ *
+ * Each call reads the stock and then posts a hold. An adapter that knows the
+ * answer runs the calls through its port as one gather, in the model's order,
+ * so without a fault the first order holds the unit and the second
+ * backorders. When the first hold waits until the other call is done, the
+ * second reads the unit too and holds it, and the broken ledger then posts the
+ * first hold without a unit; the fixed ledger refuses it, and that order
+ * backorders. The ledger reports what it holds as facts, as the stock
+ * target's does. through runs the answer, for a test's framework.
+ */
+export async function parallel(s: Session, fixed: boolean, through = answer): Promise<MetricsLike> {
+  const port = new Port(s);
+  const ledger = { stock: 1 };
+  const holds: number[] = [];
+  s.observe(new Fact("unit", { subject: 1 }));
+
+  const call = (actor: number) => async (): Promise<void> => {
+    try {
+      const available = await s.read("stock", async () => ledger["stock"]);
+      if (typeof available === "number" && available > 0) {
+        const held = await s.write("hold", async () => {
+          if (fixed && ledger["stock"] <= 0) return new Receipt(false, false);
+          ledger["stock"] -= 1;
+          holds.push(actor);
+          s.observe(new Fact("hold", { subject: 1, actor }));
+          return new Receipt(true, true);
+        });
+        if (held === true) {
+          s.mark("held");
+          return;
+        }
+      }
+    } catch (error) {
+      rethrow(error);
+    }
+    s.mark("backorder");
+  };
+
+  await through(port, 0, [call(1), call(2)]);
+  s.observe(new Fact("ledger"));
+  return new Map([
+    ["held", holds.length],
+    ["short", Math.max(0, -ledger["stock"])],
+  ]);
+}
+
 const TARGETS = new Map<string, readonly [Workload, Readonly<Record<string, Capability>>]>([
+  ["delivery", [delivery, { send_refund: "write" }]],
+  ["parallel", [(s, fixed) => parallel(s, fixed), { stock: "read", hold: "write" }]],
   ["refund", [refund, { lookup: "read", status: "read", issue_refund: "write" }]],
+  ["late-refund", [lateRefund, { status: "read", issue_refund: "write" }]],
+  ["lease", [lease, { acquire: "write", status: "read", issue_refund: "write" }]],
   ["rag", [rag, { search: "read", reason: "call" }]],
   ["grounded-policy", [groundedPolicy, { search: "read" }]],
   ["finance", [finance, { refresh: "read", transfer: "write", status: "read" }]],
@@ -731,4 +972,15 @@ export function builtin(
   const [workload, operations] = found;
   const fixed = variant === "fixed";
   return [(s) => workload(s, fixed), new Map(Object.entries(operations))];
+}
+
+/** The custom kinds a built-in target's host registers. */
+const KINDS = new Map<string, ReadonlyMap<string, Intervention>>([["delivery", new Map([["lost_key", loseKey]])]]);
+
+/**
+ * The custom kinds the host of a built-in target registers, by name: a
+ * definition of that target can name them, and a search offers them.
+ */
+export function kinds(target: string): Map<string, Intervention> {
+  return new Map(KINDS.get(target) ?? []);
 }

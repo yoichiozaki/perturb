@@ -31,14 +31,17 @@ from .engine import (
 )
 from .model import (
     MAX_KINDS,
+    PHASES,
     V3,
     Capability,
     Experiment,
     Fault,
+    Phase,
     Registered,
     check_manifest,
     integer,
     label,
+    phase_of_kind,
 )
 from .obligations import decision_document, fact_document
 
@@ -149,7 +152,9 @@ class SearchedCall:
     the same one, else 0; a failure that lasts or an outage starts there, so it
     goes only on a call with an ordinal (#76). ``committed``, ``concurrent``
     and ``offers`` hold in every one of those arms; they decide which effects
-    can act there."""
+    can act there. ``phase`` is set on the call that candidate's last fault
+    hit when that effect continued the call in every arm: the search puts
+    only effects of a later phase there (ADR 0066)."""
 
     after: int
     operation: str
@@ -160,6 +165,7 @@ class SearchedCall:
     committed: bool
     concurrent: bool
     offers: tuple[str, ...]
+    phase: Phase | None = None
 
 
 @dataclass(frozen=True)
@@ -336,7 +342,10 @@ def _candidate(c: Candidate, v3: bool, facts: bool) -> dict[str, object]:
 
 
 def _call(c: SearchedCall) -> dict[str, object]:
-    return {**asdict(c), "offers": list(c.offers)}
+    document = {**asdict(c), "offers": list(c.offers)}
+    if c.phase is None:
+        del document["phase"]
+    return document
 
 
 def _extension(x: Extension, facts: bool) -> dict[str, object]:
@@ -424,6 +433,8 @@ def _exact(fault: Fault) -> dict[str, object]:
         exact["ms"] = fault.ms
     if fault.value is not None:
         exact["value"] = fault.value
+    if fault.calls is not None:
+        exact["calls"] = fault.calls
     return exact
 
 
@@ -571,6 +582,9 @@ class _Site:
     # The call's number in every arm, or 0 when the arms made it at different
     # ones (#76).
     ordinal: int = 0
+    # The phase of the continuing effect the candidate's last fault put on
+    # this call, which it already holds; only a later phase goes here.
+    phase: Phase | None = None
 
 
 # An arm's row and the facts the engine kept about its calls.
@@ -578,21 +592,45 @@ _Arm = tuple[Trial, Mapping[int, _Facts]]
 
 
 def _sites(
-    arms: Sequence[_Arm], operations: Mapping[str, Capability]
+    arms: Sequence[_Arm],
+    operations: Mapping[str, Capability],
+    phases: Mapping[str, Phase] | None = None,
+    timed: bool = False,
 ) -> tuple[list[_Site], list[tuple[_Site, int]]]:
     """The calls each arm made after its own last injection, first appearance
     first: those every arm made, and those only some made, with how many. A call
     is the k-th invocation of its operation by its agent, counted from the start.
     A write is committed, a call concurrent (made inside a gather with another
     member) and a kind offered there when that holds in every arm; its ordinal
-    is its number among the arm's calls when that is the same in every arm."""
+    is its number among the arm's calls when that is the same in every arm.
+
+    With ``phases``, a perturb.dev/v3alpha1 search's, the same call comes
+    first when every arm's last injection, the candidate's last fault at its
+    exact call, continued that call: its phase is set, and only a later phase
+    goes there (ADR 0066). A delay counts only in a timed arm, where it moves
+    the clock."""
     made: dict[tuple[str, str, int], int] = {}
     commits: dict[tuple[str, str, int], int] = {}
     concurrent: dict[tuple[str, str, int], int] = {}
     offers: dict[tuple[str, str, int], frozenset[str]] = {}
     ordinals: dict[tuple[str, str, int], set[int]] = {}
+    # The call each arm's last injection continued, with its phase, and what
+    # each arm showed there. The fault is exact, so every arm that continued
+    # names one call.
+    same: list[tuple[tuple[str, str, int], Phase] | None] = []
+    kept: list[tuple[int, _Facts]] = []
     for row, facts in arms:
-        last = max((e.seq for e in row.events if e.kind == "inject"), default=0)
+        injections = [e for e in row.events if e.kind == "inject"]
+        last = injections[-1].seq if injections else 0
+        hit = (
+            injections[-1]
+            if phases is not None
+            and injections
+            and not injections[-1].stop
+            and (timed or injections[-1].name != "delay")
+            else None
+        )
+        held = None
         counts: dict[tuple[str, str], int] = {}
         ordinal = 0
         for e in row.events:
@@ -600,6 +638,9 @@ def _sites(
                 continue
             ordinal += 1
             n = counts[e.name, e.agent] = counts.get((e.name, e.agent), 0) + 1
+            if hit is not None and e.seq == hit.call:
+                held = (e.name, e.agent, n)
+                kept.append((ordinal, facts.get(e.seq, _Facts(False, frozenset()))))
             if e.seq <= last:
                 continue
             key = (e.name, e.agent, n)
@@ -609,7 +650,29 @@ def _sites(
             concurrent[key] = concurrent.get(key, 0) + fact.concurrent
             offers[key] = offers.get(key, fact.offers) & fact.offers
             ordinals.setdefault(key, set()).add(ordinal)
+        same.append(
+            None
+            if hit is None or held is None
+            else (held, phase_of_kind(hit.name, phases or {}))
+        )
     every, some = [], []
+    if same and (only := same[0]) is not None and None not in same:
+        (op, agent, n), phase = only
+        places = {ordinal for ordinal, _ in kept}
+        # response_loss, the one effect of the last phase, ends its call.
+        every.append(
+            _Site(
+                op,
+                agent,
+                n,
+                operations[op],
+                all(f.committed for _, f in kept),
+                all(f.concurrent for _, f in kept),
+                frozenset.intersection(*(f.offers for _, f in kept)),
+                min(places) if len(places) == 1 else 0,
+                phase,
+            )
+        )
     for key, count in made.items():
         op, agent, n = key
         site = _Site(
@@ -648,6 +711,9 @@ class _Effect:
     members: frozenset[str] = frozenset()
     limit: int = 256
     until: str | None = None
+    calls: int | None = None
+    # Where it acts on a call (ADR 0023).
+    phase: Phase = "admit"
 
     def matches(self, site: _Site) -> bool:
         """Whether it belongs there: its operation and agent, if it names them,
@@ -670,7 +736,7 @@ class _Effect:
             return site.concurrent
         if self.kind == "replace":
             return site.capability == "read"
-        if self.kind == "response_loss":
+        if self.kind in ("response_loss", "late", "redeliver"):
             return site.capability == "write" and site.committed
         return True
 
@@ -707,6 +773,7 @@ class _Effect:
             invocation=site.invocation,
             ms=self.ms,
             value=self.value,
+            calls=self.calls,
         )
 
 
@@ -731,7 +798,9 @@ def _blockers(plan: Experiment) -> frozenset[str]:
     return blockers.union(("unhandled", "exhausted")) if blockers else blockers
 
 
-def _effects(plan: Experiment, kinds: Sequence[str]) -> list[_Effect]:
+def _effects(
+    plan: Experiment, kinds: Sequence[str], phases: Mapping[str, Phase] | None = None
+) -> list[_Effect]:
     """The effects a search places, in the order it places them at each site:
     the signals, ``defer``, each registered custom kind, each other effect the
     definition names and then, in perturb.dev/v3alpha1, each failure that
@@ -741,15 +810,33 @@ def _effects(plan: Experiment, kinds: Sequence[str]) -> list[_Effect]:
     outage rule is placed from each call into its domain on, with its
     ``limit``, ``ms`` and ``until``. A search places neither unless the
     definition names it: a fault that does not end would fail every goal the
-    checks set, whatever the agent does."""
-    effects = [_Effect(k) for k in (*_SIGNALS, "defer")]
-    effects += [_Effect(k, offered=True) for k in kinds]
+    checks set, whatever the agent does. A ``late`` rule the definition names
+    is placed, like ``response_loss``, at each call of its write that
+    committed in every arm (ADR 0064), and so is a ``redeliver`` rule (ADR
+    0066). Each effect states its phase, from the custom kinds' ``phases``."""
+    declared = phases or {}
+
+    def phase(kind: str) -> Phase:
+        return phase_of_kind(kind, declared)
+
+    effects = [_Effect(k, phase=phase(k)) for k in (*_SIGNALS, "defer")]
+    effects += [_Effect(k, offered=True, phase=phase(k)) for k in kinds]
     for f in plan.faults:
         if f.kind == "outage":
             # An outage takes down a domain, not a call; it is placed below.
             continue
         if not (f.kind in (*_SIGNALS, "defer") and f.ms is None and f.value is None):
-            effects.append(_Effect(f.kind, f.ms, f.value, f.operation, f.agent))
+            effects.append(
+                _Effect(
+                    f.kind,
+                    f.ms,
+                    f.value,
+                    f.operation,
+                    f.agent,
+                    calls=f.calls,
+                    phase=phase(f.kind),
+                )
+            )
     if plan.api_version != V3:
         return effects
     for f in plan.faults:
@@ -818,7 +905,10 @@ class _Search:
             covered = self._covers.get(base, base)
             for site in sites:
                 for e in self._effects:
-                    if not e.matches(site):
+                    if not e.matches(site) or (
+                        site.phase is not None
+                        and PHASES.index(e.phase) <= PHASES.index(site.phase)
+                    ):
                         continue
                     fault = e.fault(site)
                     proposal = (*prefix, fault)
@@ -995,7 +1085,10 @@ async def explore(
     stated = (
         registrations(operations, interventions) if plan.api_version == V3 else None
     )
-    search = _Search(_effects(plan, kinds), lone)
+    # The phases of the registered kinds, which a perturb.dev/v3alpha1 search
+    # uses to put a second effect on a call that its last one continued.
+    phases = stated.kinds if stated is not None else None
+    search = _Search(_effects(plan, kinds, phases), lone)
     varied: list[VariedCall] = []
     calls: list[SearchedCall] = []
     extended: list[Extension] = []
@@ -1004,7 +1097,7 @@ async def explore(
     def frontier(
         after: int, arms: Sequence[_Arm]
     ) -> tuple[list[_Site], list[SearchedCall], list[VariedCall]]:
-        every, some = _sites(arms, operations)
+        every, some = _sites(arms, operations, phases, plan.timed)
         found = [
             SearchedCall(
                 after,
@@ -1016,6 +1109,7 @@ async def explore(
                 s.committed,
                 s.concurrent,
                 tuple(sorted(s.offers)),
+                s.phase,
             )
             for s in every
         ]

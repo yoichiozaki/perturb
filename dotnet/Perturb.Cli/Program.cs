@@ -128,7 +128,6 @@ namespace Perturb.Cli
                         }
                     case "validate":
                         {
-                            var runner = new Runner(ScenarioRegistry.BuiltIns());
                             string source = options.Path;
                             // The files whose names end in .json, in the order of the names' code points, as Python
                             // compares them.
@@ -138,8 +137,8 @@ namespace Perturb.Cli
                             if (files.Length == 0) throw new FormatException("Provide at least one experiment JSON file.");
                             foreach (var file in files)
                             {
-                                var bytes = Read(file, Experiment.ByteLimit);
-                                runner.Validate(Experiment.Parse(bytes));
+                                var (experiment, hosted, bytes) = Definition(file);
+                                new Runner(ScenarioRegistry.BuiltIns(), hosted).Validate(experiment);
                                 using var document = JsonDocument.Parse(bytes);
                                 bool legacy = document.RootElement.GetProperty("apiVersion").GetString() == Experiment.LegacyVersion;
                                 Console.WriteLine($"Valid: {file}{(legacy ? $" (legacy {Experiment.LegacyVersion}; runs use the current contract)" : "")}");
@@ -324,9 +323,10 @@ namespace Perturb.Cli
             if (command != "run" || !options.DryRun) Reports.Claim(directory, "report");
             if (command == "run")
             {
-                var runner = new Runner(ScenarioRegistry.BuiltIns(),
+                var (experiment, hosted, _) = Definition(options.Path);
+                var runner = new Runner(ScenarioRegistry.BuiltIns(), hosted,
                     stop: () => stopRequested?.Invoke() == true || (stopFile is not null && Path.Exists(stopFile)));
-                var experiment = LoadExperiment(options.Path, runner);
+                runner.Validate(experiment);
                 if (seed is { } chosen)
                     experiment = experiment.Derive(experiment.Faults, null, seed: chosen);
                 _ = Runner.Provenance(manifest);
@@ -378,10 +378,12 @@ namespace Perturb.Cli
             var manifest = Manifest(options);
             _ = Runner.Provenance(manifest);
             Reports.Claim(directory, "exploration");
-            var runner = new Runner(ScenarioRegistry.BuiltIns(),
+            var (experiment, hosted, _) = Definition(options.Path);
+            var runner = new Runner(ScenarioRegistry.BuiltIns(), hosted,
                 stop: () => stopRequested?.Invoke() == true || (stopFile is not null && Path.Exists(stopFile)));
-            var exploration = await runner.ExploreAsync(LoadExperiment(options.Path, runner), variant, depth, budget, token,
-                manifest, options.Alone);
+            runner.Validate(experiment);
+            var exploration = await runner.ExploreAsync(experiment, variant, depth, budget, token, manifest,
+                options.Alone);
             Reports.WriteExploration(exploration, directory);
             foreach (var line in Findings(exploration)) Console.WriteLine(line);
             Console.WriteLine(Path.Combine(directory, "explore.html"));
@@ -494,7 +496,8 @@ namespace Perturb.Cli
                     $"chance {(f.Chance / 100.0).ToString(CultureInfo.InvariantCulture)}%"
                 ];
                 if (f.After is not null) when.Add($"after mark {f.After}");
-                string effect = f.Ms is { } ms ? $" {ms} ms" : f.Value is { } value ? $" value {value}" : "";
+                string effect = f.Ms is { } ms ? $" {ms} ms" : f.Value is { } value ? $" value {value}"
+                    : f.Calls is { } calls ? $" after {calls} calls" : "";
                 yield return $"  fault {++n}: {f.Kind}{effect} on {where}; {string.Join(", ", when)}";
             }
             n = 0;
@@ -592,11 +595,23 @@ namespace Perturb.Cli
             return 0;
         }
 
-        private static Experiment LoadExperiment(string path, Runner runner)
+        // A definition of a built-in target, read with the custom kinds its host registers, and those kinds' handlers.
+        private static (Experiment Experiment, IReadOnlyDictionary<string, FaultHandler> Hosted, byte[] Bytes)
+            Definition(string path)
         {
-            var experiment = Experiment.Parse(Read(path, Experiment.ByteLimit));
-            runner.Validate(experiment);
-            return experiment;
+            var bytes = Read(path, Experiment.ByteLimit);
+            // Experiment.Parse gives the errors of a file this cannot read.
+            string? target = null;
+            try
+            {
+                using var raw = JsonDocument.Parse(bytes.AsMemory(0, Math.Min(bytes.Length, 65536)));
+                if (raw.RootElement.ValueKind == JsonValueKind.Object
+                    && raw.RootElement.TryGetProperty("target", out var named) && named.ValueKind == JsonValueKind.String)
+                    target = named.GetString();
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException) { }
+            var hosted = target is null ? new Dictionary<string, FaultHandler>() : ScenarioRegistry.Kinds(target);
+            return (Experiment.Parse(bytes, hosted.Keys.ToHashSet(StringComparer.Ordinal)), hosted, bytes);
         }
 
         private static Run LoadRun(string path) => Run.Parse(Read(path, Run.ByteLimit));

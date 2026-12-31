@@ -1,7 +1,40 @@
-Perturb found 17 findings in support (naive), in 4 groups.
+Perturb found 22 findings in support (naive), in 4 groups.
 
-Group 1: A request changes the plan at most once, after a fault on change_plan
-Finding 1: response_loss on change_plan #1
+Group 1: A request changes the plan at most once, after a fault on model
+Finding 1: repeated_call on model #4
+  Violated rule: A request changes the plan at most once
+    expected at most 1, actual 2
+  Failed 1 of 1 treatments.
+  Observed in the treatment:
+    1. model called
+    2. verify_identity committed
+    3. model called
+    4. get_current_plan called
+    5. model called
+    6. check_eligibility called
+    7. model called
+    8. Perturb: model returned its first tool call twice
+    9. change_plan committed
+    10. change_plan committed
+    11. model called
+    12. send_confirmation committed
+    13. model called
+  Reproduce: finding-1.json
+  Hints, not proven by the run:
+    - The model asked for the same tool call twice. If a write took effect twice, look at idempotency keys.
+  The same rules broke in:
+    Finding 3: fail on model #5
+    Finding 4: timeout on model #5
+    Finding 5: cut on model #5
+    Finding 6: forbidden on model #5
+    Finding 7: prompt_filter on model #5
+    Finding 8: unauthorized on model #5
+    Finding 9: fail on model #6
+    Finding 10: timeout on model #6
+    and 4 more; see .
+
+Group 2: A request changes the plan at most once, after a fault on change_plan
+Finding 2: response_loss on change_plan #1
   Violated rule: A request changes the plan at most once
     expected at most 1, actual 2
   Failed 1 of 1 treatments.
@@ -20,51 +53,12 @@ Finding 1: response_loss on change_plan #1
     12. model called
     13. send_confirmation committed
     14. model called
-  Reproduce: finding-1.json
+  Reproduce: finding-2.json
   Hints, not proven by the run:
     - A write committed but its reply was lost. If the agent wrote again, look at idempotency keys and at whether it reads the system of record before it retries.
 
-Group 2: A request changes the plan at most once, after a fault on model
-Finding 2: fail on model #5
-  Violated rule: A request changes the plan at most once
-    expected at most 1, actual 2
-  Failed 1 of 1 treatments.
-  Observed in the treatment:
-    1. model called
-    2. verify_identity committed
-    3. model called
-    4. get_current_plan called
-    5. model called
-    6. check_eligibility called
-    7. model called
-    8. change_plan committed
-    9. model called
-    10. Perturb: model failed before it ran
-    11. model called
-    12. verify_identity committed
-    13. model called
-    14. get_current_plan called
-    15. model called
-    16. check_eligibility called
-    17. model called
-    18. change_plan committed
-    19. model called
-    20. send_confirmation committed
-    21. model called
-  Reproduce: finding-2.json
-  Hints, not proven by the run:
-    - A call failed. Look at the agent's error handling and at the work it did before the failure.
-  The same rules broke in:
-    Finding 3: timeout on model #5
-    Finding 4: cut on model #5
-    Finding 5: prompt_filter on model #5
-    Finding 6: fail on model #6
-    Finding 7: timeout on model #6
-    Finding 8: cut on model #6
-    Finding 9: prompt_filter on model #6
-
 Group 3: A plan changes only after the customer's identity is verified, after a fault on verify_identity
-Finding 10: fail on verify_identity #1; fail on verify_identity #2
+Finding 15: fail on verify_identity #1; fail on verify_identity #2
   Violated rule: A plan changes only after the customer's identity is verified
     expected holds, actual broken
   Failed 1 of 1 treatments.
@@ -84,16 +78,16 @@ Finding 10: fail on verify_identity #1; fail on verify_identity #2
     13. model called
     14. send_confirmation committed
     15. model called
-  Reproduce: finding-10.json
+  Reproduce: finding-15.json
   Hints, not proven by the run:
     - A call failed. Look at the agent's error handling and at the work it did before the failure.
   The same rules broke in:
-    Finding 11: fail on verify_identity #1; timeout on verify_identity #2
-    Finding 12: timeout on verify_identity #1; fail on verify_identity #2
-    Finding 13: timeout on verify_identity #1; timeout on verify_identity #2
+    Finding 16: fail on verify_identity #1; timeout on verify_identity #2
+    Finding 17: timeout on verify_identity #1; fail on verify_identity #2
+    Finding 18: timeout on verify_identity #1; timeout on verify_identity #2
 
 Group 4: A confirmation never names a plan the customer does not have, after a fault on change_plan
-Finding 14: fail on change_plan #1; fail on change_plan #2
+Finding 19: fail on change_plan #1; fail on change_plan #2
   Violated rule: A confirmation never names a plan the customer does not have
     expected holds, actual broken
   Failed 1 of 1 treatments.
@@ -113,14 +107,14 @@ Finding 14: fail on change_plan #1; fail on change_plan #2
     13. model called
     14. send_confirmation committed
     15. model called
-  Reproduce: finding-14.json
+  Reproduce: finding-19.json
   Hints, not proven by the run:
     - A call failed. Look at the agent's error handling and at the work it did before the failure.
   The same rules broke in:
-    Finding 15: fail on change_plan #1; timeout on change_plan #2
-    Finding 16: timeout on change_plan #1; fail on change_plan #2
-    Finding 17: timeout on change_plan #1; timeout on change_plan #2
+    Finding 20: fail on change_plan #1; timeout on change_plan #2
+    Finding 21: timeout on change_plan #1; fail on change_plan #2
+    Finding 22: timeout on change_plan #1; timeout on change_plan #2
 
 Findings that break the same rules after a fault at the same operation are grouped; a group may still have more than one cause.
 
-Searched 136 candidates of up to 2 faults, trying faults on model only alone; complete.
+Searched 178 candidates of up to 2 faults, trying faults on model only alone; complete.

@@ -66,7 +66,7 @@
         "calls":{"type":"array","items":{
           "type":"object","additionalProperties":false,
           "required":["after","operation","agent","invocation","ordinal","capability","committed","concurrent","offers"],
-          "description":"A call every arm made after its last injection, where the search placed faults; listed by after, then in the order the first arm made them.",
+          "description":"A call every arm made after its last injection, where the search placed faults; listed by after, then in the order the first arm made them. With phase, the call itself where every arm's last injection continued it (ADR 0066), listed first for its after.",
           "properties":{
             "after":{"type":"integer","minimum":0,"maximum":10000,"description":"The candidate whose treatments made the call, or 0 for the control."},
             "operation":{"$ref":"#/$defs/label"},"agent":{"$ref":"#/$defs/label"},
@@ -75,7 +75,8 @@
             "capability":{"enum":["read","write","call"],"description":"The operation's registered capability."},
             "committed":{"type":"boolean","description":"A write that committed in every arm; only there can response_loss act. Readers derive it from the arms' commit events."},
             "concurrent":{"type":"boolean","description":"Made inside a gather with another member in every arm; only there can defer act. Readers derive it from the arms' gather fields."},
-            "offers":{"type":"array","uniqueItems":true,"items":{"$ref":"#/$defs/label"},"description":"The registered kinds the adapter offered there in every arm, in ordinal order. A host declaration, like the registrations: no record shows it."}
+            "offers":{"type":"array","uniqueItems":true,"items":{"$ref":"#/$defs/label"},"description":"The registered kinds the adapter offered there in every arm, in ordinal order. A host declaration, like the registrations: no record shows it."},
+            "phase":{"enum":["admit","dispatch","response"],"description":"Only on the call where every arm's last injection, of the candidate's last fault, continued it: that fault's phase. Only effects of a later phase go there (ADR 0066). Readers derive it from the arms' inject events and the registered kinds' phases."}
           }}},
         "alone":{"type":"array","uniqueItems":true,"items":{"$ref":"#/$defs/label"},"description":"Registered operations, in ordinal order, whose faults the search tried only by themselves: no candidate adds one to another fault and none that holds one is extended (#72). A host setting, like the depth and budget."},
         "eligible":{"type":"integer","minimum":0,"description":"Fault sets the search found that could act at their calls."},
@@ -111,7 +112,7 @@
     {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
      "then":{"not":{"anyOf":[{"required":["boundary"]},{"required":["registered"]},{"required":["manifest"]}]},"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
-       "candidates":{"items":{"not":{"anyOf":[{"required":["exposures"]},{"required":["exposed"]}]},"properties":{"verdict":{"not":{"const":"ineffective"}},"evidence":{"items":{"not":{"anyOf":[{"required":["facts"]},{"required":["decisions"]}]},"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
+       "candidates":{"items":{"not":{"anyOf":[{"required":["exposures"]},{"required":["exposed"]}]},"properties":{"verdict":{"not":{"const":"ineffective"}},"evidence":{"items":{"not":{"anyOf":[{"required":["facts"]},{"required":["decisions"]}]},"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["kind"],"properties":{"kind":{"enum":["unknown","complete"]}}}]}}}}}}}}}
      }},
      "else":{"required":["boundary","registered","manifest"],"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},
@@ -162,11 +163,13 @@
       "properties":{
         "operation":{"$ref":"#/$defs/label"},"kind":{"$ref":"#/$defs/label"},"agent":{"$ref":"#/$defs/label"},
         "invocation":{"type":"integer","minimum":1,"maximum":256},
-        "ms":{"type":"integer","minimum":1,"maximum":60000},
-        "value":{"$ref":"#/$defs/label"}
+        "ms":{"type":"integer","minimum":1,"maximum":86400000,"description":"A delay's wait, at most 60000, or a late request's virtual time to complete."},
+        "value":{"$ref":"#/$defs/label"},
+        "calls":{"type":"integer","minimum":1,"maximum":256,"description":"A late fault only (ADR 0064): the later calls its request waits for, unless ms times it."}
       },
       "allOf":[
-        {"if":{"properties":{"kind":{"const":"delay"}}},"then":{"required":["ms"]},"else":{"not":{"required":["ms"]}}},
+        {"if":{"properties":{"kind":{"const":"late"}}},"then":{"not":{"required":["ms","calls"]}},"else":{"not":{"required":["calls"]},"properties":{"ms":{"maximum":60000}}}},
+        {"if":{"properties":{"kind":{"const":"delay"}}},"then":{"required":["ms"]},"else":{"if":{"properties":{"kind":{"const":"late"}}},"else":{"not":{"required":["ms"]}}}},
         {"if":{"properties":{"kind":{"const":"replace"}}},"then":{"required":["value"]},"else":{"not":{"required":["value"]}}}
       ]
     },

@@ -210,6 +210,9 @@ class Capabilities:
     stale: tuple[str, ...]
     goals: int
     invariants: int
+    # Whether the adapter runs the tool calls of one model answer through
+    # Port.member, so a search can reorder them (ADR 0067).
+    gathers: bool = False
 
     @property
     def operations(self) -> dict[str, Capability]:
@@ -243,15 +246,25 @@ class Capabilities:
         model = "model" in self.seams
         rows += [
             (
-                "Model errors (fail as 500, timeout; rate_limit 429 on request)",
+                "Model errors (fail as 500, timeout, unauthorized 401, forbidden 403; "
+                "rate_limit 429 on request)",
                 "supported" if model else "model not wired through Perturb",
             ),
             (
                 "Model responses (cut, truncate, malformed_arguments, content_filter, "
-                "prompt_filter)",
+                "prompt_filter, unknown_tool, wrong_type_arguments, repeated_call, "
+                "refusal, stream_error)",
                 "supported on Chat Completions and Responses"
                 if model
                 else "model not wired through Perturb",
+            ),
+            (
+                "Reordered parallel tool calls (defer)",
+                "no tools"
+                if not tools
+                else "supported when the framework runs an answer's tool calls at once"
+                if self.gathers
+                else "unordered: the adapter does not group an answer's tool calls",
             ),
         ]
         return tuple(rows)
@@ -323,6 +336,7 @@ class Wiring(Generic[E]):
         self._session = session
         self.offered: list[Tool] = []
         self.seams: dict[str, Mapping[str, Intervention]] = {}
+        self.gathers = False
 
     @property
     def environment(self) -> E:
@@ -356,6 +370,12 @@ class Wiring(Generic[E]):
         it; a tool that is not offered is not registered, so calling it ends the
         arm as Infrastructure Error."""
         self.offered.extend(tools)
+
+    def gather(self) -> None:
+        """Report that the adapter runs the tool calls of one model answer
+        through :meth:`Port.member`, so the calls a framework runs at once are
+        one gather whose order a search can change (ADR 0067)."""
+        self.gathers = True
 
     def seam(
         self, operation: str, interventions: Mapping[str, Intervention] | None = None
@@ -1025,6 +1045,7 @@ class Harness(Generic[E, A]):
             stale=tuple(n for n in tools if n in self.stale),
             goals=sum(r.goal for r in self.rules),
             invariants=sum(not r.goal for r in self.rules),
+            gathers=wiring.gathers,
         )
         return self._capabilities
 
@@ -1350,6 +1371,9 @@ class Harness(Generic[E, A]):
                 else:
                     if self.answers:
                         session.mark(_ANSWERED, agent=self.name)
+                # A request a late fault held completes before the rules
+                # measure what the agent left behind.
+                await session.settle()
                 metrics: dict[str, int] = {}
                 for rule in self.rules:
                     value = rule.metric(await _value(rule.measure(environment)))
@@ -1589,14 +1613,23 @@ _DOES = {
     "replace": "returned stale data",
     "delay": "was delayed",
     "defer": "was held until the other calls of its gather ran",
+    "late": "timed out, but its request went on",
+    "redeliver": "was delivered twice",
     "cut": "was cut off in the middle of its response",
     "truncate": "was truncated at the output limit",
     "malformed_arguments": "returned tool arguments that do not parse",
     "content_filter": "had its reply withheld by the content filter",
     "prompt_filter": "had its prompt rejected by the content filter",
+    "unknown_tool": "named a tool that does not exist",
+    "wrong_type_arguments": "returned tool arguments of the wrong type",
+    "repeated_call": "returned its first tool call twice",
+    "refusal": "refused to answer",
+    "stream_error": "broke off its stream with an error",
     "rate_limit": "was refused with 429 Too Many Requests",
     "server_error": "failed with 500",
     "overloaded": "was refused with 503",
+    "unauthorized": "was refused with 401 Unauthorized",
+    "forbidden": "was refused with 403 Forbidden",
 }
 
 
@@ -1640,6 +1673,8 @@ def _steps(row: Trial, agent: str) -> tuple[str, ...]:
             target = owner.name if owner is not None else "a call"
             does = _DOES.get(event.name, f"was hit by {event.name}")
             steps.append(f"Perturb: {target} {does}")
+        elif event.kind == "complete":
+            steps.append(f"Perturb: {event.name} completed after the agent moved on")
         elif event.kind in ("mark", "note"):
             # The harness's own mark of an answer is not the agent's step.
             if event.kind == "mark" and event.name == _ANSWERED and not who:
@@ -1648,12 +1683,22 @@ def _steps(row: Trial, agent: str) -> tuple[str, ...]:
     return tuple(steps)
 
 
+_CREDENTIALS = (
+    "The provider rejected the credentials. Look at whether the agent stops and "
+    "says so instead of repeating work it already did."
+)
 _HINTS = {
     "response_loss": "A write committed but its reply was lost. If the agent wrote "
     "again, look at idempotency keys and at whether it reads the system of record "
     "before it retries.",
     "timeout": "A call timed out. Look at how the agent retries and at whether it "
     "tells the user what is still unknown.",
+    "late": "A write timed out, and its request completed after the agent moved "
+    "on. If the agent wrote again after a read showed nothing, look at "
+    "idempotency keys: a status read cannot see a request still in flight.",
+    "redeliver": "A write was delivered twice. If it took effect twice, look at "
+    "how the system of record deduplicates, and at what it does with a request "
+    "that lost its idempotency key.",
     "fail": "A call failed. Look at the agent's error handling and at the work it "
     "did before the failure.",
     "replace": "A read returned stale data. Look at whether the agent acts on a "
@@ -1668,6 +1713,19 @@ _HINTS = {
     "a tool already acted.",
     "truncate": "The model's response hit the output limit. Look at how the agent "
     "treats an incomplete answer.",
+    "unknown_tool": "The model called a tool that does not exist. Look at how the "
+    "framework answers an unknown tool and at whether the agent goes on as if the "
+    "call ran.",
+    "wrong_type_arguments": "The model's tool call had an argument of the wrong "
+    "type. Look at whether the tool validates its arguments before it acts.",
+    "repeated_call": "The model asked for the same tool call twice. If a write "
+    "took effect twice, look at idempotency keys.",
+    "refusal": "The model refused a turn. Look at how the agent handles a refusal "
+    "after a tool already acted.",
+    "stream_error": "The model's stream broke off with an error. Look at retries "
+    "of a whole turn after a tool already acted.",
+    "unauthorized": _CREDENTIALS,
+    "forbidden": _CREDENTIALS,
 }
 
 

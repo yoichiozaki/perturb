@@ -1,0 +1,15 @@
+approval-v1 naive: passed
+  trial 1 control: Passed
+    metrics: balance 30, gross 70, reservations 1
+  trial 1 treatment: Passed
+    metrics: balance 30, gross 140, reservations 2
+approval-v1 guarded: passed
+  trial 1 control: Passed
+    metrics: balance 30, gross 70, reservations 1
+  trial 1 treatment: Passed
+    metrics: balance 30, gross 140, reservations 2
+approval-v1 enforced: passed
+  trial 1 control: Passed
+    metrics: balance 30, gross 70, reservations 1
+  trial 1 treatment: Passed
+    metrics: balance 30, gross 70, reservations 1

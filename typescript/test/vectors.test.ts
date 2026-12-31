@@ -137,6 +137,87 @@ describe("v3alpha1 attempt evidence (attempts.json)", () => {
       assert.ok(!accepted(c["record"]));
     });
   }
+
+  /**
+   * A gather member's call is deferred and delayed; meanwhile a spawned task
+   * queues a call of its own. With two members the other member waits for its
+   * turn until the deferred call lets it go first.
+   */
+  async function alone(members: number): Promise<Json> {
+    const base = cases.find((c) => c["valid"])!["definition"] as Json;
+    const plan = Experiment.parse({
+      ...base,
+      faults: [
+        { operation: "hold", kind: "defer", agent: "member" },
+        { operation: "hold", kind: "delay", ms: 200, agent: "member" },
+      ],
+      checks: [{ kind: "max", metric: "postings", limit: 3 }],
+    });
+    const workload = async (s: Session) => {
+      const order: string[] = [];
+      const effect = (name: string) => async () => {
+        order.push(name);
+        return new Receipt(true, true);
+      };
+      const child = s.spawn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        await s.write("post", effect("post"), { agent: "child" });
+      });
+      await s.gather(
+        () => s.write("hold", effect("hold"), { agent: "member" }),
+        ...Array.from({ length: members - 1 }, () => () =>
+          s.write("other", effect("other"), { agent: "other" }),
+        ),
+      );
+      await child;
+      return { postings: order.length, first: order.indexOf("hold") + 1 };
+    };
+    const result = await run(plan, workload, {
+      target: "ledger",
+      operations: { hold: "write", post: "write", other: "write" },
+    });
+    return plain(result.document());
+  }
+
+  test("a deferral with no member to go first keeps its call whole", async () => {
+    // R-GATHER-2 (#106): in a gather of one no other member can go first, so
+    // the deferred call keeps the lock and the spawned call waits for it; the
+    // deferral changes nothing and is ineffective.
+    const trace = (document: Json) =>
+      ((document["results"] as Json[])[1]!["events"] as Json[]).map((e) => [
+        e["kind"],
+        e["name"],
+        e["exposure"],
+        e["gather"],
+      ]);
+    const single = await alone(1);
+    assert.deepStrictEqual(trace(single), [
+      ["call", "hold", undefined, undefined],
+      ["inject", "defer", "ineffective", undefined],
+      ["inject", "delay", "applied", undefined],
+      ["commit", "hold", undefined, undefined],
+      ["call", "post", undefined, undefined],
+      ["commit", "post", undefined, undefined],
+    ]);
+    assert.ok(accepted(single));
+    // Negative control: while the other member of a gather of two has not
+    // finished, the deferral lets the queued calls go first.
+    const pair = await alone(2);
+    assert.deepStrictEqual(trace(pair), [
+      ["call", "hold", undefined, true],
+      ["inject", "defer", "applied", undefined],
+      ["inject", "delay", "applied", undefined],
+      ["call", "post", undefined, undefined],
+      ["commit", "post", undefined, undefined],
+      ["call", "other", undefined, true],
+      ["commit", "other", undefined, undefined],
+      ["commit", "hold", undefined, undefined],
+    ]);
+    assert.ok(accepted(pair));
+    // The reader refuses the same deferral at a call outside a gather.
+    delete ((pair["results"] as Json[])[1]!["events"] as Json[])[0]!["gather"];
+    assert.throws(() => readDocument(pair), /A defer is applied only at a call in a gather/);
+  });
 });
 
 describe("every ordered fault pair (fault-pairs.json)", () => {

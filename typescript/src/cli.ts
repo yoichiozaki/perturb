@@ -11,7 +11,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rea
 import { EOL } from "node:os";
 import { join, parse as parsePath, sep } from "node:path";
 
-import { assurance, assuranceText, required, run, type Run } from "./engine.js";
+import { assurance, assuranceText, phaseOf, required, run, type Intervention, type Run } from "./engine.js";
 import {
   SEMANTIC_LIMIT,
   SemanticPlan,
@@ -35,6 +35,7 @@ import {
   SLOTS,
   type Domain,
   type Fault,
+  type Phase,
 } from "./model.js";
 import { DECIDED } from "./obligations.js";
 import { readExploration, readRecord } from "./reader.js";
@@ -57,7 +58,7 @@ import {
   statistics,
   statisticsJson,
 } from "./report.js";
-import { builtin } from "./targets.js";
+import { builtin, kinds } from "./targets.js";
 
 const USAGE = `usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,pool,explore,verify-search,compare-search} ...
 
@@ -372,7 +373,13 @@ function planLines(plan: Experiment): string[] {
       `chance ${f.chance / 100}%`,
     ];
     if (f.after) when.push(`after mark ${f.after}`);
-    const effect = f.ms ? `${f.ms} ms` : f.value ? `value ${f.value}` : "";
+    const effect = f.ms
+      ? `${f.ms} ms`
+      : f.value
+        ? `value ${f.value}`
+        : f.calls
+          ? `after ${f.calls} calls`
+          : "";
     lines.push(
       `  fault ${index + 1}: ${f.kind} ${effect} on ${where}; ${when.join(", ")}`.replaceAll(
         "  on",
@@ -572,6 +579,28 @@ function head(path: string, limit: number): Uint8Array {
   }
 }
 
+/**
+ * A definition of a built-in target, read with the custom kinds its host
+ * registers, and those kinds' handlers.
+ */
+function definition(path: string): [Experiment, Map<string, Intervention>] {
+  // Experiment.load gives the errors of a file this cannot read.
+  let raw: unknown = null;
+  try {
+    raw = decode(utf8(head(path, 65536)));
+  } catch {
+    raw = null;
+  }
+  const target = raw !== null && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>)["target"] : undefined;
+  const hosted = typeof target === "string" ? kinds(target) : new Map<string, Intervention>();
+  return [Experiment.load(path, { custom: new Set(hosted.keys()) }), hosted];
+}
+
+/** The phases the hosted kinds' handlers declare. */
+function phasesOf(hosted: ReadonlyMap<string, Intervention>): Map<string, Phase> {
+  return new Map([...hosted].map(([kind, handler]) => [kind, phaseOf(handler)]));
+}
+
 /** What a semantic run or search printed: its verdict, then each case's rows, facts and decisions. */
 function semanticLines(result: SemanticRun | SemanticSearch): string[] {
   const lines = [`semantic ${result.variant} ${result.verdict}`];
@@ -711,7 +740,7 @@ async function main(argv: readonly string[]): Promise<number> {
       const manifest = manifestOf(args.manifest);
       const out = args.out ?? "perturb-explore";
       claim(out, "exploration");
-      const plan = Experiment.load(args.path);
+      const [plan, hosted] = definition(args.path);
       const [scenario, ops] = builtin(plan.target, args.variant);
       const found = await cooperatively(
         (stop) =>
@@ -722,6 +751,7 @@ async function main(argv: readonly string[]): Promise<number> {
             depth: args.depth === null ? 2 : Number(args.depth),
             budget: args.budget === null ? 256 : Number(args.budget),
             stop,
+            interventions: hosted,
             manifest,
             alone: args.alone,
           }),
@@ -753,9 +783,9 @@ async function main(argv: readonly string[]): Promise<number> {
       const paths = definitions(args.path);
       if (paths.length === 0) throw new ValidationError("Provide at least one experiment JSON file");
       for (const path of paths) {
-        const plan = Experiment.load(path);
+        const [plan, hosted] = definition(path);
         const [, ops] = builtin(plan.target, "fixed");
-        plan.validate(plan.target, ops);
+        plan.validate(plan.target, ops, { custom: new Set(hosted.keys()), phases: phasesOf(hosted) });
         const legacy = decode(utf8(boundedRead(path, 65536, "Experiment")))["apiVersion"] === LEGACY;
         print(`Valid: ${path}${legacy ? ` (legacy ${LEGACY}; runs use the current contract)` : ""}`);
       }
@@ -766,11 +796,12 @@ async function main(argv: readonly string[]): Promise<number> {
     if (command === "run") {
       const manifest = manifestOf(args.manifest);
       if (!args.dryRun) claim(args.out ?? "perturb-out", "report");
-      let plan = Experiment.load(args.path);
+      const [loaded, hosted] = definition(args.path);
+      let plan = loaded;
       if (args.seed !== null) plan = withSeed(plan, integer(Number(args.seed), 0, 1000000));
       const [scenario, ops] = builtin(plan.target, args.variant);
       if (args.dryRun) {
-        plan.validate(plan.target, ops);
+        plan.validate(plan.target, ops, { custom: new Set(hosted.keys()), phases: phasesOf(hosted) });
         for (const line of planLines(plan)) print(line);
         return 0;
       }
@@ -781,6 +812,7 @@ async function main(argv: readonly string[]): Promise<number> {
             operations: ops,
             variant: args.variant,
             stop,
+            interventions: hosted,
             manifest,
           }),
         args.stopFile,

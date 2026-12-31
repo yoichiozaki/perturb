@@ -87,8 +87,8 @@ Strict.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
 def uncovered(grouped=False):
     """The gates of a full run that the jobs do not run, whole or in all parts:
     all three parts of adapters.py, the hosts in shards 1/N to N/N that the
-    gathering job then checks together, and mutations.py's Python part and C#
-    and TypeScript shards 1/N to N/N. ``grouped`` checks the groups, which must gather the
+    gathering job then checks together, and mutations.py's Python, C# and
+    TypeScript shards 1/N to N/N. ``grouped`` checks the groups, which must gather the
     shards themselves, instead of the jobs and the gathering job."""
 
     def key(gate):
@@ -118,9 +118,9 @@ def uncovered(grouped=False):
         elif gate[1:] == ("conformance/mutations.py",):
             shards = [
                 [p[3] for p in parts if p[:2] == ("--part", runtime)]
-                for runtime in ("dotnet", "typescript")
+                for runtime in ("python", "dotnet", "typescript")
             ]
-            whole = ("--part", "python") in parts and all(map(complete, shards))
+            whole = all(map(complete, shards))
         else:
             whole = False
         if not whole:

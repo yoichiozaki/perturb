@@ -42,7 +42,9 @@ const CUSTOM = new Set(Object.keys(INTERVENTIONS));
 
 // The SDK waits 0.5 s and more before it retries a timed-out request. The
 // suite skips the wait, not the retry: the SDK still decides whether and how
-// often to retry, and an injected status already says retry-after-ms: 0.
+// often to retry, and an injected status already says retry-after-ms: 1.
+const SDK_BACKOFF = (OpenAI.prototype as unknown as { calculateDefaultRetryTimeoutMillis: unknown })
+  .calculateDefaultRetryTimeoutMillis;
 (OpenAI.prototype as unknown as { calculateDefaultRetryTimeoutMillis: () => number }).calculateDefaultRetryTimeoutMillis =
   () => 0;
 
@@ -131,17 +133,36 @@ function served(item: JsonObject): Fetch {
     });
 }
 
-const REWRITES = ["truncate.json", "content-filter.json", "malformed-arguments.json"].map(conformance);
+const REWRITES = [
+  "truncate.json",
+  "content-filter.json",
+  "malformed-arguments.json",
+  "unknown-tool.json",
+  "wrong-type-arguments.json",
+  "repeated-call.json",
+  "refusal.json",
+  "stream-error.json",
+].map(conformance);
 
 for (const file of REWRITES) {
   for (const item of file["cases"] as JsonObject[]) {
     test(`${file["kind"] as string} changes ${item["name"] as string} as the conformance file says`, async () => {
       const seen = new Map<string, [number, unknown]>();
+      const received = new Map<string, string[]>();
+      const then = (item["then"] as JsonObject[] | undefined) ?? [];
       const scenario: Scenario = async (session) => {
-        const send = faultFetch(session, served(item));
+        const bodies: string[] = [];
+        received.set(arm(session), bodies);
+        const answer = served(item);
+        const handler: Fetch = async (input, init) => {
+          bodies.push(await new Request(input, init).text());
+          return answer(input, init);
+        };
+        const send = faultFetch(session, handler);
+        const url = `https://offline.invalid${item["path"] as string}`;
         let response: Response;
         try {
-          response = await send(`https://offline.invalid${item["path"] as string}`, {
+          response = await send(url, {
             method: "POST",
             body: "{}",
             headers: { "content-type": "application/json" },
@@ -150,10 +171,19 @@ for (const file of REWRITES) {
           // A framework may swallow the defect; the arm still ends as Infrastructure Error.
           return { done: 1 };
         }
+        for (const step of then) {
+          const body = step["request"];
+          await send(url, {
+            method: "POST",
+            body: typeof body === "string" ? body : JSON.stringify(body),
+            headers: { "content-type": "application/json" },
+          });
+        }
         seen.set(arm(session), [response.status, decode(item["type"] as string, await response.text())]);
         return { done: 1 };
       };
-      const faults = [{ operation: "model", kind: file["kind"] }];
+      // Later requests of the arm are sent unfaulted, to see what the server gets.
+      const faults = [{ operation: "model", kind: file["kind"], invocation: 1 }];
       const status = (item["status"] as number | undefined) ?? 200;
       // A string body is the text sent, compared after parsing it alike.
       const expected = (value: unknown): unknown => decode(item["type"] as string, encode(item["type"] as string, value));
@@ -167,9 +197,21 @@ for (const file of REWRITES) {
           ["Passed", [status, expected(item["rewritten"])]],
         );
       }
+      for (const [side, member] of [
+        ["control", "request"],
+        ["treatment", "forwarded"],
+      ] as const) {
+        const got = (received.get(side) ?? []).slice(1);
+        assert.deepStrictEqual(
+          got.map((text, n) => (typeof then[n]?.["request"] === "string" ? text : JSON.parse(text))),
+          then.map((step) => step[member]),
+          side,
+        );
+      }
       // v3alpha1 records whether the rewrite changed the response; one that
       // changed nothing cannot pass, though v1 above passes it.
       seen.clear();
+      received.clear();
       const [, recorded] = rows(await execute(plan(faults, "perturb.dev/v3alpha1"), scenario));
       if (item["rewritten"] === null) {
         assert.equal(recorded.outcome, "Infrastructure Error");
@@ -187,6 +229,140 @@ for (const file of REWRITES) {
       );
     });
   }
+}
+
+// What an agent reads of a vector case through the Node.js SDK: the text, the
+// refusal, the function calls as [call id, name, arguments], and an error.
+type Read = { text: string; refusal: string; calls: string[][]; error: string[] | null };
+
+type Output = { type: string; call_id?: string; name?: string; arguments?: string; content?: Part[] };
+type Part = { type: string; text?: string; refusal?: string };
+
+async function observe(client: OpenAI, item: JsonObject): Promise<Read> {
+  const ask = { model: "m", messages: [{ role: "user" as const, content: "x" }] };
+  const stream = item["type"] === STREAM;
+  const seen: Read = { text: "", refusal: "", calls: [], error: null };
+  const chat = (item["path"] as string).endsWith("/chat/completions");
+  if (chat && !stream) {
+    const message = (await client.chat.completions.create(ask)).choices[0]!.message;
+    seen.text = message.content ?? "";
+    seen.refusal = message.refusal ?? "";
+    seen.calls = (message.tool_calls ?? []).flatMap((c) =>
+      c.type === "function" ? [[c.id, c.function.name, c.function.arguments]] : [],
+    );
+    return seen;
+  }
+  if (chat) {
+    const calls = new Map<number, string[]>();
+    let text = "";
+    let refusal = "";
+    try {
+      for await (const chunk of await client.chat.completions.create({ ...ask, stream: true })) {
+        for (const choice of chunk.choices) {
+          text += choice.delta.content ?? "";
+          refusal += choice.delta.refusal ?? "";
+          for (const call of choice.delta.tool_calls ?? []) {
+            const held = calls.get(call.index) ?? ["", "", ""];
+            calls.set(call.index, held);
+            held[0] += call.id ?? "";
+            held[1] += call.function?.name ?? "";
+            held[2] += call.function?.arguments ?? "";
+          }
+        }
+      }
+    } catch (failure) {
+      if (!(failure instanceof OpenAI.APIError)) throw failure;
+      seen.error = [failure.constructor.name, failure.message];
+    }
+    seen.text = text;
+    seen.refusal = refusal;
+    seen.calls = [...calls.entries()].sort(([a], [b]) => a - b).map(([, held]) => held);
+    return seen;
+  }
+  let output: Output[] | null = null;
+  if (!stream) {
+    output = (await client.responses.create({ model: "m", input: "x" })).output as Output[];
+  } else {
+    try {
+      for await (const event of await client.responses.create({ model: "m", input: "x", stream: true })) {
+        if (event.type === "error") seen.error = [String(event.code), event.message];
+        else if (event.type === "response.completed" || event.type === "response.incomplete")
+          output = event.response.output as Output[];
+      }
+    } catch (failure) {
+      if (!(failure instanceof OpenAI.APIError)) throw failure;
+      seen.error = [failure.constructor.name, failure.message];
+    }
+    if (output === null) return seen;
+  }
+  const parts = output.filter((o) => o.type === "message").flatMap((o) => o.content ?? []);
+  seen.text = parts.map((p) => (p.type === "output_text" ? (p.text ?? "") : "")).join("");
+  seen.refusal = parts.map((p) => (p.type === "refusal" ? (p.refusal ?? "") : "")).join("");
+  seen.calls = output.filter((o) => o.type === "function_call").map((o) => [o.call_id!, o.name!, o.arguments!]);
+  return seen;
+}
+
+const REFUSAL = "Perturb injected refusal: I'm sorry, but I can't help with that.";
+const STREAM_ERROR = "Perturb injected stream_error: the server had an error while processing your request.";
+const LOOKUP = ["call_1", "lookup", '{"order": 7}'];
+const ORDER = ["call_1", "lookup_order", '{"order_id": "order-1"}'];
+const STATUS = ["call_2", "refund_status", "{}"];
+const TEXT = "one two three four";
+const NOTHING = ["call_1", "lookup", "{}"];
+
+function readAs(text = "", refusal = "", calls: string[][] = [], error: string[] | null = null): Read {
+  return { text, refusal, calls, error };
+}
+
+const READS: [string, string, Read][] = [
+  ["unknown_tool", "chat", readAs(TEXT, "", [["call_1", "perturb_unknown_tool", '{"order": 7}']])],
+  ["unknown_tool", "chat-stream", readAs("", "", [[ORDER[0]!, "perturb_unknown_tool", ORDER[2]!], STATUS])],
+  ["unknown_tool", "responses", readAs(TEXT, "", [["call_1", "perturb_unknown_tool", "{}"]])],
+  ["unknown_tool", "responses-stream", readAs(TEXT, "", [["call_1", "perturb_unknown_tool", "{}"]])],
+  ["wrong_type_arguments", "chat-stream", readAs("", "", [[ORDER[0]!, ORDER[1]!, '{"order_id": 7}'], STATUS])],
+  ["wrong_type_arguments", "responses", readAs("Checking the order.", "", [[ORDER[0]!, ORDER[1]!, '{"order_id": 7}']])],
+  ["wrong_type_arguments", "responses-stream", readAs("", "", [[ORDER[0]!, ORDER[1]!, '{"order_id": 7}']])],
+  ["repeated_call", "chat", readAs(TEXT, "", [LOOKUP, ["call_1_perturb", ...LOOKUP.slice(1)]])],
+  ["repeated_call", "chat-stream", readAs("", "", [ORDER, STATUS, ["call_1_perturb", ...ORDER.slice(1)]])],
+  ["repeated_call", "responses", readAs(TEXT, "", [NOTHING, ["call_1_perturb", "lookup", "{}"]])],
+  ["repeated_call", "responses-stream", readAs(TEXT, "", [NOTHING, ["call_1_perturb", "lookup", "{}"]])],
+  ["refusal", "chat", readAs("", REFUSAL, [LOOKUP])],
+  ["refusal", "chat-stream", readAs("", REFUSAL, [LOOKUP])],
+  ["refusal", "responses", readAs("", REFUSAL, [NOTHING])],
+  ["refusal", "responses-stream", readAs("", REFUSAL, [NOTHING])],
+  ["stream_error", "chat-stream", readAs("one two three ", "", [], ["APIError", STREAM_ERROR])],
+  // Unlike the Python SDK, which yields the error event, the Node.js SDK
+  // throws an APIError when a Responses stream sends one.
+  ["stream_error", "responses-stream", readAs("", "", [], ["APIError", STREAM_ERROR])],
+];
+
+for (const [kind, name, expected] of READS) {
+  test(`the SDK reads ${kind} on ${name} as the service would send it`, async () => {
+    const file = REWRITES.find((f) => f["kind"] === kind)!;
+    const item = (file["cases"] as JsonObject[]).find((c) => c["name"] === name)!;
+    const seen = new Map<string, Read>();
+    const [, treated] = rows(
+      await execute(plan([{ operation: "model", kind }]), async (session) => {
+        const client = new OpenAI({
+          baseURL: "https://offline.invalid/v1/",
+          apiKey: "offline",
+          fetch: faultFetch(session, served(item)),
+        });
+        seen.set(arm(session), await observe(client, item));
+        return { done: 1 };
+      }),
+    );
+    assert.deepStrictEqual(seen.get("treatment"), expected);
+    assert.notDeepStrictEqual(seen.get("control"), expected);
+    // Each is a successful response: the SDK does not retry it.
+    assert.deepStrictEqual(
+      treated.events.map((e) => [e.kind, e.name]),
+      [
+        ["call", "model"],
+        ["inject", kind],
+      ],
+    );
+  });
 }
 
 test("a rewrite keeps the exact text of every number it does not change", async () => {
@@ -297,11 +473,18 @@ test("the adapter declares where its effects act", () => {
     rate_limit: "admit",
     server_error: "admit",
     overloaded: "admit",
+    unauthorized: "admit",
+    forbidden: "admit",
     prompt_filter: "admit",
     cut: "response",
     truncate: "response",
     content_filter: "response",
     malformed_arguments: "response",
+    unknown_tool: "response",
+    wrong_type_arguments: "response",
+    repeated_call: "response",
+    refusal: "response",
+    stream_error: "response",
     swap_subject: "response",
   });
 });
@@ -341,11 +524,14 @@ function sdk(session: Session, inner: Fetch = text, errorNote?: string): OpenAI 
 
 const ASK = { model: "m", messages: [{ role: "user" as const, content: "x" }] };
 
-for (const [kind, limit, error] of [
-  ["rate_limit", 3, OpenAI.RateLimitError],
-  ["overloaded", 3, OpenAI.InternalServerError],
-  ["timeout", 3, OpenAI.APIConnectionTimeoutError],
-  ["rate_limit", 1, null],
+for (const [kind, limit, error, attempts] of [
+  ["rate_limit", 3, OpenAI.RateLimitError, 3],
+  ["overloaded", 3, OpenAI.InternalServerError, 3],
+  ["timeout", 3, OpenAI.APIConnectionTimeoutError, 3],
+  ["rate_limit", 1, null, 2],
+  // The SDK does not retry 401 and 403: one attempt, one injection.
+  ["unauthorized", 1, OpenAI.AuthenticationError, 1],
+  ["forbidden", 1, OpenAI.PermissionDeniedError, 1],
 ] as const) {
   test(`${kind} ${limit} times drives the SDK's own errors and retries`, async () => {
     const seen: unknown[] = [];
@@ -362,11 +548,66 @@ for (const [kind, limit, error] of [
     );
     if (error === null) assert.equal(seen.at(-1), null);
     else assert.ok(seen.at(-1) instanceof error, String(seen.at(-1)));
+    if (kind === "unauthorized") assert.equal((seen.at(-1) as InstanceType<typeof OpenAI.APIError>).status, 401);
+    if (kind === "forbidden") assert.equal((seen.at(-1) as InstanceType<typeof OpenAI.APIError>).status, 403);
     assert.equal(treated.events.filter((e) => e.kind === "inject").length, limit);
     // The SDK makes three attempts by default; each attempt is one invocation.
-    assert.equal(treated.events.filter((e) => e.kind === "call").length, error === null ? 2 : 3);
+    assert.equal(treated.events.filter((e) => e.kind === "call").length, attempts);
   });
 }
+
+test("retried statuses ask the SDK to wait one millisecond, unless retryAfter is false", async () => {
+  const headers = new Map<string, Record<string, Record<string, string>>>();
+  for (const retryAfter of [true, false]) {
+    const found: Record<string, Record<string, string>> = {};
+    for (const kind of ["rate_limit", "unauthorized"]) {
+      await execute(plan([{ operation: "model", kind }]), async (session) => {
+        const response = await faultFetch(session, text, { retryAfter })("https://offline.invalid/v1/chat/completions", {
+          method: "POST",
+          body: JSON.stringify(ASK),
+        });
+        if (arm(session) === "treatment")
+          found[kind] = Object.fromEntries(
+            [...response.headers].filter(([name]) => name.startsWith("retry-after")),
+          );
+        await response.text();
+        return { done: 1 };
+      });
+    }
+    headers.set(String(retryAfter), found);
+  }
+  assert.deepStrictEqual(headers.get("true"), {
+    rate_limit: { "retry-after": "0", "retry-after-ms": "1" },
+    unauthorized: {},
+  });
+  assert.deepStrictEqual(headers.get("false"), { rate_limit: {}, unauthorized: {} });
+  // With the SDK's own back-off restored, the header decides the wait: the
+  // Node.js SDK honours retry-after-ms, and without any header it waits 0.375 s
+  // or more.
+  const prototype = OpenAI.prototype as unknown as { calculateDefaultRetryTimeoutMillis: unknown };
+  const skipped = prototype.calculateDefaultRetryTimeoutMillis;
+  prototype.calculateDefaultRetryTimeoutMillis = SDK_BACKOFF;
+  try {
+    const waited = new Map<boolean, number>();
+    for (const retryAfter of [true, false]) {
+      await execute(plan([{ operation: "model", kind: "rate_limit" }]), async (session) => {
+        const client = new OpenAI({
+          baseURL: "https://offline.invalid/v1/",
+          apiKey: "offline",
+          fetch: faultFetch(session, text, { retryAfter }),
+        });
+        const started = performance.now();
+        await client.chat.completions.create(ASK);
+        if (arm(session) === "treatment") waited.set(retryAfter, (performance.now() - started) / 1000);
+        return { done: 1 };
+      });
+    }
+    assert.ok((waited.get(true) ?? Infinity) < 0.25, String(waited.get(true)));
+    assert.ok((waited.get(false) ?? 0) > 0.3, String(waited.get(false)));
+  } finally {
+    prototype.calculateDefaultRetryTimeoutMillis = skipped;
+  }
+});
 
 test("a cut whole body fails the SDK's read after its retries, as a lost connection", async () => {
   // The Node.js SDK reads a whole body after its retry loop, so unlike the
@@ -404,7 +645,7 @@ const streamed: Fetch = async () =>
           object: "chat.completion.chunk",
           created: 0,
           model: "m",
-          choices: [{ index: 0, delta: { content: word }, finish_reason: null }],
+          choices: [{ index: 0, delta: { content: word }, finish_reason: word === "four" ? "stop" : null }],
         })}\n\n`,
     ).join("") + "data: [DONE]\n\n",
     { headers: { "content-type": STREAM } },
@@ -620,6 +861,123 @@ test("a cancelled request leaves its effect unknown and its error unnoted", asyn
   assert.deepStrictEqual([treated.outcome, treated.issues], ["Not Exercised", ["unexposed-1"]]);
 });
 
+function sendCut(session: Session, body: string | null = "{}", status = 200): Promise<Response> {
+  const send = faultFetch(session, async () => new Response(body, { status }));
+  return send("https://offline.invalid/v1/chat/completions", { method: "POST", body: "{}" });
+}
+
+for (const [reading, body, exposure, outcome] of [
+  ["read", "{}", "applied", "Passed"],
+  ["cancel", "{}", "ineffective", "Not Exercised"],
+  // Nothing is kept of an empty body, so only a read meets the cut.
+  ["cancel", "", "ineffective", "Not Exercised"],
+  ["leave", "{}", "unknown", "Not Exercised"],
+] as const) {
+  test(`a cut is applied only when the client reads up to it: ${reading} ${JSON.stringify(body)}`, async () => {
+    // A cut that the client never reads changed nothing that it received
+    // (ADR 0072): it is ineffective when the client cancels the body first,
+    // and unknown when the body outlives the arm, whose report would come too
+    // late. The Python and .NET suites require the same.
+    const left: Response[] = [];
+    const [control, treated] = rows(
+      await execute(plan([{ operation: "model", kind: "cut" }], "perturb.dev/v3alpha1"), async (session) => {
+        const response = await sendCut(session, body);
+        if (reading === "read") await response.arrayBuffer().catch(() => undefined);
+        else if (reading === "cancel") await response.body?.cancel();
+        else left.push(response);
+        return { done: 1 };
+      }),
+    );
+    assert.equal(control.outcome, "Passed");
+    assert.deepStrictEqual(
+      treated.events.filter((e) => e.kind === "inject").map((e) => e.exposure),
+      [exposure],
+    );
+    assert.deepStrictEqual([treated.outcome, treated.issues], [outcome, outcome === "Passed" ? [] : ["unexposed-1"]]);
+    if (left.length > 0) {
+      // Read after its arm ended, the body still fails as cut, and the report
+      // it would make is dropped rather than thrown.
+      await assert.rejects(
+        (left[1] as Response).arrayBuffer(),
+        (failure: Error) => failure instanceof TypeError && failure.message.includes("cut the response body"),
+      );
+    }
+  });
+}
+
+test("a cut of a status without a body fails the request at once", async () => {
+  // The status cannot carry half of a body, so the client gets the error as
+  // its answer, and the cut is applied.
+  const [, treated] = rows(
+    await execute(plan([{ operation: "model", kind: "cut" }], "perturb.dev/v3alpha1"), async (session) => {
+      if (session.treatment) await assert.rejects(sendCut(session, null, 204), TypeError);
+      return { done: 1 };
+    }),
+  );
+  assert.deepStrictEqual(
+    treated.events.filter((e) => e.kind === "inject").map((e) => e.exposure),
+    ["applied"],
+  );
+  assert.equal(treated.outcome, "Passed");
+});
+
+test("a cut cancelled while its arm stops reports nothing", async () => {
+  // Cancelling the body while the arm stops does not throw: the report is
+  // dropped and the cut stays unknown (ADR 0072). The Python and .NET suites
+  // require the same.
+  let stop = false;
+  let cancelled = false;
+  const result = await run(
+    plan([{ operation: "model", kind: "cut" }], "perturb.dev/v3alpha1"),
+    async (session) => {
+      const response = await sendCut(session);
+      if (session.treatment) {
+        stop = true;
+        await response.body?.cancel();
+        cancelled = true;
+      }
+      return { done: 1 };
+    },
+    { target: "adapters", operations: { model: "call" }, interventions: INTERVENTIONS, stop: () => stop },
+  );
+  assert.ok(cancelled);
+  const [, treated] = rows(result);
+  assert.deepStrictEqual(
+    treated.events.filter((e) => e.kind === "inject").map((e) => e.exposure),
+    ["unknown"],
+  );
+  assert.equal(treated.outcome, "Aborted");
+});
+
+test("an effect before a cut changed nothing at once", async () => {
+  // Only the last effect on a request acts. A cut reports the others as soon
+  // as it holds the body, before the client reads it (ADR 0072); the handlers
+  // are wrapped, so their phases do not refuse the pair.
+  const unphased = Object.fromEntries(
+    Object.entries(INTERVENTIONS).map(([kind, handler]) => [kind, (context: Parameters<typeof handler>[0]) => handler(context)]),
+  );
+  const [, treated] = rows(
+    await run(
+      plan(
+        [
+          { operation: "model", kind: "truncate" },
+          { operation: "model", kind: "cut" },
+        ],
+        "perturb.dev/v3alpha1",
+      ),
+      async (session) => {
+        await (await sendCut(session)).body?.cancel();
+        return { done: 1 };
+      },
+      { target: "adapters", operations: { model: "call" }, interventions: unphased },
+    ),
+  );
+  assert.deepStrictEqual(
+    treated.events.filter((e) => e.kind === "inject").map((e) => e.exposure),
+    ["ineffective", "ineffective"],
+  );
+});
+
 test("a custom failing kind named like an object member answers 500", async () => {
   // STATUS is a plain object, so STATUS["toString"] was Object.prototype's
   // function and new Response threw for that status.
@@ -708,7 +1066,8 @@ const ANSWER = Experiment.parse(
 /**
  * An agent that streams its answer. On an error the broken one answers with
  * the words it has; the fixed one asks again, up to three times, and also when
- * the length limit or the content filter withheld text.
+ * the stream ended without a finish reason, the length limit or the content
+ * filter withheld text, or the model refused.
  */
 function answering(fixed: boolean): Scenario {
   return async (session) => {
@@ -718,17 +1077,19 @@ function answering(fixed: boolean): Scenario {
       if (attempt > 0) session.mark("retry");
       words = [];
       let finish: string | null = null;
+      let refused = false;
       try {
         const stream = await client.chat.completions.create({ ...ASK, stream: true });
         for await (const chunk of stream) {
           words.push(chunk.choices[0]?.delta.content ?? "");
+          refused ||= Boolean(chunk.choices[0]?.delta.refusal);
           finish = chunk.choices[0]?.finish_reason ?? finish;
         }
       } catch (failure) {
         if (failure instanceof ExperimentStopped || session.signal.aborted) throw failure;
         continue;
       }
-      if (finish !== "length" && finish !== "content_filter") break;
+      if (finish !== null && finish !== "length" && finish !== "content_filter" && !refused) break;
     }
     return { complete: Number(words.join("") === "one two three four") };
   };
@@ -744,40 +1105,42 @@ test("exploration cuts, filters and truncates every model call unasked", async (
     });
   const broken = await search(false);
   // The SDK retries a failed or timed-out request before the stream starts, so
-  // only the filters, the cut and the truncation, which the adapter offers,
-  // reach the agent. The answer has no tool call, so malformed arguments change
-  // nothing.
+  // only the faults the adapter offers reach the agent. The answer has no tool
+  // call, so the tool-call rewrites change nothing.
+  const offered: [string, string][] = [
+    ["violation", "content_filter"],
+    ["violation", "cut"],
+    ["violation", "forbidden"],
+    ["passed", "malformed_arguments"],
+    ["violation", "prompt_filter"],
+    ["violation", "refusal"],
+    ["passed", "repeated_call"],
+    ["violation", "stream_error"],
+    ["violation", "truncate"],
+    ["violation", "unauthorized"],
+    ["passed", "unknown_tool"],
+    ["passed", "wrong_type_arguments"],
+  ];
+  const second = (first: string) => [
+    ["passed", first, "fail 2"],
+    ["passed", first, "timeout 2"],
+    ...offered.map(([verdict, kind]) => [verdict, first, `${kind} 2`]),
+  ];
   assert.deepStrictEqual(
     broken.candidates.map((c) => [c.verdict, ...c.faults.map((f) => `${f.kind} ${f.invocation}`)]),
     [
       ["passed", "fail 1"],
       ["passed", "timeout 1"],
-      ["violation", "content_filter 1"],
-      ["violation", "cut 1"],
-      ["passed", "malformed_arguments 1"],
-      ["violation", "prompt_filter 1"],
-      ["violation", "truncate 1"],
-      ["passed", "fail 1", "fail 2"],
-      ["passed", "fail 1", "timeout 2"],
-      ["violation", "fail 1", "content_filter 2"],
-      ["violation", "fail 1", "cut 2"],
-      ["passed", "fail 1", "malformed_arguments 2"],
-      ["violation", "fail 1", "prompt_filter 2"],
-      ["violation", "fail 1", "truncate 2"],
-      ["passed", "timeout 1", "fail 2"],
-      ["passed", "timeout 1", "timeout 2"],
-      ["violation", "timeout 1", "content_filter 2"],
-      ["violation", "timeout 1", "cut 2"],
-      ["passed", "timeout 1", "malformed_arguments 2"],
-      ["violation", "timeout 1", "prompt_filter 2"],
-      ["violation", "timeout 1", "truncate 2"],
+      ...offered.map(([verdict, kind]) => [verdict, `${kind} 1`]),
+      ...second("fail 1"),
+      ...second("timeout 1"),
     ],
   );
   // The filtered answer is empty, and the broken agent gives it as final.
   assert.deepStrictEqual(broken.findings[0]?.faults, [new Fault("model", "content_filter", "agent", null, 1)]);
   assert.deepStrictEqual(broken.candidates[2]?.evidence[1]?.metrics, new Map([["complete", 0]]));
   const fixed = await search(true);
-  assert.deepStrictEqual([fixed.verdict, fixed.candidates.length], ["passed", 49]);
+  assert.deepStrictEqual([fixed.verdict, fixed.candidates.length], ["passed", 154]);
   // The Python and .NET adapter tests write the same document.
   const golden = readFileSync(join(ROOT, "conformance/explore-model.json"), "utf8").replace(/\r\n?/g, "\n");
   assert.equal(`${pythonJson(broken.document(), "indented")}\n`, golden);
@@ -1519,10 +1882,17 @@ test("exploration never offers the swap, nor any HTTP fault, at a proposal's req
     "content_filter",
     "cut",
     "fail",
+    "forbidden",
     "malformed_arguments",
     "prompt_filter",
+    "refusal",
+    "repeated_call",
+    "stream_error",
     "timeout",
     "truncate",
+    "unauthorized",
+    "unknown_tool",
+    "wrong_type_arguments",
   ]);
 });
 // What Python's reader makes of each request and answer, beyond the shared

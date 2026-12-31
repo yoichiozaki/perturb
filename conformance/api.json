@@ -3,11 +3,13 @@
     "Perturb.Adapters.A2AWireHandler.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.FaultHandler] Faults read:True write:",
     "Perturb.Adapters.A2AWireHandler.Void .ctor(Perturb.Trial, System.Net.Http.HttpMessageHandler, System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.String], System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.ValueTask`1[System.Object]]], System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.Func`3[System.String,System.Text.Json.JsonElement,System.Text.Json.Nodes.JsonNode]], System.String) trial,inner,agents,commits=,fixtures=,agent=agent",
     "Perturb.Adapters.A2AWireHandler: System.Net.Http.DelegatingHandler System.IDisposable",
+    "Perturb.Adapters.FaultHttpHandler.Boolean RetryAfter read:True write:True",
     "Perturb.Adapters.FaultHttpHandler.Perturb.Adapters.ProposalSwap Proposal read:True write:True",
     "Perturb.Adapters.FaultHttpHandler.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.FaultHandler] Faults read:True write:",
     "Perturb.Adapters.FaultHttpHandler.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.FaultHandler] ProposalFaults read:True write:",
     "Perturb.Adapters.FaultHttpHandler.Void .ctor(Perturb.Trial, System.Net.Http.HttpMessageHandler, System.String, System.String, System.String) trial,inner,operation=model,agent=agent,errorNote=",
     "Perturb.Adapters.FaultHttpHandler: System.Net.Http.DelegatingHandler System.IDisposable",
+    "Perturb.Adapters.McpTools.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind] Operations(System.Collections.Generic.IEnumerable`1[System.ValueTuple`2[System.String,System.Collections.Generic.IEnumerable`1[System.ValueTuple`2[System.String,System.Nullable`1[System.Boolean]]]]], System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind]) pages,registered=",
     "Perturb.Adapters.McpTools.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind] Operations(System.Collections.Generic.IEnumerable`1[System.ValueTuple`2[System.String,System.Nullable`1[System.Boolean]]], System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind]) tools,registered=",
     "Perturb.Adapters.McpTools.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind] Operations(System.Text.Json.JsonElement, System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind]) tools,registered=",
     "Perturb.Adapters.McpTools: System.Object ",
@@ -15,12 +17,17 @@
     "Perturb.Adapters.McpWireHandler.Void .ctor(Perturb.Trial, System.Net.Http.HttpMessageHandler, System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.ValueTask`1[System.Object]]], System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.Func`3[System.String,System.Text.Json.JsonElement,System.Text.Json.Nodes.JsonNode]], System.String) trial,inner,commits=,fixtures=,agent=agent",
     "Perturb.Adapters.McpWireHandler: System.Net.Http.DelegatingHandler System.IDisposable",
     "Perturb.Adapters.ModelWiring.System.Net.Http.HttpMessageHandler Model[TEnv](Perturb.Wiring`1[TEnv], System.Net.Http.HttpMessageHandler, System.String) wiring,inner,operation=model",
+    "Perturb.Adapters.ModelWiring.System.Net.Http.HttpMessageHandler Model[TEnv](Perturb.Wiring`1[TEnv], System.Net.Http.HttpMessageHandler, System.String, Boolean) wiring,inner,operation,retryAfter",
     "Perturb.Adapters.ModelWiring: System.Object ",
     "Perturb.Adapters.ProposalSwap.Void .ctor(Perturb.Tape, System.String, System.String, System.String, System.String, System.String, Int32) tape,function,subjectField,amountField,requested,substitute,amount",
     "Perturb.Adapters.ProposalSwap: System.Object ",
     "Perturb.Adapters.ScriptStep.Perturb.Adapters.ScriptStep op_Implicit(Perturb.Adapters.ToolCall) call",
+    "Perturb.Adapters.ScriptStep.Perturb.Adapters.ScriptStep op_Implicit(Perturb.Adapters.ToolCall[]) calls",
     "Perturb.Adapters.ScriptStep.Perturb.Adapters.ScriptStep op_Implicit(System.String) answer",
     "Perturb.Adapters.ScriptStep.Perturb.Adapters.ToolCall Call read:True write:",
+    "Perturb.Adapters.ScriptStep.Perturb.Adapters.ToolCall get_Call()",
+    "Perturb.Adapters.ScriptStep.System.Collections.Generic.IReadOnlyList`1[Perturb.Adapters.ToolCall] Calls read:True write:",
+    "Perturb.Adapters.ScriptStep.System.Collections.Generic.IReadOnlyList`1[Perturb.Adapters.ToolCall] get_Calls()",
     "Perturb.Adapters.ScriptStep.System.String Answer read:True write:",
     "Perturb.Adapters.ScriptStep: System.ValueType System.IEquatable`1[Perturb.Adapters.ScriptStep]",
     "Perturb.Adapters.ScriptedModel.Int32 Requests read:True write:",
@@ -83,6 +90,7 @@
     "Perturb.Candidate.System.String Verdict read:True write:True",
     "Perturb.Candidate.Void .ctor(System.Collections.Generic.IReadOnlyList`1[Perturb.Fault], System.String, System.Collections.Generic.IReadOnlyList`1[System.String], System.Collections.Generic.IReadOnlyList`1[Perturb.Result], Perturb.Treatments) Faults,Verdict,Issues,Evidence,Treatments",
     "Perturb.Candidate: System.Object System.IEquatable`1[Perturb.Candidate]",
+    "Perturb.Capabilities.Boolean Gathers read:True write:True",
     "Perturb.Capabilities.Int32 Goals read:True write:True",
     "Perturb.Capabilities.Int32 Invariants read:True write:True",
     "Perturb.Capabilities.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind] Operations read:True write:",
@@ -207,7 +215,7 @@
     "Perturb.Experiment.System.String LegacyVersion =perturb.dev/v1alpha1",
     "Perturb.Experiment.System.String Name read:True write:",
     "Perturb.Experiment.System.String Sampling read:True write:",
-    "Perturb.Experiment.System.String SdkVersion =1.19.0",
+    "Perturb.Experiment.System.String SdkVersion =1.20.0",
     "Perturb.Experiment.System.String Target read:True write:",
     "Perturb.Experiment.System.String V3 =perturb.dev/v3alpha1",
     "Perturb.Experiment.System.String ValidateLabel(System.String) value",
@@ -255,6 +263,7 @@
     "Perturb.Extensions.AI.CommitProbe.Void .ctor(System.Object, IntPtr) object,method",
     "Perturb.Extensions.AI.CommitProbe: System.MulticastDelegate System.ICloneable,System.Runtime.Serialization.ISerializable",
     "Perturb.Extensions.AI.PerturbChat.Microsoft.Extensions.AI.IChatClient Chat[TEnv](Perturb.Wiring`1[TEnv], Microsoft.Extensions.AI.IChatClient) wiring,inner",
+    "Perturb.Extensions.AI.PerturbChat.Microsoft.Extensions.AI.IChatClient Chat[TEnv](Perturb.Wiring`1[TEnv], Microsoft.Extensions.AI.IChatClient, System.Action`1[Microsoft.Extensions.AI.FunctionInvokingChatClient]) wiring,inner,configure",
     "Perturb.Extensions.AI.PerturbChat: System.Object ",
     "Perturb.Extensions.AI.PerturbTools.System.Collections.Generic.IReadOnlyList`1[Microsoft.Extensions.AI.AIFunction] Instrument(Perturb.Trial, System.Collections.Generic.IEnumerable`1[Microsoft.Extensions.AI.AIFunction], System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.Extensions.AI.CommitProbe], System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.Extensions.AI.ToolFixture], System.String) trial,tools,commits,fixtures,agent=agent",
     "Perturb.Extensions.AI.PerturbTools.System.Collections.Generic.IReadOnlyList`1[Microsoft.Extensions.AI.AIFunction] Instrument(Perturb.Trial, System.Collections.Generic.IEnumerable`1[Microsoft.Extensions.AI.AIFunction], System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.Extensions.AI.CommitProbe], System.String) trial,tools,commits=,agent=agent",
@@ -280,6 +289,7 @@
     "Perturb.Fault.Int32 End read:True write:True",
     "Perturb.Fault.Int32 Limit read:True write:True",
     "Perturb.Fault.Int32 Start read:True write:True",
+    "Perturb.Fault.System.Nullable`1[System.Int32] Calls read:True write:True",
     "Perturb.Fault.System.Nullable`1[System.Int32] Invocation read:True write:True",
     "Perturb.Fault.System.Nullable`1[System.Int32] Ms read:True write:True",
     "Perturb.Fault.System.String After read:True write:True",
@@ -456,10 +466,13 @@
     "Perturb.Pool.Void .ctor(Int32, System.Collections.Generic.IReadOnlyList`1[System.Int32], System.Collections.Generic.IReadOnlyList`1[System.String], System.String, Perturb.Statistics, System.Collections.Generic.IReadOnlyList`1[System.String]) Runs,Seeds,Verdicts,Verdict,Statistics,Warnings",
     "Perturb.Pool: System.Object System.IEquatable`1[Perturb.Pool]",
     "Perturb.Port.Boolean Interrupted(System.Exception, System.Threading.CancellationToken) error,cancellationToken",
+    "Perturb.Port.Boolean TryExpose(Int32, Int32, Boolean) attempt,rule,applied",
     "Perturb.Port.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind] Operations read:True write:",
     "Perturb.Port.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind] get_Operations()",
     "Perturb.Port.System.Exception Defect(System.Exception) error",
+    "Perturb.Port.System.Threading.Tasks.Task MemberAsync(Int32, Int32, Int32, System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.Task], System.Threading.CancellationToken) turn,index,count,work,cancellationToken=",
     "Perturb.Port.System.Threading.Tasks.Task`1[T] CallAsync[T](System.String, System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.Task`1[T]], System.String, System.Collections.Generic.IReadOnlySet`1[System.String], System.Threading.CancellationToken) operation,call,agent=agent,offers=,cancellationToken=",
+    "Perturb.Port.System.Threading.Tasks.Task`1[T] MemberAsync[T](Int32, Int32, Int32, System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.Task`1[T]], System.Threading.CancellationToken) turn,index,count,work,cancellationToken=",
     "Perturb.Port.System.Threading.Tasks.Task`1[T] ReadAsync[T](System.String, System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.Task`1[T]], System.Func`2[System.String,T], System.String, System.Collections.Generic.IReadOnlySet`1[System.String], System.Threading.CancellationToken) operation,read,replacement,agent=agent,offers=,cancellationToken=",
     "Perturb.Port.System.Threading.Tasks.Task`1[T] WriteAsync[T](System.String, System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.Task`1[Perturb.Receipt`1[T]]], System.String, System.Collections.Generic.IReadOnlySet`1[System.String], System.Threading.CancellationToken) operation,write,agent=agent,offers=,cancellationToken=",
     "Perturb.Port.Void .ctor(Perturb.Trial) trial",
@@ -565,6 +578,7 @@
     "Perturb.Runner.Void Validate(Perturb.Experiment) experiment",
     "Perturb.Runner: System.Object ",
     "Perturb.ScenarioRegistry.Perturb.ScenarioRegistry BuiltIns()",
+    "Perturb.ScenarioRegistry.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.FaultHandler] Kinds(System.String) target",
     "Perturb.ScenarioRegistry.Void .ctor()",
     "Perturb.ScenarioRegistry.Void Register(System.String, System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind], System.Func`2[System.String,Perturb.IScenario]) target,operations,factory",
     "Perturb.ScenarioRegistry: System.Object ",
@@ -634,6 +648,7 @@
     "Perturb.SearchedCall.Int32 Ordinal read:True write:True",
     "Perturb.SearchedCall.Perturb.OperationKind Capability read:True write:True",
     "Perturb.SearchedCall.System.Collections.Generic.IReadOnlyList`1[System.String] Offers read:True write:True",
+    "Perturb.SearchedCall.System.Nullable`1[Perturb.FaultPhase] Phase read:True write:True",
     "Perturb.SearchedCall.System.String Agent read:True write:True",
     "Perturb.SearchedCall.System.String Operation read:True write:True",
     "Perturb.SearchedCall.Void .ctor(Int32, System.String, System.String, Int32, Int32, Perturb.OperationKind, Boolean, Boolean, System.Collections.Generic.IReadOnlyList`1[System.String]) After,Operation,Agent,Invocation,Ordinal,Capability,Committed,Concurrent,Offers",
@@ -730,6 +745,7 @@
     "Perturb.Trial.System.String Arm read:True write:",
     "Perturb.Trial.System.Threading.Tasks.Task Fork(System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.Task]) work",
     "Perturb.Trial.System.Threading.Tasks.Task GatherAsync(System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.Task][]) works",
+    "Perturb.Trial.System.Threading.Tasks.Task SettleAsync()",
     "Perturb.Trial.System.Threading.Tasks.Task`1[System.String] ReadAsync(System.String, System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.Task`1[System.String]], System.String) operation,read,agent=agent",
     "Perturb.Trial.System.Threading.Tasks.Task`1[T[]] GatherAsync[T](System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.Task`1[T]][]) works",
     "Perturb.Trial.System.Threading.Tasks.Task`1[T] CallAsync[T](System.String, System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.Task`1[T]], System.String) operation,call,agent=agent",
@@ -741,6 +757,8 @@
     "Perturb.Trial.Void Observe(Perturb.Fact) fact",
     "Perturb.Trial.Void Stop()",
     "Perturb.Trial: System.Object ",
+    "Perturb.UnchangedException.Void .ctor()",
+    "Perturb.UnchangedException: System.Exception System.Runtime.Serialization.ISerializable",
     "Perturb.VariedCall.Int32 After read:True write:True",
     "Perturb.VariedCall.Int32 Invocation read:True write:True",
     "Perturb.VariedCall.Int32 Trials read:True write:True",
@@ -768,6 +786,7 @@
     "Perturb.Wiring`1[TEnv].System.Func`3[System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.Object],System.Threading.CancellationToken,System.Threading.Tasks.Task`1[System.Object]] Tool(System.String, System.Func`3[System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.Object],System.Threading.CancellationToken,System.Threading.Tasks.Task`1[System.Object]], System.String, System.String) name,call,description=,agent=",
     "Perturb.Wiring`1[TEnv].System.String Agent read:True write:",
     "Perturb.Wiring`1[TEnv].TEnv Environment read:True write:",
+    "Perturb.Wiring`1[TEnv].Void Gather()",
     "Perturb.Wiring`1[TEnv].Void Offer(System.Collections.Generic.IEnumerable`1[Perturb.Tool]) tools",
     "Perturb.Wiring`1[TEnv].Void Request()",
     "Perturb.Wiring`1[TEnv].Void Seam(System.String, System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.FaultHandler]) operation,faults=",
@@ -953,7 +972,8 @@
       "ms: int | None = None",
       "value: str | None = None",
       "domain: str | None = None",
-      "until: str | None = None"
+      "until: str | None = None",
+      "calls: int | None = None"
     ],
     "Fault.parse": "@classmethod\ndef parse(cls, item: object, custom: frozenset[str]=frozenset(), legacy: bool=False) -> Self",
     "FaultContext": [
@@ -988,9 +1008,11 @@
     "Port.call": "async def call(self, name: str, action: Callable[[], Awaitable[T]], *, agent: str='agent', offers: Iterable[str]=()) -> T",
     "Port.defect": "def defect(self, error: BaseException) -> BaseException",
     "Port.expose": "def expose(self, attempt: int, rule: int, applied: bool) -> None",
+    "Port.member": "async def member(self, turn: int, index: int, count: int, work: Callable[[], Awaitable[T]]) -> T",
     "Port.note": "def note(self, name: str, *, agent: str='agent') -> None",
     "Port.operations": "@property\ndef operations(self) -> Mapping[str, Capability]",
     "Port.read": "async def read(self, name: str, action: Callable[[], Awaitable[T]], *, agent: str='agent', replacement: Callable[[str], T] | None=None, offers: Iterable[str]=()) -> T | str",
+    "Port.try_expose": "def try_expose(self, attempt: int, rule: int, applied: bool) -> bool",
     "Port.write": "async def write(self, name: str, action: Callable[[], Awaitable[Receipt[T]]], *, agent: str='agent', offers: Iterable[str]=()) -> T",
     "ProfileCase": [
       "name: str",
@@ -1045,7 +1067,8 @@
       "capability: Capability",
       "committed: bool",
       "concurrent: bool",
-      "offers: tuple[str, ...]"
+      "offers: tuple[str, ...]",
+      "phase: Phase | None = None"
     ],
     "SemanticPlan": [
       "profile: str",
@@ -1090,6 +1113,7 @@
     "Session.operations": "@property\ndef operations(self) -> Mapping[str, Capability]",
     "Session.read": "async def read(self, name: str, action: Callable[[], Awaitable[T]], *, agent: str='agent', replacement: Callable[[str], T] | None=None) -> T | str",
     "Session.seed": "@property\ndef seed(self) -> int",
+    "Session.settle": "async def settle(self) -> None",
     "Session.spawn": "def spawn(self, work: Callable[[], Coroutine[object, object, T]]) -> asyncio.Task[T]",
     "Session.stop": "def stop(self) -> None",
     "Session.treatment": "@property\ndef treatment(self) -> bool",
@@ -1126,6 +1150,7 @@
       "facts: tuple[Fact, ...] = ()",
       "decisions: tuple[Decision, ...] = ()"
     ],
+    "Unchanged": [],
     "VariedCall": [
       "after: int",
       "operation: str",
@@ -1139,6 +1164,7 @@
     "Wiring.environment": "@property\ndef environment(self) -> E",
     "Wiring.faulted": "def faulted(self, operation: str) -> bool",
     "Wiring.fixtures": "def fixtures(self) -> dict[str, Callable[[str, Mapping[str, Any]], object]]",
+    "Wiring.gather": "def gather(self) -> None",
     "Wiring.offer": "def offer(self, tools: Iterable[Tool]) -> None",
     "Wiring.probes": "def probes(self) -> dict[str, Callable[[], object]]",
     "Wiring.seam": "def seam(self, operation: str, interventions: Mapping[str, Intervention] | None=None) -> None",
@@ -1148,6 +1174,7 @@
     "adapters.a2a.WireTransport.aclose": "async def aclose(self) -> None",
     "adapters.a2a.WireTransport.handle_async_request": "async def handle_async_request(self, request: Req) -> Resp",
     "adapters.agent_framework.PerturbMiddleware.__init__": "def __init__(self, session: Session, *, commits: Mapping[str, Probe] | None=None, agent: str='agent', fixtures: Mapping[str, Fixture] | None=None)",
+    "adapters.agent_framework.PerturbMiddleware.answers": "@property\ndef answers(self) -> ChatMiddleware",
     "adapters.agent_framework.PerturbMiddleware.process": "async def process(self, context: FunctionInvocationContext, call_next: Callable[[], Awaitable[None]]) -> None",
     "adapters.agent_framework.attach": "def attach(agent: Factory[EnvT, AgentT], *, environment: Callable[[], object], send: Callable[[AgentT, str], Awaitable[object]] | None=None, name: str='agent', reads: Iterable[str]=(), commits: Mapping[str, Callable[[EnvT], object]] | None=None, stale: Mapping[str, Callable[[EnvT, Mapping[str, Any]], object]] | None=None, calls: Iterable[str]=(), trials: int=1, seed: int=0, max_calls: int=64, deadline_ms: int=300000, answers: bool=True) -> Harness[EnvT, AgentT]",
     "adapters.mcp.INTERVENTIONS": "Mapping[str, Intervention]",
@@ -1166,14 +1193,14 @@
     "adapters.tools.wire_tools": "def wire_tools(wiring: Wiring[Any], functions: Iterable[Tool], *, agent: str | None=None) -> list[Tool]",
     "adapters.transport.AsyncTransport.aclose": "async def aclose(self) -> None",
     "adapters.transport.AsyncTransport.handle_async_request": "async def handle_async_request(self, request: RequestT) -> ResponseT",
-    "adapters.transport.FaultTransport.__init__": "def __init__(self, session: Session, inner: AsyncTransport[Req, Resp], *, operation: str='model', agent: str='agent', error_note: str | None=None, proposal: ProposalSwap | None=None)",
+    "adapters.transport.FaultTransport.__init__": "def __init__(self, session: Session, inner: AsyncTransport[Req, Resp], *, operation: str='model', agent: str='agent', error_note: str | None=None, proposal: ProposalSwap | None=None, retry_after: bool=True)",
     "adapters.transport.FaultTransport.aclose": "async def aclose(self) -> None",
     "adapters.transport.FaultTransport.handle_async_request": "async def handle_async_request(self, request: Req) -> Resp",
     "adapters.transport.INTERVENTIONS": "Mapping[str, Intervention]",
     "adapters.transport.PROPOSAL_INTERVENTIONS": "Mapping[str, Intervention]",
     "adapters.transport.ProposalSwap.__init__": "def __init__(self, tape: Tape, *, function: str, subject_field: str, amount_field: str, requested: str, substitute: str, amount: int) -> None",
     "adapters.transport.STATUS": "Mapping[str, int]",
-    "adapters.transport.wire_model": "def wire_model(wiring: Wiring[Any], inner: AsyncTransport[Req, Resp], *, operation: str='model') -> AsyncTransport[Req, Resp]",
+    "adapters.transport.wire_model": "def wire_model(wiring: Wiring[Any], inner: AsyncTransport[Req, Resp], *, operation: str='model', retry_after: bool=True) -> AsyncTransport[Req, Resp]",
     "attach": "def attach(agent: Factory[E, A], *, environment: Callable[[], object], send: Send[A], instrument: Instrument[A, E] | None=None, name: str='agent', framework: str='custom', reads: Iterable[str]=(), commits: Mapping[str, Callable[[E], object]] | None=None, stale: Mapping[str, Callable[[E, Mapping[str, Any]], object]] | None=None, calls: Iterable[str]=(), trials: int=1, seed: int=0, max_calls: int=64, deadline_ms: int=300000, answers: bool=True, manifest: Mapping[str, str] | None=None) -> Harness[E, A]",
     "evaluate": "def evaluate(plan: Experiment, events: tuple[Event, ...], metrics: Mapping[str, int], *, treatment: bool, trial: int=1, evaluators: Mapping[str, Evaluator] | None=None, facts: tuple[Fact, ...]=(), control: tuple[Fact, ...] | None=None) -> tuple[Outcome, tuple[str, ...]]",
     "explore": "async def explore(plan: Experiment, scenario: Scenario, *, target: str, operations: Mapping[str, Capability], variant: str='custom', depth: int=2, budget: int=256, stop: Callable[[], bool]=lambda: False, evaluators: Mapping[str, Evaluator] | None=None, interventions: Mapping[str, Intervention] | None=None, manifest: Mapping[str, str] | None=None, alone: Iterable[str]=(), progress: Callable[[int], None] | None=None) -> Exploration",
@@ -1223,6 +1250,7 @@
       "Tool",
       "Treatments",
       "Trial",
+      "Unchanged",
       "VariedCall",
       "Wiring",
       "attach",
@@ -1354,7 +1382,7 @@
       "export interface FactSlots { readonly subject?: number; readonly value?: number; readonly revision?: number; readonly actor?: number; readonly unit?: number; readonly source?: number; readonly complete?: boolean; readonly anchor?: number; readonly call?: number; }"
     ],
     "Fault": [
-      "export declare class Fault { readonly operation: string; readonly kind: string; readonly agent: string | null; readonly after: string | null; readonly invocation: number | null; readonly chance: number; readonly start: number; readonly end: number; readonly limit: number; readonly ms: number | null; readonly value: string | null; readonly domain: string | null; readonly until: string | null; constructor(operation: string, kind: string, agent?: string | null, after?: string | null, invocation?: number | null, chance?: number, start?: number, end?: number, limit?: number, ms?: number | null, value?: string | null, domain?: string | null, until?: string | null); static parse(item: unknown, custom?: ReadonlySet<string>, legacy?: boolean): Fault; document(): JsonObject; }"
+      "export declare class Fault { readonly operation: string; readonly kind: string; readonly agent: string | null; readonly after: string | null; readonly invocation: number | null; readonly chance: number; readonly start: number; readonly end: number; readonly limit: number; readonly ms: number | null; readonly value: string | null; readonly domain: string | null; readonly until: string | null; readonly calls: number | null; constructor(operation: string, kind: string, agent?: string | null, after?: string | null, invocation?: number | null, chance?: number, start?: number, end?: number, limit?: number, ms?: number | null, value?: string | null, domain?: string | null, until?: string | null, calls?: number | null); static parse(item: unknown, custom?: ReadonlySet<string>, legacy?: boolean): Fault; document(): JsonObject; }"
     ],
     "FaultContext": [
       "export declare class FaultContext { readonly fault: Fault; readonly trial: number; readonly rule: number; readonly call: number; readonly agent: string; readonly attempt: number; constructor(fault: Fault, trial: number, rule: number, call: number, agent: string, attempt?: number); }"
@@ -1420,7 +1448,7 @@
       "export interface PoolOptions { readonly bound?: number | null; readonly confidence?: number; }"
     ],
     "Port": [
-      "export declare class Port { constructor(session: Session); get operations(): ReadonlyMap<string, Capability>; read<T>(name: string, action: () => Promise<T>, options?: PortReadOptions<T>): Promise<T | string>; call<T>(name: string, action: () => Promise<T>, options?: PortOptions): Promise<T>; write<T>(name: string, action: () => Promise<Receipt<T>>, options?: PortOptions): Promise<T>; defect<E>(error: E): E; expose(attempt: number, rule: number, applied: boolean): void; note(name: string, options?: OperationOptions): void; }"
+      "export declare class Port { constructor(session: Session); get operations(): ReadonlyMap<string, Capability>; read<T>(name: string, action: () => Promise<T>, options?: PortReadOptions<T>): Promise<T | string>; call<T>(name: string, action: () => Promise<T>, options?: PortOptions): Promise<T>; write<T>(name: string, action: () => Promise<Receipt<T>>, options?: PortOptions): Promise<T>; member<T>(turn: number, index: number, count: number, work: () => Promise<T>, options?: { readonly signal?: AbortSignal | null; }): Promise<T>; defect<E>(error: E): E; expose(attempt: number, rule: number, applied: boolean): void; tryExpose(attempt: number, rule: number, applied: boolean): boolean; note(name: string, options?: OperationOptions): void; }"
     ],
     "PortOptions": [
       "export interface PortOptions extends OperationOptions { readonly offers?: Iterable<string>; readonly signal?: AbortSignal | null; }"
@@ -1471,7 +1499,7 @@
       "export interface RunOptions { readonly target: string; readonly operations: ReadonlyMap<string, Capability> | Readonly<Record<string, Capability>>; readonly variant?: string; readonly stop?: () => boolean; readonly evaluators?: ReadonlyMap<string, Evaluator> | Readonly<Record<string, Evaluator>>; readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>; readonly manifest?: Readonly<Record<string, string>>; readonly signal?: AbortSignal; }"
     ],
     "SDK_VERSION": [
-      "export declare const SDK_VERSION = \"1.19.0-preview\";"
+      "export declare const SDK_VERSION = \"1.20.0-preview\";"
     ],
     "Sampling": [
       "export type Sampling = \"scripted\" | \"independent\";"
@@ -1489,7 +1517,7 @@
       "export interface SearchSide { readonly variant: string; readonly depth: number; readonly budget: number; readonly control: Verdict; readonly complete: boolean; readonly verdict: Verdict; readonly candidates: number; readonly findings: number; }"
     ],
     "SearchedCall": [
-      "export declare class SearchedCall { readonly after: number; readonly operation: string; readonly agent: string; readonly invocation: number; readonly ordinal: number; readonly capability: Capability; readonly committed: boolean; readonly concurrent: boolean; readonly offers: readonly string[]; constructor(after: number, operation: string, agent: string, invocation: number, ordinal: number, capability: Capability, committed: boolean, concurrent: boolean, offers: readonly string[]); document(): JsonObject; }"
+      "export declare class SearchedCall { readonly after: number; readonly operation: string; readonly agent: string; readonly invocation: number; readonly ordinal: number; readonly capability: Capability; readonly committed: boolean; readonly concurrent: boolean; readonly offers: readonly string[]; readonly phase: Phase | null; constructor(after: number, operation: string, agent: string, invocation: number, ordinal: number, capability: Capability, committed: boolean, concurrent: boolean, offers: readonly string[], phase?: Phase | null); document(): JsonObject; }"
     ],
     "SemanticOptions": [
       "export interface SemanticOptions { readonly variant?: string; readonly scenario?: SemanticScenario; readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>; readonly stop?: () => boolean; readonly signal?: AbortSignal; }"
@@ -1510,7 +1538,7 @@
       "export interface SemanticSearchOptions { readonly variant?: string; readonly budget?: number; readonly stop?: () => boolean; readonly signal?: AbortSignal; }"
     ],
     "Session": [
-      "export declare class Session { constructor(plan: Experiment, registered: ReadonlyMap<string, Capability>, trial: number, enabled: boolean, stopRequested: () => boolean, interventions: ReadonlyMap<string, Intervention>); get signal(): AbortSignal; get treatment(): boolean; get attempt(): number | null; get number(): number; get seed(): number; get clock(): Clock; get operations(): ReadonlyMap<string, Capability>; spawn<T>(work: () => Promise<T>): Promise<T>; gather<T>(...works: Array<() => Promise<T>>): Promise<T[]>; stop(): never; expose(attempt: number, rule: number, applied: boolean): void; mark(name: string, options?: OperationOptions): void; note(name: string, options?: OperationOptions): void; observe(fact: Fact): void; read<T>(name: string, action: () => Promise<T>, options?: ReadOptions<T>): Promise<T | string>; call<T>(name: string, action: () => Promise<T>, options?: OperationOptions): Promise<T>; write<T>(name: string, action: () => Promise<Receipt<T>>, options?: OperationOptions): Promise<T>; instrument<A extends unknown[], T>(name: string, fn: (...args: A) => Promise<T>, options?: OperationOptions): (...args: A) => Promise<T>; }"
+      "export declare class Session { constructor(plan: Experiment, registered: ReadonlyMap<string, Capability>, trial: number, enabled: boolean, stopRequested: () => boolean, interventions: ReadonlyMap<string, Intervention>); get signal(): AbortSignal; get treatment(): boolean; get attempt(): number | null; get number(): number; get seed(): number; get clock(): Clock; get operations(): ReadonlyMap<string, Capability>; spawn<T>(work: () => Promise<T>): Promise<T>; gather<T>(...works: Array<() => Promise<T>>): Promise<T[]>; stop(): never; expose(attempt: number, rule: number, applied: boolean): void; mark(name: string, options?: OperationOptions): void; note(name: string, options?: OperationOptions): void; observe(fact: Fact): void; read<T>(name: string, action: () => Promise<T>, options?: ReadOptions<T>): Promise<T | string>; call<T>(name: string, action: () => Promise<T>, options?: OperationOptions): Promise<T>; write<T>(name: string, action: () => Promise<Receipt<T>>, options?: OperationOptions): Promise<T>; instrument<A extends unknown[], T>(name: string, fn: (...args: A) => Promise<T>, options?: OperationOptions): (...args: A) => Promise<T>; settle(): Promise<void>; }"
     ],
     "SimLedger": [
       "export declare class SimLedger { constructor(session: Session, options?: SimLedgerOptions); get revision(): number; committed(key: string | null): boolean; post(name: string, options: PostOptions): Promise<Entry>; reverse(name: string, entryId: number, { agent }?: OperationOptions): Promise<Entry>; seal(): void; replica(lagMs: number): ReplicaView; }"
@@ -1532,6 +1560,9 @@
     ],
     "Trial": [
       "export declare class Trial { readonly trial: number; readonly arm: Arm; readonly outcome: Outcome; readonly issues: readonly string[]; readonly metrics: Metrics; readonly events: readonly Event[]; readonly error: unknown; readonly facts: readonly Fact[]; readonly decisions: readonly Decision[]; constructor(trial: number, arm: Arm, outcome: Outcome, issues: readonly string[], metrics: Metrics, events: readonly Event[], error?: unknown, facts?: readonly Fact[], decisions?: readonly Decision[]); }"
+    ],
+    "Unchanged": [
+      "export declare class Unchanged extends Error { name: string; constructor(); }"
     ],
     "V1_RECORD_LIMIT": [
       "export declare const V1_RECORD_LIMIT: number;"
@@ -1606,7 +1637,7 @@
       "export declare function exploreSemantic(data: Uint8Array, options?: SemanticSearchOptions): Promise<SemanticSearch>;"
     ],
     "fetch.FaultFetchOptions": [
-      "export interface FaultFetchOptions { readonly operation?: string; readonly agent?: string; readonly errorNote?: string; readonly proposal?: ProposalSwap; }"
+      "export interface FaultFetchOptions { readonly operation?: string; readonly agent?: string; readonly errorNote?: string; readonly proposal?: ProposalSwap; readonly retryAfter?: boolean; }"
     ],
     "fetch.Fetch": [
       "export type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;"

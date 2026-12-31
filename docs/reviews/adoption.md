@@ -111,3 +111,43 @@ python scripts/qualify.py --quick
 ```
 
 **Next acceptance test.** `v3alpha1` stage searches in the attach harness, so that `compare-search` gates reference application A from its naive to its guarded policy.
+
+## Item 2: reference application B, purchase approval (#91)
+
+**Decisions.**
+- [`reference/approval`](../../reference/approval) is a buyer, an approver and a reservation service in Python, C# and TypeScript, none of which imports Perturb. The tests wrap the five tools in Perturb operations (three reads, two writes) and, inside each write, report what the service's append-only ledger gained as facts, in tens of minor units, so every fact names the call that posted it.
+- The checks are the operators that exist: `permits` over budget, debit and credit units per cost center, `count` of reservations per request, and `reconciled` of debits to `reserve`. No new operator was needed.
+- The stale balance is a `replace` on the second balance read with the label `opening`; the host's replacement returns the balance it read when the arm began. A settlement in the application reverses an overdraft, as a nightly settlement does, which is what lets the issue's negative control pass: the final balance is 30 whichever approver ran.
+- TypeScript runs from its sources through Node.js type stripping, so the application has no build and no package of its own; `tsc` checks it against the built package's types.
+
+**Measured.** The three languages print the same three summaries ([`expected`](../../reference/approval/expected)):
+
+| Definition | `naive` | `guarded` | `enforced` |
+|---|---|---|---|
+| `approval` | violation: gross 140, `exhausted` and `excess` | violation: gross 140, `exhausted` and `excess` | passed: 70 once |
+| `approval-loss` | violation: gross 140 | passed: 70 once | passed: 70 once |
+| `approval-v1` | passed: balance 30, gross 140 | passed: balance 30, gross 140 | passed |
+
+The nine runs write the same `run.json`, `stats.json`, `junit.xml` and `report.html` in the three languages apart from the manifest, and the three command lines replay each of the 27 records to its verdict's exit code (81 replays). The Python and TypeScript suites each take under a second.
+
+**Found.**
+- Two mutants survive these definitions and are not controls: the enforced approver reserving under a random key instead of the request's alias, and its reservation skipping the budget check. Within one approval, every retry reuses the first attempt's key unless the policy changes it, so the alias and the atomic check matter only across approvals, which no definition here runs.
+- A C# control that drops the desk's settlement left the constructor's `tools` unread, which the compiler refuses; the control keeps the parameter read.
+- Since #78 a `v3alpha1` fact names its call, and the proposal adapter test that compares a `v2` run's facts with a `v3alpha1` run's failed all 26 cases in CI; it now drops the call before comparing.
+
+**Negative controls.** 21 mutation controls, 7 per language, each run on the workstation and caught: the service's key lookup, its budget check and its settlement's stop; the guarded approver's balance check; the new key of a naive or guarded retry; the pending decision that the status settles; and the desk's settlement.
+
+**Open risks.**
+- One purchase per arm. Two requests that race for one budget, which the enforced service's atomic check is for, wait for concurrent tasks in virtual time ([#81](https://github.com/yoichiozaki/perturb/issues/81)).
+- The approver is code, not a model: the policies are its branches, not prompts.
+
+**Commands.**
+
+```sh
+python -m pytest -q reference/approval/python/tests    # with PYTHONPATH=python;reference/approval/python;reference/approval/python/tests
+dotnet test reference/approval/dotnet/PurchaseApproval.Tests
+node --test reference/approval/typescript/test/approval.test.ts   # after npm run build --prefix typescript
+python reference/approval/check.py                     # after building the Release CLI and the TypeScript package
+```
+
+**Next acceptance test.** Brownfield measurement: attach an agent written without Perturb in mind, and report the lines added, the time to the first finding and what its ordinary tests missed.

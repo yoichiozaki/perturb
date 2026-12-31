@@ -56,9 +56,9 @@ jobs:
     name: qualify (${{ matrix.os }}, ${{ matrix.job }})
     strategy:
       fail-fast: false
-      # The jobs of scripts/qualify.py, which together run every gate: mutations-typescript-1 and -2,
-      # adapter-hosts-1 and -2, mutations-dotnet-1 to -4, adapter-mutations, compare, checks, adapter-tests
-      # and mutations-python;
+      # The jobs of scripts/qualify.py, which together run every gate: mutations-typescript-1 to -3,
+      # mutations-python-1 to -4, adapter-hosts-1 and -2, mutations-dotnet-1 to -4, adapter-mutations,
+      # compare, checks and adapter-tests;
       # the hosts job below then checks the host shards' records together. On macOS the same jobs run as
       # qualify.py's groups, whose first gathers the host shards itself. scripts/workflows.py requires
       # scope.py's full matrix to hold every job on every system exactly once. Run as one job, the Windows
@@ -89,7 +89,7 @@ jobs:
           dotnet-version: '10.0.x'
           # The Python and TypeScript mutations restore nothing, and saving a cache folder that does not exist
           # fails the job.
-          cache: ${{ matrix.job != 'mutations-python' && !startsWith(matrix.job, 'mutations-typescript') }}
+          cache: ${{ !startsWith(matrix.job, 'mutations-python') && !startsWith(matrix.job, 'mutations-typescript') }}
           cache-dependency-path: '**/packages.lock.json'
       # Only checks, compare, adapter-tests and the TypeScript mutation shards build the TypeScript engine. npm ci
       # checks each package's integrity hash.

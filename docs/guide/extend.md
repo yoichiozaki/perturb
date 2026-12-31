@@ -21,7 +21,8 @@ An adapter turns a framework's traffic into operations. Build it on a `Port`, th
 
 - `offers`, the custom kinds it can apply at a call, so `explore` tries them there. A kind no handler is registered for is dropped.
 - `defect(error)` / `Defect(error)`, which ends the arm as Infrastructure Error even if the framework swallows the exception. Raise or throw what it returns. A summary names that exception by its type only, since its message can quote the wire ([ADR 0050](../adr/0050-what-a-record-and-a-summary-keep.md)); the row's error keeps it.
-- `expose(attempt, rule, applied)` / `Expose(...)`, its report of what a continued effect did ([above](attempts.md#a-fault-that-changed-nothing)).
+- `expose(attempt, rule, applied)` / `Expose(...)`, its report of what a continued effect did ([above](attempts.md#a-fault-that-changed-nothing)), and `try_expose` / `TryExpose` / `tryExpose` for a report that can come after the arm ended, such as when the client reads a body: it reports nothing and returns false once the arm has ended or while it stops ([ADR 0072](../adr/0072-a-cut-the-client-never-read.md)).
+- `member(turn, index, count, work)` / `MemberAsync(...)`, which runs a tool call that the framework runs at once with the other calls of its model answer, so the answer's calls are one gather ([parallel tool calls](scenarios.md#tool-calls-a-framework-runs-at-once)).
 - In C#, the request's own `CancellationToken`, and `Port.Interrupted(error, token)` to leave a cancelled or stopped request's effects unknown. In TypeScript, the request's own `AbortSignal` as `signal` in `PortOptions` and `PortReadOptions`: an aborted request is refused before its call is counted, and its delays, deferrals and custom handlers stop waiting when it aborts. The shipped `fetch`, MCP and A2A wrappers pass the signal of the request they wrap. In Python, cancellation and the arm's stop derive from `BaseException`, so `except Exception` never sees them.
 
 ```python

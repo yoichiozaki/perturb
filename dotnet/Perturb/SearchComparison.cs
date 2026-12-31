@@ -272,7 +272,7 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
 
     private static HashSet<string> Set(IEnumerable<Fault> faults) => faults
         .Select(f => $"{f.Operation}\u0000{f.Kind}\u0000{f.Agent}\u0000{f.Invocation}\u0000{f.Ms}\u0000{f.Value}" +
-            $"\u0000{f.Start}\u0000{f.Limit}\u0000{f.Domain}\u0000{f.Until}")
+            $"\u0000{f.Start}\u0000{f.Limit}\u0000{f.Domain}\u0000{f.Until}\u0000{f.Calls}")
         .ToHashSet(StringComparer.Ordinal);
 
     private static string Key(IEnumerable<Fault> faults) => string.Join('\u0001', Set(faults).Order(StringComparer.Ordinal));

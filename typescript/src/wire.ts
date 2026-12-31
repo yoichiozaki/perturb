@@ -254,6 +254,42 @@ export const BODILESS: ReadonlySet<number> = new Set([204, 205, 304]);
 
 export const DROPPED: ReadonlySet<string> = new Set(["content-length", "content-encoding", "transfer-encoding"]);
 
+// The fields that belong to one connection (RFC 9110, section 7.6.1, and the
+// hop-by-hop fields of RFC 2616, section 13.5.1), and the length, which a
+// copy's body states again.
+const HOP: ReadonlySet<string> = new Set([
+  "connection",
+  "content-length",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+]);
+
+/**
+ * The fields of a copy of a request, for the completion of a late write (ADR
+ * 0064): the request's fields without those that belong to one connection or
+ * that its Connection field names. The client stopped waiting for the request
+ * long ago, so the copy goes apart from the exchange that the client ended.
+ */
+export function detached(headers: Headers): Headers {
+  const named = new Set(
+    (headers.get("connection") ?? "")
+      .split(",")
+      .map((token) => token.trim().toLowerCase())
+      .filter((token) => token !== ""),
+  );
+  const copy = new Headers();
+  for (const [name, value] of headers) {
+    if (!HOP.has(name) && !named.has(name)) copy.append(name, value);
+  }
+  return copy;
+}
+
 /** The response, read whole and readable again by the client. */
 export async function whole(response: Response): Promise<Response> {
   const body = new Uint8Array(await response.arrayBuffer());

@@ -72,7 +72,7 @@ async def scenario(session: Session) -> dict[str, int]:
     return {"refunds": len(ledger)}
 ```
 
-- `session.read(name, fn)`, `session.write(name, fn)` and `session.call(name, fn)` run one invocation of an operation. `fn` is a coroutine function with no arguments. For `write`, `fn` returns `Receipt(value, committed)`, and `committed` must reflect a real change, because `response_loss` fires only after a committed write; a `v3alpha1` definition also accepts [`Receipt.unknown(value)`](attempts.md#name-the-attempt-opt-in-v3alpha1) when the host cannot tell. A `replace` fault makes `read` return the fault's label instead of calling `fn`; with `read(name, fn, replacement=f)` it returns `f(label)`, so the host can turn a label such as `stale` into a realistic but wrong value. A `replacement` that raises ends the arm as Infrastructure Error, even if the exception is caught.
+- `session.read(name, fn)`, `session.write(name, fn)` and `session.call(name, fn)` run one invocation of an operation. `fn` is a coroutine function with no arguments. For `write`, `fn` returns `Receipt(value, committed)`, and `committed` must reflect a real change, because `response_loss` fires only after a committed write; a `v3alpha1` definition also accepts [`Receipt.unknown(value)`](attempts.md#name-the-attempt-opt-in-v3alpha1) when the host cannot tell. A `replace` fault makes `read` return the fault's label instead of calling `fn`; with `read(name, fn, replacement=f)` it returns `f(label)`, so the host can turn a label such as `stale` into a realistic but wrong value. A `replacement` whose value would equal what `fn` returns raises `perturb.Unchanged()`: in a `perturb.dev/v3alpha1` arm `read` then calls `fn` and records the `replace` as ineffective, so the treatment is Not Exercised rather than passed, and in `v1` the arm ends as Infrastructure Error ([ADR 0073](../adr/0073-a-replacement-that-changed-nothing.md)). A `replacement` that raises anything else ends the arm as Infrastructure Error, even if the exception is caught.
 - `@session.instrument(name)` decorates an async function as a `call` operation.
 - One arm runs one operation at a time. Concurrent operations wait for each other; outside a gather they go in the order they arrive.
 - An armed fault raises `Injected`, with `kind` set to the fault kind. Catch it where your application would handle a dependency failure.
@@ -222,6 +222,20 @@ await trial.GatherAsync(ct => Add("tea", ct), ct => Add("milk", ct));
 - Members must not wait on each other outside operations: a member cannot run until the others wait for an operation, so such a wait never ends, and the deadline aborts the arm.
 
 The built-in `cart` scenario and [`experiments/cart.json`](../../experiments/cart.json) are a complete example: the broken agent saves blindly and loses an item; the fixed agent saves only if the cart is still the version it loaded and otherwise loads again. [ADR 0011](../adr/0011-concurrent-calls.md) records the design.
+
+### Tool calls a framework runs at once
+
+A framework runs the tool calls of one model answer at once, each in a task of its own, so an adapter cannot hand them to a gather. It runs each call through its port instead ([ADR 0067](../adr/0067-parallel-tool-calls.md)):
+
+```python
+await port.member(turn, index, count, lambda: port.write("hold", hold))
+```
+
+```csharp
+await port.MemberAsync(turn, index, count, ct => port.WriteAsync("hold", Hold, cancellationToken: ct));
+```
+
+`turn` numbers the model's answers from 0, and `index` is the call's place among the `count` calls of the answer that the adapter routes. The calls of one turn wait for each other and then run as the members of one gather, in index order, so the rules above apply and their calls record `gather`. A call runs alone when its count is 1, when no other call of its answer arrives within a quiet period (two event-loop turns in Python and TypeScript, 100 ms in C#), when it arrives after its answer started, or when it is made inside a gather member. A turn, index or count out of range, a count that differs between the calls of one turn, and an index that arrives twice end the arm as Infrastructure Error. The Agent Framework adapter in Python and `wiring.Chat` in C# do this for you. The built-in target `parallel` and [`experiments/parallel/hold.json`](../../experiments/parallel/hold.json) show a hold that oversells when the first of two calls waits for the other.
 
 ## Deadline and stop
 

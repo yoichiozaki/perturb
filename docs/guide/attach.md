@@ -35,6 +35,8 @@ How the factory wires the agent:
 
 `wiring.discovering` is true while the harness builds the agent to find its tools; there is no session then, and the wired dependencies pass through. In every arm `wiring.faulted(operation)` is true and the adapters wrap their seams. In C#, discovery sends one request, which the chat client stops before it reaches the model. A tool that the agent did not offer during discovery ends any arm that calls it as Infrastructure Error.
 
+When the model asks for several tool calls in one answer and the framework runs them at once, the Agent Framework adapter and `wiring.Chat(client, c => c.AllowConcurrentInvocation = true)` run them as one gather in the model's order, so a search can make one call wait for the others with `defer` ([ADR 0067](../adr/0067-parallel-tool-calls.md)). `capabilities()` says whether the adapter groups them, and a script can answer with several calls: `[ToolCall("release", {"order": 2}), ToolCall("hold", {"order": 1})]`, or an array of `ToolCall` in C#.
+
 A tool that another agent of the host calls, such as a billing agent's `charge`, names it: `wire_tools(wiring, functions, agent="billing")` or `wiring.Tool("charge", call, agent: "billing")`, or `Tool(..., agent="billing")` for an adapter of your own ([ADR 0056](../adr/0056-harness-cases.md)). Its calls are recorded under that agent, so a fault names that agent's call; `capabilities()` shows `by billing` beside the tool, and a finding's trigger says `response_loss on charge #1 by billing`. The name is a label, like an operation's.
 
 ## Explore and reproduce
@@ -118,6 +120,8 @@ refund main to broken: violation; 1 new, 0 persisting, 0 moved, 0 masked, 0 unse
   new finding-1: response_loss on issue_refund #1 by refunds (before: passed): check-1
 perturb-gate/changes
 ```
+
+The agents on a framework call their model through the model seam, so the search also asks for the refund twice in one model answer (`repeated_call`), and the framework runs both calls before the model can check anything. Their main variant's refund is idempotent, as a payment service's is under an idempotency key, and the broken one's gate prints a second new finding first: `new finding-1: repeated_call on model #2 by refunds`, then `new finding-2: response_loss on issue_refund #1 by refunds`.
 
 The TypeScript host comes with the TypeScript harness ([#89](https://github.com/yoichiozaki/perturb/issues/89)).
 

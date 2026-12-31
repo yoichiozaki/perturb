@@ -376,6 +376,22 @@ public sealed class HarnessTests
     }
 
     [Fact]
+    public async Task TheHarnessSettlesALateChargeBeforeTheRulesMeasure()
+    {
+        // The charge times out and its request is still held when the agent ends; the harness completes it before
+        // measuring, so the goal sees the charge.
+        var late = new Fault("charge", "late") { Calls = 3 };
+        var result = await Build(retries: false).RunAsync("Charge order o-1", [late]);
+        result.AssertPassed();
+        var treatment = result.Run.Results[1];
+        var kinds = treatment.Events.Select(e => e.Kind).ToList();
+        Assert.Equal(["complete", "commit"], kinds[^2..]);
+        Assert.Equal("applied", treatment.Events[kinds.IndexOf("inject")].Exposure);
+        // The retrying clerk charges again before the held request completes.
+        Assert.Equal("violation", (await Build().RunAsync("Charge order o-1", [late])).Verdict);
+    }
+
+    [Fact]
     public async Task ASeamIsTriedOnlyAloneWhileTheToolsCombine()
     {
         var found = await Build(retries: false, seam: true).ExploreAsync("Charge order o-1");

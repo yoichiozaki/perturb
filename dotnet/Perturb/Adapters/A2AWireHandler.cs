@@ -49,14 +49,21 @@ namespace Perturb.Adapters;
 /// every event of a stream being one, nested at most 64 arrays and objects deep; an id in it that is not a non-empty
 /// string of Unicode text is skipped. It is ineffective, and the agent's answer reaches the client unchanged, when the
 /// message was not sent, the agent answered anything else, or a later rule or the exchange ended the call. A streaming
-/// message gets either failed task as a stream of one event.
-/// <para>The handler keeps each task that it answered as failed, so that the agent's answers about it agree with the
+/// message gets either failed task as a stream of one event. <c>task_canceled</c> and <c>task_input_required</c>,
+/// enabled by <see cref="Faults"/> too, act as <c>task_failed_after_commit</c> does but answer the agent's own task in
+/// <c>TASK_STATE_CANCELED</c> or <c>TASK_STATE_INPUT_REQUIRED</c>, whose status message says
+/// <c>Perturb injected &lt;kind&gt;</c>.
+/// <para>The handler keeps each task that a fault answered, so that the agent's answers about it agree with the
 /// fault. A <c>GetTask</c>, <c>CancelTask</c> or <c>SubscribeToTask</c> request of protocol 1.0 for that task id, to
-/// the same agent, is not sent and is answered as the A2A Python SDK's server answers about a failed task:
-/// <c>GetTask</c> with the task, without its history when the request's <c>historyLength</c> is 0; <c>CancelTask</c>
-/// with the JSON-RPC error -32002, <c>Task cannot be canceled</c>; and <c>SubscribeToTask</c> with the JSON-RPC error
-/// -32004, <c>Task &lt;id&gt; is in terminal state: TASK_STATE_FAILED</c>. These answers are not invocations and record
-/// nothing. A <c>GetTask</c> whose
+/// the same agent, is not sent and is answered as the A2A Python SDK's server answers about a task in that state:
+/// <c>GetTask</c> with the task, without its history when the request's <c>historyLength</c> is 0. For a failed or
+/// canceled task, which is terminal, <c>CancelTask</c> gets the JSON-RPC error -32002, <c>Task cannot be
+/// canceled</c>, and <c>SubscribeToTask</c> the JSON-RPC error -32004, <c>Task &lt;id&gt; is in terminal state:
+/// &lt;state&gt;</c>. For a task that requires input, <c>CancelTask</c> gets the task in <c>TASK_STATE_CANCELED</c>,
+/// as the SDK's server answers when the agent cancels it without a message: the status message moves to the end of
+/// the history and the status has none. The task stays canceled from then on. <c>SubscribeToTask</c> gets a stream of
+/// one event, the task, which ends there, where the SDK's server keeps it open for updates that a fault never makes.
+/// These answers are not invocations and record nothing. A <c>GetTask</c> whose
 /// <c>historyLength</c> is not an integer from 0 to 2^31 - 1, and a request read as a message request would not be,
 /// passes to the agent.</para>
 /// </remarks>
@@ -64,9 +71,25 @@ public sealed class A2AWireHandler : DelegatingHandler
 {
     private const string TaskFailed = "task_failed";
     private const string AfterCommit = "task_failed_after_commit";
+    private const string Canceled = "task_canceled";
+    private const string Input = "task_input_required";
     private const string Streaming = "SendStreamingMessage";
+    private const string Subscribe = "SubscribeToTask";
 
-    private static readonly FrozenSet<string> Offers = FrozenSet.Create(StringComparer.Ordinal, TaskFailed, AfterCommit);
+    // The state of a task that waits for input, and the state that canceling it gives.
+    private const string Waiting = "TASK_STATE_INPUT_REQUIRED";
+    private const string Ended = "TASK_STATE_CANCELED";
+
+    // The state of the agent's own task that each kind acting after the agent answered gives it.
+    private static readonly FrozenDictionary<string, string> States = new Dictionary<string, string>
+    {
+        [AfterCommit] = "TASK_STATE_FAILED",
+        [Canceled] = "TASK_STATE_CANCELED",
+        [Input] = "TASK_STATE_INPUT_REQUIRED",
+    }.ToFrozenDictionary(StringComparer.Ordinal);
+
+    private static readonly FrozenSet<string> Offers =
+        FrozenSet.Create(StringComparer.Ordinal, TaskFailed, AfterCommit, Canceled, Input);
     private static readonly FrozenSet<string> Sends = FrozenSet.Create(StringComparer.Ordinal, "SendMessage", Streaming);
     private static readonly FrozenSet<string> Legacy = FrozenSet.Create(StringComparer.Ordinal, "message/send", "message/stream");
 
@@ -78,25 +101,30 @@ public sealed class A2AWireHandler : DelegatingHandler
     private static readonly (string Key, string Field)[] Named =
         [("task", "id"), ("message", "taskId"), ("statusUpdate", "taskId"), ("artifactUpdate", "taskId")];
 
-    // The message in flight in this async flow. The task_failed handlers check it; task_failed_after_commit marks it
-    // with the injection's attempt and rule, and the handler answers it after the remote agent has.
+    // The message in flight in this async flow. The task_failed handlers check it; the kinds that act after the agent
+    // answered mark it with the injection's attempt and rule and the state they give the task, and the handler answers
+    // it after the remote agent has.
     private sealed class Call(string operation)
     {
         public string Operation { get; } = operation;
 
         public (int Attempt, int Rule)? After { get; set; }
 
+        public string State { get; set; } = "";
+
         public bool Sent { get; set; }
     }
 
     private static readonly AsyncLocal<Call?> Calling = new();
 
-    /// <summary>Pass to the <see cref="Runner"/>, with any others, to enable <c>task_failed</c> and
-    /// <c>task_failed_after_commit</c>.</summary>
+    /// <summary>Pass to the <see cref="Runner"/>, with any others, to enable <c>task_failed</c>,
+    /// <c>task_failed_after_commit</c>, <c>task_canceled</c> and <c>task_input_required</c>.</summary>
     public static IReadOnlyDictionary<string, FaultHandler> Faults { get; } = new Dictionary<string, FaultHandler>
     {
         [TaskFailed] = FailTask,
-        [AfterCommit] = FaultPhases.Phased(FaultPhase.Response, FailAfterCommit),
+        [AfterCommit] = After(AfterCommit),
+        [Canceled] = After(Canceled),
+        [Input] = After(Input),
     };
 
     private readonly Port port;
@@ -105,8 +133,8 @@ public sealed class A2AWireHandler : DelegatingHandler
     private readonly IReadOnlyDictionary<string, Func<string, JsonElement, JsonNode?>> fixtures;
     private readonly string agent;
 
-    // The tasks answered as failed, by agent and task id.
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Endpoint, string Task), JsonObject> failed =
+    // The tasks that a fault answered, by agent and task id.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Endpoint, string Task), JsonObject> tasks =
         new();
 
     /// <summary>
@@ -172,9 +200,22 @@ public sealed class A2AWireHandler : DelegatingHandler
             !endpoints.TryGetValue(endpoint, out var name))
             return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         if (await TaskRequestAsync(request, cancellationToken).ConfigureAwait(false) is { } asked)
-            return failed.TryGetValue((endpoint, asked.Task), out var task)
-                ? About(request, asked.Id, asked.Method, task, asked.History)
-                : await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        {
+            if (!tasks.TryGetValue((endpoint, asked.Task), out var task))
+                return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            if (asked.Method == "CancelTask" && (string?)task["status"]!["state"] == Waiting)
+            {
+                // As the SDK's server cancels a waiting task whose executor cancels it without a message.
+                var canceled = (JsonObject)task.DeepClone();
+                var status = canceled["status"]!.AsObject();
+                var history = canceled["history"]!.AsArray();
+                history.Add(status["message"]!.DeepClone());
+                canceled["status"] = new JsonObject { ["state"] = Ended };
+                tasks[(endpoint, asked.Task)] = canceled;
+                return Reply(request, asked.Id, asked.Method, (JsonObject)canceled.DeepClone());
+            }
+            return About(request, asked.Id, asked.Method, task, asked.History);
+        }
         var found = await MessageAsync(request, cancellationToken).ConfigureAwait(false);
         if (found is null) return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         var (id, method, message, shape) = found.Value;
@@ -199,8 +240,8 @@ public sealed class A2AWireHandler : DelegatingHandler
             }
             catch (Exception error) when (flight.After is { } after && !Port.Interrupted(error, cancellationToken))
             {
-                // A later rule or the exchange ended the call before the failed task. A stop or a cancellation leaves
-                // it unknown.
+                // A later rule or the exchange ended the call before the task in its new state. A stop or a
+                // cancellation leaves it unknown.
                 port.Expose(after.Attempt, after.Rule, false);
                 throw;
             }
@@ -217,7 +258,7 @@ public sealed class A2AWireHandler : DelegatingHandler
         }
         catch (InjectedFault fault) when (fault.Kind == TaskFailed)
         {
-            var result = Failed(message, TaskFailed);
+            var result = TaskResult(message, TaskFailed, "TASK_STATE_FAILED");
             var reply = Reply(request, id, method, result);
             Remember(endpoint, result);
             return reply;
@@ -243,7 +284,7 @@ public sealed class A2AWireHandler : DelegatingHandler
             port.Expose(reported.Attempt, reported.Rule, false);
             return response;
         }
-        var answered = Failed(message, AfterCommit, remote.Task, remote.Context);
+        var answered = TaskResult(message, flight.State, States[flight.State], remote.Task, remote.Context);
         var replaced = Reply(request, id, method, answered);
         Remember(endpoint, answered);
         port.Expose(reported.Attempt, reported.Rule, true);
@@ -275,20 +316,32 @@ public sealed class A2AWireHandler : DelegatingHandler
             case OperationKind.Write:
                 var probe = commits[name];
                 HttpResponseMessage? captured = null;
+                // Set once the call ended. A late injection's message is sent after that, when the client stopped
+                // waiting and may have disposed its request, so it goes as a copy taken now.
+                var ended = false;
+                var copy = await DetachedAsync(request, cancellationToken).ConfigureAwait(false);
                 try
                 {
                     var result = await port.WriteAsync(name, async token =>
                     {
+                        var held = ended;
                         var before = await ObserveAsync(probe, token).ConfigureAwait(false);
                         HttpResponseMessage response;
-                        try { response = await Send(token).ConfigureAwait(false); }
+                        try
+                        {
+                            response = held
+                                ? await CompleteAsync(copy, token).ConfigureAwait(false)
+                                : await Send(token).ConfigureAwait(false);
+                        }
                         catch (Exception error) when (error is not ExperimentStoppedException &&
                             !(error is OperationCanceledException && token.IsCancellationRequested))
                         {
                             return Receipt<HttpResponseMessage>.Failed(error,
                                 await SettledAsync(probe, before, token).ConfigureAwait(false));
                         }
-                        captured = response;
+                        // Nobody receives a completion's answer.
+                        if (held) response.Dispose();
+                        else captured = response;
                         var after = await ObserveAsync(probe, token).ConfigureAwait(false);
                         bool committed;
                         try { committed = !Equals(before, after); }
@@ -300,6 +353,7 @@ public sealed class A2AWireHandler : DelegatingHandler
                 }
                 finally
                 {
+                    ended = true;
                     captured?.Dispose();
                 }
             case OperationKind.Read:
@@ -310,6 +364,24 @@ public sealed class A2AWireHandler : DelegatingHandler
             default:
                 return await port.CallAsync(name, Send, agent, Offers, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    // A message that a late injection held, sent after its call ended (ADR 0064): a copy, through the inner handler,
+    // read whole.
+    private async Task<HttpResponseMessage> CompleteAsync(Func<HttpRequestMessage> copy, CancellationToken token)
+    {
+        using var request = copy();
+        var response = await base.SendAsync(request, token).ConfigureAwait(false);
+        try
+        {
+            await response.Content.LoadIntoBufferAsync(token).ConfigureAwait(false);
+        }
+        catch
+        {
+            response.Dispose();
+            throw;
+        }
+        return response;
     }
 
     private async ValueTask<object?> ObserveAsync(Func<CancellationToken, ValueTask<object?>> probe,
@@ -327,11 +399,13 @@ public sealed class A2AWireHandler : DelegatingHandler
         return ValueTask.FromResult(FaultEffect.Fail);
     }
 
-    private static ValueTask<FaultEffect> FailAfterCommit(FaultContext context, CancellationToken cancellationToken)
+    private static FaultHandler After(string kind) => FaultPhases.Phased(FaultPhase.Response, (context, _) =>
     {
-        Flight(context, AfterCommit).After = (context.Attempt, context.Rule);
+        var flight = Flight(context, kind);
+        flight.After = (context.Attempt, context.Rule);
+        flight.State = kind;
         return ValueTask.FromResult(FaultEffect.Continue);
-    }
+    });
 
     private static Call Flight(FaultContext context, string kind)
     {
@@ -377,7 +451,7 @@ public sealed class A2AWireHandler : DelegatingHandler
     private void Remember(string endpoint, JsonObject result)
     {
         var task = (JsonObject)result["task"]!.DeepClone();
-        failed[(endpoint, (string)task["id"]!)] = task;
+        tasks[(endpoint, (string)task["id"]!)] = task;
     }
 
     // The id, method, task id and history length of a request about a task, or null. Its JSON-RPC id must be one that
@@ -399,17 +473,24 @@ public sealed class A2AWireHandler : DelegatingHandler
             : null;
     }
 
-    // What the A2A Python SDK's server answers about a failed task. GetTask gets the task, without its history, which
-    // holds one message, when historyLength is 0; the others get the SDK's errors without their ErrorInfo data.
+    // What the A2A Python SDK's server answers about a task that a fault answered, other than the cancellation of one
+    // that requires input. GetTask gets the task, without its history, which holds one message, when historyLength is
+    // 0. A subscription to a task that requires input gets the task as a stream of one event; about a terminal task,
+    // the others get the SDK's errors without their ErrorInfo data.
     private static HttpResponseMessage About(HttpRequestMessage request, JsonElement id, string method, JsonObject task,
         int? history)
     {
+        var state = (string)task["status"]!["state"]!;
         var reply = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = Node(id) };
         if (method == "GetTask")
         {
             var result = (JsonObject)task.DeepClone();
             if (history == 0) result.Remove("history");
             reply["result"] = result;
+        }
+        else if (method == Subscribe && state == Waiting)
+        {
+            return Reply(request, id, method, new JsonObject { ["task"] = task.DeepClone() });
         }
         else
         {
@@ -418,7 +499,7 @@ public sealed class A2AWireHandler : DelegatingHandler
                 : new JsonObject
                 {
                     ["code"] = -32004,
-                    ["message"] = $"Task {(string)task["id"]!} is in terminal state: TASK_STATE_FAILED",
+                    ["message"] = $"Task {(string)task["id"]!} is in terminal state: {state}",
                 };
         }
         return new HttpResponseMessage(HttpStatusCode.OK)
@@ -464,9 +545,10 @@ public sealed class A2AWireHandler : DelegatingHandler
         return new JsonObject { ["message"] = reply };
     }
 
-    // The result of a task that the agent failed: the agent's own task, else the message's, else a new one, with the
-    // message in its history.
-    private static JsonObject Failed(JsonElement message, string kind, string? task = null, string? context = null)
+    // The result of a task that the agent left in the state: the agent's own task, else the message's, else a new one,
+    // with the message in its history.
+    private static JsonObject TaskResult(JsonElement message, string kind, string state, string? task = null,
+        string? context = null)
     {
         task ??= Text(message, "taskId") ?? NewId();
         context ??= Text(message, "contextId") ?? NewId();
@@ -481,7 +563,7 @@ public sealed class A2AWireHandler : DelegatingHandler
                 ["contextId"] = context,
                 ["status"] = new JsonObject
                 {
-                    ["state"] = "TASK_STATE_FAILED",
+                    ["state"] = state,
                     ["message"] = new JsonObject
                     {
                         ["messageId"] = NewId(),
@@ -563,7 +645,7 @@ public sealed class A2AWireHandler : DelegatingHandler
         return (task, context);
     }
 
-    // A JSON-RPC response with the result: a stream of one event for a streaming message.
+    // A JSON-RPC response with the result: a stream of one event for a streaming message or a subscription.
     private static HttpResponseMessage Reply(HttpRequestMessage request, JsonElement id, string method, JsonObject result)
     {
         var envelope = new JsonObject
@@ -575,7 +657,7 @@ public sealed class A2AWireHandler : DelegatingHandler
         return new HttpResponseMessage(HttpStatusCode.OK)
         {
             RequestMessage = request,
-            Content = method == Streaming
+            Content = method is Streaming or Subscribe
                 ? new StringContent($"data: {envelope}\n\n", Encoding.UTF8, "text/event-stream")
                 : new StringContent(envelope, Encoding.UTF8, "application/json"),
         };

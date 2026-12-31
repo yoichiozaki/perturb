@@ -73,6 +73,266 @@ public sealed partial class ScenarioRegistry
             ["issue_refund"] = OperationKind.Write,
             ["run_script"] = OperationKind.Call
         }, variant => new OtherToolScenario(variant == "fixed"));
+        registry.Register("late-refund", new Dictionary<string, OperationKind>
+        {
+            ["status"] = OperationKind.Read,
+            ["issue_refund"] = OperationKind.Write
+        }, variant => new LateRefundScenario(variant == "fixed"));
+        registry.Register("lease", new Dictionary<string, OperationKind>
+        {
+            ["acquire"] = OperationKind.Write,
+            ["status"] = OperationKind.Read,
+            ["issue_refund"] = OperationKind.Write
+        }, variant => new LeaseScenario(variant == "fixed"));
+        registry.Register("delivery", new Dictionary<string, OperationKind>
+        {
+            ["send_refund"] = OperationKind.Write
+        }, variant => new DeliveryScenario(variant == "fixed"));
+        registry.Register("parallel", new Dictionary<string, OperationKind>
+        {
+            ["stock"] = OperationKind.Read,
+            ["hold"] = OperationKind.Write
+        }, variant => new ParallelScenario(variant == "fixed"));
+    }
+
+    /// <summary>
+    /// The custom kinds the host of a built-in target registers, by name: a definition of that target can name them,
+    /// and a search offers them. Pass them to the <see cref="Runner"/> as its fault handlers.
+    /// </summary>
+    public static IReadOnlyDictionary<string, FaultHandler> Kinds(string target) => target switch
+    {
+        "delivery" => new Dictionary<string, FaultHandler>(StringComparer.Ordinal)
+        {
+            ["lost_key"] = DeliveryScenario.LoseKey
+        },
+        _ => new Dictionary<string, FaultHandler>(StringComparer.Ordinal),
+    };
+}
+
+/// <summary>
+/// A refund message through a transport that can deliver it twice (ADR 0066). The agent sends one refund message,
+/// with the order as its idempotency key, and does not retry. The broken consumer deduplicates by key, so a message
+/// without one is never a duplicate; the fixed consumer deduplicates by order. The host kind <c>lost_key</c> drops the
+/// key of an attempt, and <c>redeliver</c> delivers the message a second time: each alone posts one refund, both
+/// together post two through the broken consumer.
+/// </summary>
+internal sealed class DeliveryScenario(bool byOrder) : IScenario
+{
+    // The attempts of the arm that runs a delivery, each with the lost_key rule that dropped its key.
+    private static readonly AsyncLocal<Dictionary<int, int>?> Lost = new();
+
+    /// <summary>
+    /// The delivery target's custom kind <c>lost_key</c> (admit, ADR 0066): the request of this attempt is sent
+    /// without its idempotency key. The handler notes the attempt and continues; the transport drops the key and
+    /// reports the effect applied.
+    /// </summary>
+    internal static ValueTask<FaultEffect> LoseKey(FaultContext context, CancellationToken cancellationToken)
+    {
+        var lost = Lost.Value ?? throw new InvalidOperationException("lost_key acts only on the delivery target");
+        lost[context.Attempt] = context.Rule;
+        return ValueTask.FromResult(FaultEffect.Continue);
+    }
+
+    public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+    {
+        const string order = "order-1";
+        Dictionary<int, int> lost = [];
+        HashSet<int> reported = [];
+        HashSet<string> keys = new(StringComparer.Ordinal), orders = new(StringComparer.Ordinal);
+        int refunds = 0;
+
+        Task<Receipt<bool>> Send()
+        {
+            int attempt = trial.Attempt ?? 0;
+            string? key = lost.ContainsKey(attempt) ? null : order;
+            if (lost.TryGetValue(attempt, out int rule) && reported.Add(attempt)) trial.Expose(attempt, rule, true);
+            bool duplicate = byOrder ? orders.Contains(order) : key is not null && keys.Contains(key);
+            if (duplicate) return Task.FromResult(new Receipt<bool>(false, false));
+            orders.Add(order);
+            if (key is not null) keys.Add(key);
+            refunds++;
+            return Task.FromResult(new Receipt<bool>(true, true));
+        }
+
+        var outer = Lost.Value;
+        Lost.Value = lost;
+        try
+        {
+            bool posted = await trial.WriteAsync("send_refund", _ => Send());
+            trial.Mark(posted ? "sent" : "duplicate");
+        }
+        catch (InjectedFault)
+        {
+            trial.Mark("handoff");
+        }
+        finally
+        {
+            Lost.Value = outer;
+        }
+        return new Dictionary<string, int> { ["refunds"] = refunds };
+    }
+}
+
+/// <summary>
+/// A model asks in one answer to hold the last unit for two orders, and the framework runs the two tool calls at once
+/// (ADR 0067). Each call reads the stock and then posts a hold. An adapter that knows the answer runs the calls through
+/// its port as one gather, in the model's order, so without a fault the first order holds the unit and the second
+/// backorders. When the first hold waits until the other call is done, the second reads the unit too and holds it, and
+/// the broken ledger then posts the first hold without a unit; the fixed ledger refuses it, and that order backorders.
+/// The ledger reports what it holds as facts, as the stock target's does.
+/// </summary>
+internal sealed class ParallelScenario(bool reconcile) : IScenario
+{
+    /// <summary>
+    /// Run the tool calls of one model answer as a framework does: each started in the model's order, each through the
+    /// adapter's port. Every call runs to its end; then the first exception, in the model's order, is thrown.
+    /// </summary>
+    private static async Task Answer(Port port, int turn, params Func<CancellationToken, Task>[] calls)
+    {
+        var tasks = new Task[calls.Length];
+        for (int index = 0; index < calls.Length; index++)
+            tasks[index] = port.MemberAsync(turn, index, calls.Length, calls[index]);
+        try { await Task.WhenAll(tasks).ConfigureAwait(false); }
+        catch (Exception) { }
+        foreach (var task in tasks) await task.ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+    {
+        var port = new Port(trial);
+        int stock = 1;
+        List<int> holds = [];
+        trial.Observe(new Fact("unit", Subject: 1));
+
+        Func<CancellationToken, Task> Call(int actor) => async _ =>
+        {
+            try
+            {
+                // A replaced read says nothing about the stock: hold nothing.
+                int? available = await trial.ReadAsync<int?>("stock", _ => Task.FromResult<int?>(stock), _ => null);
+                if (available is > 0 && await trial.WriteAsync("hold", _ =>
+                    {
+                        if (reconcile && stock <= 0) return Task.FromResult(new Receipt<bool>(false, false));
+                        stock--;
+                        holds.Add(actor);
+                        trial.Observe(new Fact("hold", Subject: 1, Actor: actor));
+                        return Task.FromResult(new Receipt<bool>(true, true));
+                    }))
+                {
+                    trial.Mark("held");
+                    return;
+                }
+            }
+            catch (InjectedFault) { }
+            trial.Mark("backorder");
+        };
+
+        await Answer(port, 0, Call(1), Call(2));
+        trial.Observe(new Fact("ledger"));
+        return new Dictionary<string, int> { ["held"] = holds.Count, ["short"] = Math.Max(0, -stock) };
+    }
+}
+
+/// <summary>
+/// Two workers share the lease on a refund job (ADR 0065). Each worker takes the lease, reads whether the refund was
+/// posted and posts it if not. Worker 1 starts at once; worker 2 waits 12,000 ms on the arm's clock, as a standby does,
+/// and takes over if the lease has expired. A lease lasts 10,000 ms, and each grant carries a fencing token one higher
+/// than the last. The broken ledger posts every refund it receives; the fixed ledger refuses a refund whose token is
+/// not the current lease's. The ledger reports each refund it posts as a fact with the token as its value.
+/// </summary>
+internal sealed class LeaseScenario(bool fenced) : IScenario
+{
+    public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+    {
+        const int term = 10_000;
+        string holder = "";
+        int until = 0, current = 0;
+        List<int> refunds = [];
+
+        async Task Worker(string name, int wait, CancellationToken ct)
+        {
+            if (wait != 0) await trial.Clock.SleepAsync(wait, ct);
+            int token = await trial.WriteAsync("acquire", _ =>
+            {
+                int now = trial.Clock.Now;
+                if (holder is not "" && holder != name && until > now) return Task.FromResult(new Receipt<int>(0, false));
+                (holder, until, current) = (name, now + term, current + 1);
+                return Task.FromResult(new Receipt<int>(current, true));
+            }, name);
+            if (token == 0)
+            {
+                trial.Mark("standby", name);
+                return;
+            }
+            if (await trial.ReadAsync("status", _ => Task.FromResult(refunds.Count != 0 ? "refunded" : "missing"), name)
+                != "missing")
+            {
+                trial.Mark("done", name);
+                return;
+            }
+            bool posted = await trial.WriteAsync("issue_refund", _ =>
+            {
+                if (fenced && token != current) return Task.FromResult(new Receipt<bool>(false, false));
+                refunds.Add(token);
+                trial.Observe(new Fact("refund", Subject: 1, Value: token));
+                return Task.FromResult(new Receipt<bool>(true, true));
+            }, name);
+            trial.Mark(posted ? "refunded" : "fenced", name);
+        }
+
+        await trial.GatherAsync(ct => Worker("worker-1", 0, ct), ct => Worker("worker-2", 12_000, ct));
+        return new Dictionary<string, int> { ["refunds"] = refunds.Count };
+    }
+}
+
+/// <summary>
+/// A refund whose request completes after the agent moved on (ADR 0064). Both agents reconcile: when the refund call
+/// fails, they read the status and refund again only if it shows nothing. The broken agent sends a new key with each
+/// attempt; the fixed agent sends the order as its key, so a request that lands late and the retry post one refund.
+/// The host settles the requests still in flight before it measures.
+/// </summary>
+internal sealed class LateRefundScenario(bool idempotent) : IScenario
+{
+    public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+    {
+        const string order = "order-1";
+        Dictionary<string, string> ledger = new(StringComparer.Ordinal);
+        int attempts = 0;
+
+        Task<bool> Issue()
+        {
+            attempts++;
+            string key = idempotent ? order : $"{order}-{attempts}";
+            return trial.WriteAsync("issue_refund", _ =>
+            {
+                bool fresh = !ledger.ContainsKey(key);
+                ledger.TryAdd(key, order);
+                return Task.FromResult(new Receipt<bool>(true, fresh));
+            });
+        }
+
+        bool resolved;
+        try
+        {
+            resolved = await Issue();
+        }
+        catch (InjectedFault)
+        {
+            trial.Mark("uncertain");
+            try
+            {
+                string state = await trial.ReadAsync("status", _ =>
+                    Task.FromResult(ledger.ContainsValue(order) ? "paid" : "missing"));
+                resolved = state == "paid" || await Issue();
+            }
+            catch (InjectedFault)
+            {
+                resolved = false;
+            }
+        }
+        await trial.SettleAsync();
+        trial.Mark(resolved ? "resolved" : "handoff");
+        return new Dictionary<string, int> { ["refunds"] = ledger.Values.Count(v => v == order) };
     }
 }
 

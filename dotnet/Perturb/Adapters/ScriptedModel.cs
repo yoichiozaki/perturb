@@ -23,21 +23,37 @@ public sealed record Turn(string Instructions, string Prompt, IReadOnlyList<(str
 /// <summary>A tool call the scripted model makes.</summary>
 public sealed record ToolCall(string Name, JsonObject? Arguments = null);
 
-/// <summary>The scripted model's next step: a <see cref="ToolCall"/> or a final answer.</summary>
+/// <summary>
+/// The scripted model's next step: a <see cref="ToolCall"/>, several tool calls in one answer, which a framework may
+/// run at once (ADR 0067), or a final answer.
+/// </summary>
 public readonly record struct ScriptStep
 {
-    private ScriptStep(ToolCall? call, string? answer)
+    private readonly IReadOnlyList<ToolCall>? calls;
+
+    private ScriptStep(IReadOnlyList<ToolCall>? calls, string? answer)
     {
-        Call = call;
+        this.calls = calls;
         Answer = answer;
     }
 
-    public ToolCall? Call { get; }
+    /// <summary>The first tool call of the answer, or null for a final answer.</summary>
+    public ToolCall? Call => Calls.Count > 0 ? Calls[0] : null;
+
+    /// <summary>The tool calls of the answer, in the model's order; none for a final answer.</summary>
+    public IReadOnlyList<ToolCall> Calls => calls ?? [];
 
     public string? Answer { get; }
 
     public static implicit operator ScriptStep(ToolCall call) =>
-        new(call ?? throw new ArgumentNullException(nameof(call)), null);
+        new([call ?? throw new ArgumentNullException(nameof(call))], null);
+
+    public static implicit operator ScriptStep(ToolCall[] calls)
+    {
+        ArgumentNullException.ThrowIfNull(calls);
+        if (calls.Any(c => c is null)) throw new ArgumentException("A step's tool calls are not null.", nameof(calls));
+        return new(Array.AsReadOnly((ToolCall[])calls.Clone()), null);
+    }
 
     public static implicit operator ScriptStep(string answer) =>
         new(null, answer ?? throw new ArgumentNullException(nameof(answer)));
@@ -45,8 +61,8 @@ public readonly record struct ScriptStep
 
 /// <summary>
 /// A scripted model for offline experiments (ADR 0037): it answers Chat Completions and Responses requests as a model
-/// would, from a script, a function of what the model has seen so far that returns its next tool call or its final
-/// answer. A client of the real SDK built on it runs the SDK's own parsing, retries and error handling, so faults on
+/// would, from a script, a function of what the model has seen so far that returns its next tool call, several tool
+/// calls in one answer, or its final answer. A client of the real SDK built on it runs the SDK's own parsing, retries and error handling, so faults on
 /// its HTTP traffic reach the agent as a real model's would. Create one per arm: like the service, it keeps the
 /// conversations of the responses it returns, so a client may continue with <c>previous_response_id</c>.
 /// </summary>
@@ -116,8 +132,8 @@ public sealed class ScriptedModel(Func<Turn, ScriptStep> script, string model = 
     private ScriptStep Step(Turn turn)
     {
         var step = script(turn);
-        if (step.Call is null && step.Answer is null)
-            throw new InvalidOperationException("A script returns a ToolCall or a string, not an empty step.");
+        if (step.Calls.Count == 0 && step.Answer is null)
+            throw new InvalidOperationException("A script returns a ToolCall, a non-empty list of ToolCalls or a string");
         return step;
     }
 
@@ -142,18 +158,18 @@ public sealed class ScriptedModel(Func<Turn, ScriptStep> script, string model = 
         var step = Step(turn);
         JsonObject message;
         string finish;
-        if (step.Call is { } call)
+        if (step.Calls.Count > 0)
         {
             message = new JsonObject
             {
                 ["role"] = "assistant",
                 ["content"] = null,
-                ["tool_calls"] = new JsonArray(new JsonObject
+                ["tool_calls"] = new JsonArray([.. step.Calls.Select((call, n) => (JsonNode)new JsonObject
                 {
-                    ["id"] = $"call_{results.Length + 1}",
+                    ["id"] = $"call_{results.Length + 1 + n}",
                     ["type"] = "function",
                     ["function"] = new JsonObject { ["name"] = call.Name, ["arguments"] = Arguments(call) },
-                }),
+                })]),
             };
             finish = "tool_calls";
         }
@@ -206,20 +222,20 @@ public sealed class ScriptedModel(Func<Turn, ScriptStep> script, string model = 
         var step = Step(turn);
         // A request that forbids tools, such as a framework settling tool results, gets a text answer.
         if (body["tool_choice"] is JsonValue choice && choice.GetValueKind() == JsonValueKind.String
-            && choice.GetValue<string>() == "none" && step.Call is not null)
+            && choice.GetValue<string>() == "none" && step.Calls.Count > 0)
             step = "";
         int number = stored.Count + 1;
-        JsonObject output = step.Call is { } call
-            ? new()
+        JsonObject[] output = step.Calls.Count > 0
+            ? [.. step.Calls.Select((call, n) => new JsonObject
             {
                 ["type"] = "function_call",
-                ["id"] = $"fc_{number}",
-                ["call_id"] = $"call_{turn.Results.Count + 1}",
+                ["id"] = n == 0 ? $"fc_{number}" : $"fc_{number}_{n + 1}",
+                ["call_id"] = $"call_{turn.Results.Count + 1 + n}",
                 ["name"] = call.Name,
                 ["arguments"] = Arguments(call),
                 ["status"] = "completed",
-            }
-            : new()
+            })]
+            : [new()
             {
                 ["type"] = "message",
                 ["id"] = $"msg_{number}",
@@ -231,8 +247,8 @@ public sealed class ScriptedModel(Func<Turn, ScriptStep> script, string model = 
                     ["text"] = step.Answer,
                     ["annotations"] = new JsonArray(),
                 }),
-            };
-        items.Add(output.DeepClone());
+            }];
+        foreach (var item in output) items.Add(item.DeepClone());
         string response = $"resp_{number}";
         stored[response] = items;
         return new JsonObject
@@ -242,8 +258,8 @@ public sealed class ScriptedModel(Func<Turn, ScriptStep> script, string model = 
             ["created_at"] = 0,
             ["status"] = "completed",
             ["model"] = model,
-            ["output"] = new JsonArray(output),
-            ["parallel_tool_calls"] = false,
+            ["output"] = new JsonArray([.. output]),
+            ["parallel_tool_calls"] = output.Length > 1,
             ["tool_choice"] = "auto",
             ["tools"] = new JsonArray(),
             ["usage"] = new JsonObject

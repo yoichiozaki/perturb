@@ -43,6 +43,7 @@ import {
   canonical,
   compact,
   decode,
+  detached,
   hextets,
   ipv4,
   isObject,
@@ -72,15 +73,26 @@ const SENDS: ReadonlySet<string> = new Set(["SendMessage", "SendStreamingMessage
 const LEGACY: ReadonlySet<string> = new Set(["message/send", "message/stream"]);
 const TASK_FAILED = "task_failed";
 const AFTER_COMMIT = "task_failed_after_commit";
+const CANCELED = "task_canceled";
+const INPUT = "task_input_required";
+// The state of the agent's own task that each kind acting after the agent
+// answered gives it.
+const STATES: Readonly<Record<string, string>> = Object.freeze({
+  [AFTER_COMMIT]: "TASK_STATE_FAILED",
+  [CANCELED]: "TASK_STATE_CANCELED",
+  [INPUT]: "TASK_STATE_INPUT_REQUIRED",
+});
 
 // The methods that ask a remote agent about a task, in protocol 1.0.
 const TASK_METHODS: ReadonlySet<string> = new Set(["GetTask", "CancelTask", "SubscribeToTask"]);
 
-// The message in flight. The task_failed handlers check it;
-// task_failed_after_commit marks it with the injection's attempt and rule, and
-// the adapter answers it after the remote agent has.
+// The message in flight. The task_failed handlers check it; the kinds that act
+// after the agent answered mark it with the injection's attempt and rule and
+// the state they give the task, and the adapter answers it after the remote
+// agent has.
 class Flight {
   after: readonly [number, number] | null = null;
+  state = "";
   sent = false;
 
   constructor(readonly operation: string) {}
@@ -102,15 +114,24 @@ async function failTask(context: FaultContext): Promise<"continue" | "fail"> {
   return "fail";
 }
 
-async function failAfterCommit(context: FaultContext): Promise<"continue" | "fail"> {
-  flight(context, AFTER_COMMIT).after = [context.attempt, context.rule];
-  return "continue";
+function after(kind: string): Intervention {
+  return phased("response", async (context: FaultContext): Promise<"continue" | "fail"> => {
+    const call = flight(context, kind);
+    call.after = [context.attempt, context.rule];
+    call.state = kind;
+    return "continue";
+  });
 }
 
-/** Pass to run(..., { interventions }), with any others, to enable task_failed and task_failed_after_commit. */
+/**
+ * Pass to run(..., { interventions }), with any others, to enable task_failed,
+ * task_failed_after_commit, task_canceled and task_input_required.
+ */
 export const INTERVENTIONS: Readonly<Record<string, Intervention>> = Object.freeze({
   [TASK_FAILED]: failTask,
-  [AFTER_COMMIT]: phased("response", failAfterCommit),
+  [AFTER_COMMIT]: after(AFTER_COMMIT),
+  [CANCELED]: after(CANCELED),
+  [INPUT]: after(INPUT),
 });
 
 const OFFERS: ReadonlySet<string> = new Set(Object.keys(INTERVENTIONS));
@@ -225,19 +246,29 @@ export interface WireFetchOptions {
  * text is skipped. It is ineffective, and the agent's answer reaches the
  * client unchanged, when the message was not sent, the agent answered anything
  * else, or a later rule or the exchange ended the call. A streaming message
- * gets either failed task as a stream of one event.
+ * gets either failed task as a stream of one event. task_canceled and
+ * task_input_required, enabled by INTERVENTIONS too, act as
+ * task_failed_after_commit does but answer the agent's own task in
+ * TASK_STATE_CANCELED or TASK_STATE_INPUT_REQUIRED, whose status message says
+ * "Perturb injected <kind>".
  *
- * The adapter keeps each task that it answered as failed, so that the agent's
+ * The adapter keeps each task that a fault answered, so that the agent's
  * answers about it agree with the fault. A GetTask, CancelTask or
  * SubscribeToTask request of protocol 1.0 for that task id, to the same agent,
  * is not sent and is answered as the A2A Python SDK's server answers about a
- * failed task: GetTask with the task, without its history when the request's
- * historyLength is 0; CancelTask with the JSON-RPC error -32002, "Task cannot
- * be canceled"; and SubscribeToTask with the JSON-RPC error -32004, "Task <id>
- * is in terminal state: TASK_STATE_FAILED". These answers are not invocations
- * and record nothing. A GetTask whose historyLength is not an integer from 0
- * to 2**31 - 1, and a request read as a message request would not be, passes
- * to the agent.
+ * task in that state: GetTask with the task, without its history when the
+ * request's historyLength is 0. For a failed or canceled task, which is
+ * terminal, CancelTask gets the JSON-RPC error -32002, "Task cannot be
+ * canceled", and SubscribeToTask the JSON-RPC error -32004, "Task <id> is in
+ * terminal state: <state>". For a task that requires input, CancelTask gets
+ * the task in TASK_STATE_CANCELED, as the SDK's server answers when the agent
+ * cancels it without a message: the status message moves to the end of the
+ * history and the status has none. The task stays canceled from then on.
+ * SubscribeToTask gets a stream of one event, the task, which ends there,
+ * where the SDK's server keeps it open for updates that a fault never makes.
+ * These answers are not invocations and record nothing. A GetTask whose
+ * historyLength is not an integer from 0 to 2**31 - 1, and a request read as a
+ * message request would not be, passes to the agent.
  */
 export function wireFetch(session: Session, inner: Fetch, options: WireFetchOptions): Fetch {
   if (!(session instanceof Session)) throw new TypeError("wireFetch needs the arm's Session");
@@ -283,8 +314,8 @@ type Task = Record<string, unknown> & { readonly id: string };
 
 class Wire {
   private readonly port: Port;
-  // The tasks answered as failed, by agent and task id.
-  private readonly failed = new Map<string, Task>();
+  // The tasks that a fault answered, by agent and task id.
+  private readonly tasks = new Map<string, Task>();
 
   constructor(
     session: Session,
@@ -308,10 +339,23 @@ class Wire {
     const parsed = body === null ? null : readJson(body);
     const asked = taskRequest(parsed);
     if (asked !== null) {
-      const [rpcId, method, task, history] = asked;
-      const failed = this.failed.get(JSON.stringify([at, task]));
-      if (failed === undefined) return this.inner(input, init);
-      return about(rpcId, method, failed, history);
+      const [rpcId, method, taskId, history] = asked;
+      const key = JSON.stringify([at, taskId]);
+      const task = this.tasks.get(key);
+      if (task === undefined) return this.inner(input, init);
+      const status = task["status"] as Record<string, unknown>;
+      if (method === "CancelTask" && status["state"] === WAITING) {
+        // As the SDK's server cancels a waiting task whose executor cancels it
+        // without a message.
+        const ended: Task = {
+          ...task,
+          status: { state: ENDED },
+          history: [...(task["history"] as unknown[]), status["message"]],
+        };
+        this.tasks.set(key, ended);
+        return replied(rpcId, method, ended);
+      }
+      return about(rpcId, method, task, history);
     }
     const message = messageOf(parsed);
     if (message === null) return this.inner(input, init);
@@ -333,12 +377,19 @@ class Wire {
     }
     const [rpcId, method, sent] = message;
     const call = new Flight(name);
+    const url = request !== null ? request.url : String(input);
+    const headers = detached(new Headers(init?.headers ?? request?.headers));
+    const copied = body;
+    // A message that a late injection held, sent after its call ended (ADR
+    // 0064): a copy, without the client's signal, read whole.
+    const complete = async (): Promise<Response> =>
+      whole(await this.inner(url, { method: verb, headers, body: copied }));
     let response: Response;
     try {
-      response = await carrying(call, () => this.dispatch(input, init, rpcId, method, name, sent, call));
+      response = await carrying(call, () => this.dispatch(input, init, rpcId, method, name, sent, call, complete));
     } catch (error) {
-      // A later rule or the exchange ended the call before the failed task. A
-      // stop or the caller's abort leaves it unknown.
+      // A later rule or the exchange ended the call before the task in its new
+      // state. A stop or the caller's abort leaves it unknown.
       if (call.after !== null && !(error instanceof ExperimentStopped) && !aborted(input, init)) {
         this.port.expose(call.after[0], call.after[1], false);
       }
@@ -348,9 +399,9 @@ class Wire {
         throw new TypeError("Perturb injected response_loss: the connection closed before the response");
       }
       if (error.kind === TASK_FAILED) {
-        const result = failedTask(sent, TASK_FAILED);
+        const result = taskOf(sent, TASK_FAILED, "TASK_STATE_FAILED");
         const reply = replied(rpcId, method, result);
-        this.failed.set(JSON.stringify([at, result.task.id]), result.task);
+        this.tasks.set(JSON.stringify([at, result.task.id]), result.task);
         return reply;
       }
       return new Response(`Perturb injected ${error.kind}`, { status: 500 });
@@ -361,14 +412,14 @@ class Wire {
       this.port.expose(call.after[0], call.after[1], false);
       return response;
     }
-    const result = failedTask(sent, AFTER_COMMIT, ...ids);
+    const result = taskOf(sent, call.state, STATES[call.state]!, ...ids);
     const reply = replied(rpcId, method, result);
-    this.failed.set(JSON.stringify([at, result.task.id]), result.task);
+    this.tasks.set(JSON.stringify([at, result.task.id]), result.task);
     this.port.expose(call.after[0], call.after[1], true);
     return reply;
   }
 
-  private dispatch(
+  private async dispatch(
     input: string | URL | Request,
     init: RequestInit | undefined,
     rpcId: unknown,
@@ -376,6 +427,7 @@ class Wire {
     name: string,
     message: Record<string, unknown>,
     call: Flight,
+    complete: () => Promise<Response>,
   ): Promise<Response> {
     const send = async (): Promise<Response> => {
       const response = await whole(await this.inner(input, init));
@@ -391,21 +443,32 @@ class Wire {
     const capability = this.port.operations.get(name) as Capability;
     if (capability === "write") {
       const probe = this.commits.get(name) as Probe;
-      return this.port.write(
-        name,
-        async () => {
-          const before = await this.observe(probe);
-          let response: Response;
-          try {
-            response = await send();
-          } catch (error) {
-            if (error instanceof ExperimentStopped || !(error instanceof Error) || aborted(input, init)) throw error;
-            return Receipt.failed<Response>(error, await this.settled(probe, before));
-          }
-          return new Receipt(response, !isDeepStrictEqual(await this.observe(probe), before));
-        },
-        options,
-      );
+      // Set once the call ended. A late injection's message is sent after
+      // that, when the client stopped waiting and may have aborted its signal,
+      // so it goes as a copy.
+      let ended = false;
+      try {
+        return await this.port.write(
+          name,
+          async () => {
+            const held = ended;
+            const before = await this.observe(probe);
+            let response: Response;
+            try {
+              response = await (held ? complete() : send());
+            } catch (error) {
+              if (error instanceof ExperimentStopped || !(error instanceof Error) || (!held && aborted(input, init))) {
+                throw error;
+              }
+              return Receipt.failed<Response>(error, await this.settled(probe, before));
+            }
+            return new Receipt(response, !isDeepStrictEqual(await this.observe(probe), before));
+          },
+          options,
+        );
+      } finally {
+        ended = true;
+      }
     }
     if (capability === "read") {
       const fixture = this.fixtures.get(name);
@@ -491,19 +554,25 @@ function taskRequest(read: Read | null): Asked | null {
 }
 
 /**
- * What the A2A Python SDK's server answers about a failed task. GetTask gets
- * the task, without its history, which holds one message, when historyLength
- * is 0; the others get the SDK's errors without their ErrorInfo data.
+ * What the A2A Python SDK's server answers about a task that a fault answered,
+ * other than the cancellation of one that requires input. GetTask gets the
+ * task, without its history, which holds one message, when historyLength is 0.
+ * A subscription to a task that requires input gets the task as a stream of
+ * one event; about a terminal task, the others get the SDK's errors without
+ * their ErrorInfo data.
  */
 function about(rpcId: unknown, method: string, task: Task, history: number | null): Response {
+  const state = (task["status"] as Record<string, unknown>)["state"];
   let reply: Record<string, unknown>;
   if (method === "GetTask") {
     const result = Object.fromEntries(Object.entries(task).filter(([key]) => key !== "history" || history !== 0));
     reply = { result };
+  } else if (method === "SubscribeToTask" && state === WAITING) {
+    return replied(rpcId, method, { task });
   } else if (method === "CancelTask") {
     reply = { error: { code: -32002, message: "Task cannot be canceled" } };
   } else {
-    reply = { error: { code: -32004, message: `Task ${task.id} is in terminal state: TASK_STATE_FAILED` } };
+    reply = { error: { code: -32004, message: `Task ${task.id} is in terminal state: ${String(state)}` } };
   }
   return json({ jsonrpc: "2.0", id: rpcId, ...reply });
 }
@@ -518,13 +587,18 @@ function answered(message: Record<string, unknown>, answer: unknown): Record<str
   return { message: reply };
 }
 
+// The state of a task that waits for input, and the state that canceling it gives.
+const WAITING = "TASK_STATE_INPUT_REQUIRED";
+const ENDED = "TASK_STATE_CANCELED";
+
 /**
- * The result of a task that the agent failed: the agent's own task, else the
- * message's, else a new one, with the message in its history.
+ * The result of a task that the agent left in state: the agent's own task,
+ * else the message's, else a new one, with the message in its history.
  */
-function failedTask(
+function taskOf(
   message: Record<string, unknown>,
   kind: string,
+  state: string,
   task: string | null = null,
   context: string | null = null,
 ): { task: Task } {
@@ -541,7 +615,7 @@ function failedTask(
     task: {
       id: taskId,
       contextId,
-      status: { state: "TASK_STATE_FAILED", message: status },
+      status: { state, message: status },
       history: [{ ...message, contextId, taskId }],
     },
   };
@@ -621,10 +695,10 @@ async function remote(response: Response): Promise<[string | null, string | null
   return [task, context];
 }
 
-/** A JSON-RPC response with result: a stream of one event for a streaming message. */
+/** A JSON-RPC response with result: a stream of one event for a streaming message or a subscription. */
 function replied(rpcId: unknown, method: string, result: unknown): Response {
   const envelope = { jsonrpc: "2.0", id: rpcId, result };
-  if (method === "SendStreamingMessage") {
+  if (method === "SendStreamingMessage" || method === "SubscribeToTask") {
     return new Response(`data: ${written(envelope)}\n\n`, {
       status: 200,
       headers: { "content-type": "text/event-stream" },

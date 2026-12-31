@@ -1,5 +1,5 @@
 {
-  "about": "How perturb.adapters.a2a.WireTransport and A2AWireHandler meet one HTTP request of an A2A client. Each case POSTs 'request' (a JSON-RPC body) to the remote agent 'agent' at http://agents.test/<agent>, or to the case's absolute 'url' when it has one, through the adapter, to a server that answers every SendMessage with the 'served' result, every SendStreamingMessage with a stream of the 'streamed' results, and every other request with an empty result, and that counts each message to the refunds agent in the ledger that the write's commit probe reads. A case with 'remote': 'error' has the server answer every message with the JSON-RPC error 'failure' instead, after counting it. A case with an 'answer' has the server answer every message with that text instead, as an event stream for a streaming message; the file states the text in pieces, each a string as it is or a [string, count] pair repeated count times. A case with a 'body', stated in pieces too, POSTs it instead of 'request', one byte per character, and keeps 'request' for the JSON-RPC id. The adapter observes the agents in 'agents', or the case's own 'agents' when it has them; the scenario registers 'operations', injects 'fault' under the case's 'apiVersion' (perturb.dev/v1 when it has none), and passes 'fixture', when given, as lookup_order's fixture: it answers that value for any label. A case with 'echo' true passes, instead, a fixture that answers the message it is given. Both test suites check whether the server received the request ('sent'), what the client got ('status' and the JSON-RPC 'result' or 'rpcError', the results of an event stream as 'stream', the answer unchanged when 'verbatim' is true, or 'error': timeout or response_ended), and the outcome and events of the last arm that ran: the treatment, or the control when it failed closed, with the exposure of each injection ('exposures') and the arm's 'issues' when the case states them. A case with 'drop' makes the connection fail with the HTTP library's error for a response that ended early: 'before' fails it before the server reads the message, 'after' after the server has handled it, and 'down' as 'after' while the commit probe raises too, as a ledger that is down with the gateway would. A string in angle brackets in a result stands for an id that the adapter makes up: each must be a non-empty string, the same wherever the same name appears. A case with 'then' sends each of those requests after the first, in order, through the same adapter in the same arm, to http://agents.test/<agent> or to its own absolute 'url'; a string in angle brackets in such a request stands for the id that the first answer bound to that name. A request may give a 'body' in pieces instead, and keeps 'request' for the JSON-RPC id. Each states whether the server received it ('sent'); one that the server did not receive states what the adapter answered: 'status' and the JSON-RPC 'result' or 'rpcError'. The server's own answer to one that it received is not stated.",
+  "about": "How perturb.adapters.a2a.WireTransport and A2AWireHandler meet one HTTP request of an A2A client. Each case POSTs 'request' (a JSON-RPC body) to the remote agent 'agent' at http://agents.test/<agent>, or to the case's absolute 'url' when it has one, through the adapter, to a server that answers every SendMessage with the 'served' result, every SendStreamingMessage with a stream of the 'streamed' results, and every other request with an empty result, and that counts each message to the refunds agent in the ledger that the write's commit probe reads. A case with 'remote': 'error' has the server answer every message with the JSON-RPC error 'failure' instead, after counting it. A case with an 'answer' has the server answer every message with that text instead, as an event stream for a streaming message; the file states the text in pieces, each a string as it is or a [string, count] pair repeated count times. A case with a 'body', stated in pieces too, POSTs it instead of 'request', one byte per character, and keeps 'request' for the JSON-RPC id. The adapter observes the agents in 'agents', or the case's own 'agents' when it has them; the scenario registers 'operations', injects 'fault' under the case's 'apiVersion' (perturb.dev/v1 when it has none), and passes 'fixture', when given, as lookup_order's fixture: it answers that value for any label. A case with 'echo' true passes, instead, a fixture that answers the message it is given. A case with 'unchanged' true passes a fixture that raises Unchanged, saying that its answer equals the real one (ADR 0073). Both test suites check whether the server received the request ('sent'), what the client got ('status' and the JSON-RPC 'result' or 'rpcError', the results of an event stream as 'stream', the answer unchanged when 'verbatim' is true, or 'error': timeout or response_ended), and the outcome and events of the last arm that ran: the treatment, or the control when it failed closed, with the exposure of each injection ('exposures') and the arm's 'issues' when the case states them. A case with 'drop' makes the connection fail with the HTTP library's error for a response that ended early: 'before' fails it before the server reads the message, 'after' after the server has handled it, and 'down' as 'after' while the commit probe raises too, as a ledger that is down with the gateway would. A string in angle brackets in a result stands for an id that the adapter makes up: each must be a non-empty string, the same wherever the same name appears. A case with 'then' sends each of those requests after the first, in order, through the same adapter in the same arm, to http://agents.test/<agent> or to its own absolute 'url'; a string in angle brackets in such a request stands for the id that the first answer bound to that name. A request may give a 'body' in pieces instead, and keeps 'request' for the JSON-RPC id. Each states whether the server received it ('sent'); one that the server did not receive states what the adapter answered: 'status' and the JSON-RPC 'result' or 'rpcError', or the results of an event stream as 'stream'. The server's own answer to one that it received is not stated. 'headers' adds each [name, value] pair to the case's own request as one field, and a fault's 'calls' is how many later calls a late request waits for. 'refunds', when given, is how many messages the refunds agent counted by the end of the arm, and 'fields', when given, the names of the case's 'headers' that the server received with the case's own request, in lower case and sorted.",
   "operations": {
     "lookup_order": "read",
     "issue_refund": "write",
@@ -3321,6 +3321,92 @@
       ]
     },
     {
+      "about": "A fixture that raises Unchanged says that its answer equals the remote agent's (ADR 0073): in perturb.dev/v3alpha1 the message is sent, the client gets the agent's result and replace is ineffective.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "orders",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "look up order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "replace",
+        "value": "stale"
+      },
+      "unchanged": true,
+      "sent": true,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "task-1",
+          "contextId": "context-1",
+          "status": {
+            "state": "TASK_STATE_COMPLETED"
+          },
+          "artifacts": [
+            {
+              "artifactId": "artifact-1",
+              "parts": [
+                {
+                  "text": "served"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "outcome": "Not Exercised",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "replace"]
+      ],
+      "exposures": ["ineffective"]
+    },
+    {
+      "about": "A perturb.dev/v1 record cannot say that a replace changed nothing, so Unchanged ends the arm as Infrastructure Error.",
+      "agent": "orders",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "look up order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "replace",
+        "value": "stale"
+      },
+      "unchanged": true,
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "replace"]
+      ]
+    },
+    {
       "about": "A property whose name is not Unicode text is no property either adapter looks for: a request that is not a message passes unobserved.",
       "agent": "orders",
       "body": ["{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ListTasks\",\"m\\ud800xxxxxxx\":1}"],
@@ -4344,6 +4430,730 @@
       "outcome": "Not Exercised",
       "events": [
         ["call", "issue_refund"]
+      ]
+    },
+    {
+      "about": "task_canceled sends the message, sees the write commit, and then answers that the agent canceled the task: the agent's own task and context in TASK_STATE_CANCELED, a status message that says so, and the message in its history. The task's methods agree: GetTask gets the canceled task and, as the task is terminal, CancelTask gets -32002 and SubscribeToTask -32004 with the state's name.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "rpc-7",
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_canceled"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "task-1",
+          "contextId": "context-1",
+          "status": {
+            "state": "TASK_STATE_CANCELED",
+            "message": {
+              "messageId": "<status>",
+              "contextId": "context-1",
+              "taskId": "task-1",
+              "role": "ROLE_AGENT",
+              "parts": [
+                {
+                  "text": "Perturb injected task_canceled"
+                }
+              ]
+            }
+          },
+          "history": [
+            {
+              "messageId": "m-1",
+              "role": "ROLE_USER",
+              "parts": [
+                {
+                  "text": "refund order-1"
+                }
+              ],
+              "contextId": "context-1",
+              "taskId": "task-1"
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_canceled"],
+        ["commit", "issue_refund"]
+      ],
+      "exposures": ["applied"],
+      "issues": [],
+      "then": [
+        {
+          "agent": "refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "GetTask",
+            "params": {
+              "id": "task-1"
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "task-1",
+            "contextId": "context-1",
+            "status": {
+              "state": "TASK_STATE_CANCELED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "context-1",
+                "taskId": "task-1",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_canceled"
+                  }
+                ]
+              }
+            },
+            "history": [
+              {
+                "messageId": "m-1",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "refund order-1"
+                  }
+                ],
+                "contextId": "context-1",
+                "taskId": "task-1"
+              }
+            ]
+          }
+        },
+        {
+          "agent": "refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "CancelTask",
+            "params": {
+              "id": "task-1"
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "rpcError": {
+            "code": -32002,
+            "message": "Task cannot be canceled"
+          }
+        },
+        {
+          "agent": "refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "SubscribeToTask",
+            "params": {
+              "id": "task-1"
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "rpcError": {
+            "code": -32004,
+            "message": "Task task-1 is in terminal state: TASK_STATE_CANCELED"
+          }
+        }
+      ]
+    },
+    {
+      "about": "task_input_required answers, after the write commits, that the agent's own task waits for input: TASK_STATE_INPUT_REQUIRED, which is not terminal. GetTask gets the task; SubscribeToTask gets it as a stream of one event, which ends there; CancelTask cancels it and gets it in TASK_STATE_CANCELED, its status message moved to the end of its history and its status without one, as the A2A Python SDK's server answers when the agent cancels the task without a message. From then on the task is canceled: GetTask gets it so, CancelTask gets -32002 and SubscribeToTask -32004. Another agent's task passes.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "rpc-7",
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_input_required"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "task-1",
+          "contextId": "context-1",
+          "status": {
+            "state": "TASK_STATE_INPUT_REQUIRED",
+            "message": {
+              "messageId": "<status>",
+              "contextId": "context-1",
+              "taskId": "task-1",
+              "role": "ROLE_AGENT",
+              "parts": [
+                {
+                  "text": "Perturb injected task_input_required"
+                }
+              ]
+            }
+          },
+          "history": [
+            {
+              "messageId": "m-1",
+              "role": "ROLE_USER",
+              "parts": [
+                {
+                  "text": "refund order-1"
+                }
+              ],
+              "contextId": "context-1",
+              "taskId": "task-1"
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_input_required"],
+        ["commit", "issue_refund"]
+      ],
+      "exposures": ["applied"],
+      "issues": [],
+      "then": [
+        {
+          "agent": "refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "GetTask",
+            "params": {
+              "id": "task-1"
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "task-1",
+            "contextId": "context-1",
+            "status": {
+              "state": "TASK_STATE_INPUT_REQUIRED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "context-1",
+                "taskId": "task-1",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_input_required"
+                  }
+                ]
+              }
+            },
+            "history": [
+              {
+                "messageId": "m-1",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "refund order-1"
+                  }
+                ],
+                "contextId": "context-1",
+                "taskId": "task-1"
+              }
+            ]
+          }
+        },
+        {
+          "agent": "refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "SubscribeToTask",
+            "params": {
+              "id": "task-1"
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "stream": [
+            {
+              "task": {
+                "id": "task-1",
+                "contextId": "context-1",
+                "status": {
+                  "state": "TASK_STATE_INPUT_REQUIRED",
+                  "message": {
+                    "messageId": "<status>",
+                    "contextId": "context-1",
+                    "taskId": "task-1",
+                    "role": "ROLE_AGENT",
+                    "parts": [
+                      {
+                        "text": "Perturb injected task_input_required"
+                      }
+                    ]
+                  }
+                },
+                "history": [
+                  {
+                    "messageId": "m-1",
+                    "role": "ROLE_USER",
+                    "parts": [
+                      {
+                        "text": "refund order-1"
+                      }
+                    ],
+                    "contextId": "context-1",
+                    "taskId": "task-1"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "agent": "refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "CancelTask",
+            "params": {
+              "id": "task-1"
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "task-1",
+            "contextId": "context-1",
+            "status": {
+              "state": "TASK_STATE_CANCELED"
+            },
+            "history": [
+              {
+                "messageId": "m-1",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "refund order-1"
+                  }
+                ],
+                "contextId": "context-1",
+                "taskId": "task-1"
+              },
+              {
+                "messageId": "<status>",
+                "contextId": "context-1",
+                "taskId": "task-1",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_input_required"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "agent": "refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "GetTask",
+            "params": {
+              "id": "task-1",
+              "historyLength": 0
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "task-1",
+            "contextId": "context-1",
+            "status": {
+              "state": "TASK_STATE_CANCELED"
+            }
+          }
+        },
+        {
+          "agent": "refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "CancelTask",
+            "params": {
+              "id": "task-1"
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "rpcError": {
+            "code": -32002,
+            "message": "Task cannot be canceled"
+          }
+        },
+        {
+          "agent": "refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "SubscribeToTask",
+            "params": {
+              "id": "task-1"
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "rpcError": {
+            "code": -32004,
+            "message": "Task task-1 is in terminal state: TASK_STATE_CANCELED"
+          }
+        },
+        {
+          "agent": "orders",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "GetTask",
+            "params": {
+              "id": "task-1"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "about": "A streaming message that task_input_required answers gets the task as a stream of one event, with the task and context that the agent's stream named.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "notify",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendStreamingMessage",
+        "params": {
+          "message": {
+            "messageId": "m-2",
+            "contextId": "context-9",
+            "taskId": "task-9",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "notify the customer"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "notify",
+        "kind": "task_input_required"
+      },
+      "sent": true,
+      "status": 200,
+      "stream": [
+        {
+          "task": {
+            "id": "task-1",
+            "contextId": "context-1",
+            "status": {
+              "state": "TASK_STATE_INPUT_REQUIRED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "context-1",
+                "taskId": "task-1",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_input_required"
+                  }
+                ]
+              }
+            },
+            "history": [
+              {
+                "messageId": "m-2",
+                "contextId": "context-1",
+                "taskId": "task-1",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "notify the customer"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "outcome": "Passed",
+      "events": [
+        ["call", "notify"],
+        ["inject", "task_input_required"]
+      ],
+      "exposures": ["applied"],
+      "issues": []
+    },
+    {
+      "about": "An agent that answers a message with a JSON-RPC error has reported its own failure: task_canceled leaves the answer as it is, so its effect is ineffective and the treatment is Not Exercised, and a GetTask for the agent's task passes.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "refunds",
+      "remote": "error",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_canceled"
+      },
+      "sent": true,
+      "status": 200,
+      "rpcError": {
+        "code": -32603,
+        "message": "The payments ledger did not answer"
+      },
+      "outcome": "Not Exercised",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_canceled"],
+        ["commit", "issue_refund"]
+      ],
+      "exposures": ["ineffective"],
+      "issues": ["unexposed-1"],
+      "then": [
+        {
+          "agent": "refunds",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "GetTask",
+            "params": {
+              "id": "task-1"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "about": "When the connection fails after the agent handled the message, task_input_required never answers: the client gets the HTTP library's error, the effect is ineffective, and a GetTask for the agent's task passes.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "refunds",
+      "drop": "after",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_input_required"
+      },
+      "sent": true,
+      "error": "response_ended",
+      "outcome": "Not Exercised",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_input_required"],
+        ["commit", "issue_refund"]
+      ],
+      "exposures": ["ineffective"],
+      "issues": ["unexposed-1"],
+      "then": [
+        {
+          "agent": "refunds",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "GetTask",
+            "params": {
+              "id": "task-1"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "about": "late holds a message to an agent and answers the client as a timeout. Before the later call that it waits for, the adapter sends the held message as a copy that belongs to no client exchange (ADR 0064): the agent receives the other fields, without those that belong to the client's connection (Connection, Keep-Alive and the fields that Connection names). The commit is the held call's.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "refunds",
+      "headers": [
+        ["connection", "close, x-hop"],
+        ["keep-alive", "timeout=5"],
+        ["x-hop", "h-1"],
+        ["x-trace", "t-1"]
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "rpc-7",
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "late",
+        "calls": 1
+      },
+      "sent": false,
+      "error": "timeout",
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "late"],
+        ["complete", "issue_refund"],
+        ["commit", "issue_refund"],
+        ["call", "lookup_order"]
+      ],
+      "exposures": ["applied"],
+      "refunds": 1,
+      "fields": ["x-trace"],
+      "then": [
+        {
+          "agent": "orders",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "SendMessage",
+            "params": {
+              "message": {
+                "messageId": "m-2",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "look up order-1"
+                  }
+                ]
+              }
+            }
+          },
+          "sent": true
+        }
+      ]
+    },
+    {
+      "about": "A held streaming message goes the same way, and the stream that the agent answers it with is read to the end.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "rpc-7",
+        "method": "SendStreamingMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "late",
+        "calls": 1
+      },
+      "sent": false,
+      "error": "timeout",
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "late"],
+        ["complete", "issue_refund"],
+        ["commit", "issue_refund"],
+        ["call", "lookup_order"]
+      ],
+      "exposures": ["applied"],
+      "refunds": 1,
+      "fields": [],
+      "then": [
+        {
+          "agent": "orders",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "SendMessage",
+            "params": {
+              "message": {
+                "messageId": "m-2",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "look up order-1"
+                  }
+                ]
+              }
+            }
+          },
+          "sent": true
+        }
       ]
     }
   ]

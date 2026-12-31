@@ -134,8 +134,10 @@ it.
 | `readExploration(path)`, `reportExploration(found, dir)` | `read_exploration`, `report_exploration` | `Exploration.Parse`, `Reports.WriteExploration` |
 | `await session.clock.sleep(ms)`, `session.clock.now` | `await session.clock.sleep(ms)`, `session.clock.now` | `await trial.Clock.SleepAsync(ms)`, `trial.Clock.Now` |
 | `session.stop()` | `session.stop()` | `trial.Stop()` |
+| `await session.settle()` | `await session.settle()` | `await trial.SettleAsync()` |
 | `session.signal` | task cancellation | the `CancellationToken` each action gets |
 | `Receipt.unknown(value)` | `Receipt.unknown` | `Receipt<T>.Unknown` |
+| `throw new Unchanged()` in a replacement | `raise Unchanged()` | `throw new UnchangedException()` |
 | `phased(phase, handler)`, `phaseOf(handler)` | `phased`, `phase_of` | `FaultPhases.Phased`, `FaultPhases.Of` |
 | `readRecord(path)`, `readDocument(value)` | `perturb.reporting.read_record` | `Run.Parse` |
 | `run.verdict`, `run.assurance`, `run.assertPassed()` | `verdict`, `assurance`, `assert_passed()` | `Verdict`, `Assurance`, `AssertPassed()` |
@@ -219,10 +221,13 @@ for (let wait = 1000; ; wait = Math.min(2 * wait, 60000)) {
 }
 ```
 
-Waiting on the clock outside an operation is allowed only when no spawned
-task or gather member can run, since their events could otherwise land on
-either side of the wait; anything else ends the arm as Infrastructure Error.
-The arm's deadline stays on the real clock.
+With domains, the members of one gather share the clock: a member that waits,
+or whose call a `delay` holds, sleeps while the others run, and the clock
+moves to the earliest wake-up when every member waits (ADR 0065). Waiting
+outside an operation from a spawned task, or while one can run, from a member
+without domains, or from the scenario while a member can run, ends the arm as
+Infrastructure Error, since events could otherwise land on either side of the
+wait. The arm's deadline stays on the real clock.
 
 ## Semantic profiles
 
@@ -363,12 +368,19 @@ const result = await run(
 
 - `timeout` rejects with the `DOMException` named `TimeoutError` that `fetch`
   rejects with. `fail` and `server_error` answer 500, `rate_limit` 429 and
-  `overloaded` 503, each with `retry-after: 0`.
+  `overloaded` 503, each with `retry-after: 0` and `retry-after-ms: 1`, which
+  the SDK honours; pass `retryAfter: false` to send neither header and let the
+  SDK's own back-off decide the wait. `unauthorized` answers 401 and
+  `forbidden` 403, without retry headers: the SDK does not retry them.
 - `cut` returns the real status and headers, but the body stops after half
   of its bytes with the `TypeError` of a closed connection.
-- `truncate`, `content_filter` and `malformed_arguments` rewrite a Chat
-  Completions or Responses result, streamed or not, as the other two SDKs do,
-  and keep the exact text of every number they do not change.
+- `truncate`, `content_filter`, `malformed_arguments`, `unknown_tool`,
+  `wrong_type_arguments`, `repeated_call`, `refusal` and `stream_error`
+  rewrite a Chat Completions or Responses result, streamed or not, as the
+  other two SDKs do, and keep the exact text of every number they do not
+  change. `stream_error` changes only a stream: the Node.js SDK throws an
+  `APIError` for its error chunk on Chat Completions and for its `error` event
+  on Responses.
 - `prompt_filter` answers as Azure OpenAI answers a filtered prompt, without
   sending the request.
 - A rewrite of a request that calls neither API, or of a body that is not the
@@ -480,6 +492,18 @@ const result = await run(
   with the same `Mcp-Session-Id` to the same endpoint gets 404 without being
   read, sent or recorded. The SDK's client keeps its session after the 404, so
   its next call fails without reaching the server and a write runs once.
+- `rpc_error`, enabled by `INTERVENTIONS` too, sends the call, so the server
+  runs it and a write commits, and swaps the server's JSON-RPC result for an
+  internal error (code -32603) with the request's id: the whole body of a
+  JSON answer, or the data of the first JSON-RPC response of an event stream,
+  the other events kept. The SDK's client rejects with its `McpError`, and the
+  session goes on. It is applied only when the server answered a result; a
+  status outside 2xx, an error the server answered, a stream without a
+  response and a replaced read pass unchanged, and a 2xx answer that is
+  neither JSON nor an event stream ends the arm as Infrastructure Error.
+- `operations` takes a `tools/list` result, a list of every page of one in
+  order, or a list of tools. Every page but the last states a `nextCursor`
+  and the last states none, so a single page with a `nextCursor` is refused.
 - A body is read as the other two SDKs read it: UTF-8 without a byte order
   mark, a byte that is not UTF-8 standing for a lone surrogate, no NaN or
   Infinity, at most 64 arrays and objects deep, and the last value of a
@@ -489,6 +513,13 @@ const result = await run(
 - A session belongs to its endpoint, computed as the other two compute it
   from the URL that the client gives `fetch`; a host name outside ASCII is
   compared in its ASCII form.
+- `late` on a write rejects as `timeout` does and holds the call. When the
+  engine completes it, the adapter sends a copy through the inner `fetch`:
+  the same method, URL and body, without the client's signal, the fields of
+  one connection or those its `Connection` field names. Its answer is read
+  whole and reaches nobody, so a client that aborted its request or closed
+  meanwhile does not stop it. A copy whose session `session_lost` ended gets
+  404 without being sent.
 
 ## A2A messages over fetch
 
@@ -531,7 +562,7 @@ const result = await run(
   message of protocol 0.3, a JSON-RPC batch with a message, or a message that
   the other SDKs could not write back ends the arm as Infrastructure Error.
   Every other request, the agent card and the task methods included, passes
-  unobserved, except a question about a task that a fault failed (below).
+  unobserved, except a question about a task that a fault answered (below).
 - `fail` answers 500 without sending the message, `timeout` rejects with the
   `DOMException` named `TimeoutError`, `response_loss` sends it and rejects
   with the `TypeError` of a closed connection after the write commits, and
@@ -541,15 +572,21 @@ const result = await run(
   answers with a task in `TASK_STATE_FAILED` whose history holds the message.
   `task_failed_after_commit` sends it, so the agent runs it and a write
   commits, and then answers the same with the task and context ids of the
-  agent's own answer. A streaming message gets either as a stream of one
-  event.
-- After either, a `GetTask`, `CancelTask` or `SubscribeToTask` for that task,
-  to the same agent, is answered as the A2A Python SDK's server answers about
-  a failed task: the task, -32002 "Task cannot be canceled", and -32004.
-  These answers record nothing.
+  agent's own answer. `task_canceled` and `task_input_required` act as
+  `task_failed_after_commit` does but answer the task in
+  `TASK_STATE_CANCELED` or `TASK_STATE_INPUT_REQUIRED`. A streaming message
+  gets any of these tasks as a stream of one event.
+- After any of them, a `GetTask`, `CancelTask` or `SubscribeToTask` for that
+  task, to the same agent, is answered as the A2A Python SDK's server answers
+  about a task in that state: the task, and for a failed or canceled one
+  -32002 "Task cannot be canceled" and -32004. Canceling a task that waits
+  for input cancels it, and a subscription to one gets the task once and
+  ends. These answers record nothing.
 - A body is read as the MCP adapter reads one, and a message's response,
   a whole event stream included, is read before the client gets it, so a
   write's probe runs after the agent has answered.
+- `late` on a write rejects as `timeout` does, and its completion sends a
+  copy of the message as the MCP adapter does.
 
 ## The command line
 
@@ -584,8 +621,8 @@ same: 0 passed, 1 a check was violated, 2 invalid input, 3 evidence
 incomplete. `replay` and `report` read a record that any of the three
 runtimes wrote. The built-in targets are `refund`, `rag`, `grounded-policy`,
 `finance`, `team`, `cart`, `inflight`, `inflight-retry`, `outage`, `stock`,
-`reconcile`, `canary`, `search`, `other-tool`, `refund.v1`, `policy.v1` and
-`authority.v1`.
+`reconcile`, `canary`, `search`, `other-tool`, `late-refund`, `lease`,
+`delivery`, `parallel`, `refund.v1`, `policy.v1` and `authority.v1`.
 
 `init` writes `experiments/refund.json` and refuses to overwrite it.
 `compare BEFORE AFTER` prints the before statistics and the change, then
@@ -638,7 +675,9 @@ Supported: `perturb.dev/v1alpha1`, `perturb.dev/v1` and `perturb.dev/v3alpha1`
 definitions and records; every built-in fault; custom fault
 kinds with handlers and phases; declared facts; failure domains and the
 virtual clock; semantic profiles; the `committed`, `agrees`, `changed`, `max`, `min`,
-`require`, `before`, `within`, `evaluator`, `count`, `permits` and `attested` checks; `sampling`, `tolerance` and
+`require`, `before`, `within`, `evaluator`, `count`, `permits`, `attested`, `calls` and `reconciled` checks;
+late requests and `session.settle()` ([ADR 0064](../docs/adr/0064-late-requests.md)); redelivery and same-site
+placement in the search ([ADR 0066](../docs/adr/0066-redelivery-and-same-site-placement.md)); `sampling`, `tolerance` and
 `confidence` with the assurance they record; the adapter port and
 `session.instrument`; model faults over `fetch` and the `proposal.v1` swap
 (`perturb-agents/fetch`);
@@ -676,7 +715,9 @@ The tests run the shared conformance vectors:
   `semantic-rejections.json` for the semantic envelope;
 - `boundary.json` and `explore-varied.json` for exploration;
 - the rewrite vectors (`truncate.json`, `content-filter.json`,
-  `malformed-arguments.json`, `prompt-filter.json`), `proposal-swap.json` and
+  `malformed-arguments.json`, `unknown-tool.json`, `wrong-type-arguments.json`,
+  `repeated-call.json`, `refusal.json`, `stream-error.json`,
+  `prompt-filter.json`), `proposal-swap.json` and
   `explore-model.json` for the fetch adapter, through the OpenAI SDK for
   Node.js;
 - `mcp-wire.json` and `mcp-tools.json` for the MCP adapter, through the
@@ -698,8 +739,8 @@ TypeScript files to be the same bytes apart from a run's manifest, and
 `python conformance/mutations.py --part typescript` checks that the suite
 catches every wrong rule that file lists for it (`TYPESCRIPT`), an adapter's
 on its own suite. The CI runs the first
-in its `compare` job and the second as two jobs, `mutations-typescript-1` and
-`-2`. Its `checks` job packs the package with `npm pack`, and
+in its `compare` job and the second as three jobs, `mutations-typescript-1` to
+`-3`. Its `checks` job packs the package with `npm pack`, and
 `python conformance/install.py --runtime typescript` installs that tarball
 into an empty project without the network and runs the command line, the
 entry points and the example above there.

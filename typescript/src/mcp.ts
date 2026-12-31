@@ -42,6 +42,7 @@ import {
   canonical,
   compact,
   decode,
+  detached,
   hextets,
   ipv4,
   isObject,
@@ -67,10 +68,12 @@ export type Fixture = (label: string, args: Record<string, unknown>) => unknown;
  * The operations for tools, after those in registered: read for a tool
  * annotated readOnlyHint true and write for any other.
  *
- * tools is a tools/list result or its list of tools. A result with a
- * nextCursor is one page of several and is refused; pass every page's tools.
- * Each tool's name must be an operation name, a letter followed by up to 63
- * letters, digits, _, . or -, and appear once. A tool that registered names as
+ * tools is a tools/list result, a list of every page of one in order, or a
+ * list of tools. Every page but the last states a nextCursor and the last
+ * states none, so a single result with a nextCursor is one page of several and
+ * is refused; pass every page. Each tool's name must be an operation name, a
+ * letter followed by up to 63 letters, digits, _, . or -, and appear once
+ * across the pages. A tool that registered names as
  * a call stays one, as for a write whose effect the host cannot observe; one
  * that it names as the other of read and write is refused, because the host
  * and the server disagree about whether it writes.
@@ -103,20 +106,39 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** The nextCursor and tools of a tools/list result, or null for anything else: a result has tools and no name. */
+function page(value: unknown): readonly [unknown, unknown] | null {
+  if (!isRecord(value) || !("tools" in value) || "name" in value) return null;
+  return [value["nextCursor"], value["tools"]];
+}
+
 function listed(tools: unknown): unknown[] {
-  let cursor: unknown = null;
-  let items: unknown = tools;
-  if (isRecord(tools)) {
-    cursor = tools["nextCursor"];
-    items = tools["tools"];
+  const single = page(tools);
+  let pages: ReadonlyArray<readonly [unknown, unknown]>;
+  if (single !== null) {
+    pages = [single];
+  } else if (Array.isArray(tools)) {
+    const each = tools.map(page);
+    const stated = each.filter((p) => p !== null);
+    pages = tools.length > 0 && stated.length === tools.length ? stated : [[null, tools]];
+  } else {
+    pages = [[null, tools]];
   }
-  if (cursor !== undefined && cursor !== null) {
-    throw new ValidationError("A tools/list result with nextCursor is one page of several");
-  }
-  if (!Array.isArray(items)) {
-    throw new ValidationError("Expected a tools/list result or a list of MCP tools");
-  }
-  return items as unknown[];
+  const found: unknown[] = [];
+  pages.forEach(([cursor, items], i) => {
+    const stated = cursor !== undefined && cursor !== null;
+    if (stated && i === pages.length - 1) {
+      throw new ValidationError("A tools/list result with nextCursor is one page of several");
+    }
+    if (!stated && i < pages.length - 1) {
+      throw new ValidationError("Only the last page of a tools/list result has no nextCursor");
+    }
+    if (!Array.isArray(items)) {
+      throw new ValidationError("Expected a tools/list result or a list of MCP tools");
+    }
+    found.push(...(items as unknown[]));
+  });
+  return found;
 }
 
 function described(tool: unknown, n: number): [string, boolean | null] {
@@ -202,28 +224,41 @@ function named(headers: Headers, url: string): string | null {
 }
 // The tool call in flight. The session_lost handler marks it with the
 // injection's attempt and rule, and the adapter answers it after the server
-// has run it.
+// has run it; the rpc_error handler marks it likewise, and the adapter swaps
+// the server's result for an error.
 class Calling {
   lost: readonly [number, number] | null = null;
+  erred: readonly [number, number] | null = null;
+  replaced = false;
 
   constructor(readonly operation: string) {}
 }
 
-async function lose(context: FaultContext): Promise<"continue" | "fail"> {
+function flight(context: FaultContext): Calling {
   const call = carried();
   if (!(call instanceof Calling) || call.operation !== context.fault.operation) {
     throw new Error(
-      "Fault kind 'session_lost' acts on an MCP tool call over HTTP, so " +
+      `Fault kind '${context.fault.kind}' acts on an MCP tool call over HTTP, so ` +
         `'${context.fault.operation}' must be a tool called through a wireFetch`,
     );
   }
-  call.lost = [context.attempt, context.rule];
+  return call;
+}
+
+async function lose(context: FaultContext): Promise<"continue" | "fail"> {
+  flight(context).lost = [context.attempt, context.rule];
   return "continue";
 }
 
-/** Pass to run(..., { interventions }), with any others, to enable session_lost. */
+async function err(context: FaultContext): Promise<"continue" | "fail"> {
+  flight(context).erred = [context.attempt, context.rule];
+  return "continue";
+}
+
+/** Pass to run(..., { interventions }), with any others, to enable session_lost and rpc_error. */
 export const INTERVENTIONS: Readonly<Record<string, Intervention>> = Object.freeze({
   session_lost: phased("dispatch", lose),
+  rpc_error: phased("response", err),
 });
 
 const OFFERS: ReadonlySet<string> = new Set(Object.keys(INTERVENTIONS));
@@ -275,7 +310,15 @@ export interface WireFetchOptions {
  * session stays lost once the 404 is recorded applied: every later request
  * with that id to the same endpoint, whatever its method, is answered 404
  * without being read, sent or recorded. An event stream that the client
- * opened before stays open.
+ * opened before stays open. rpc_error, enabled by INTERVENTIONS too, sends the
+ * request, so the server runs the call and a write commits, and then swaps the
+ * server's JSON-RPC result for an internal error (code -32603) with the
+ * request's id: the whole body of a JSON answer, or the data of the first
+ * JSON-RPC response of an event stream, the other events kept. It is applied
+ * only when the server answered a result; a status outside 2xx, an error the
+ * server answered, a stream without a response and a replaced read pass
+ * unchanged, and a 2xx answer that is neither JSON nor an event stream ends
+ * the arm as Infrastructure Error.
  */
 export function wireFetch(session: Session, inner: Fetch, options: WireFetchOptions = {}): Fetch {
   if (!(session instanceof Session)) throw new TypeError("wireFetch needs the arm's Session");
@@ -345,30 +388,62 @@ class Wire {
       throw this.port.defect(new Error(`Register MCP tool '${name}' with the Perturb scenario`));
     }
     const calling = new Calling(name);
+    const copied = body;
+    // A tool call that a late injection held, sent after its call ended (ADR
+    // 0064): a copy, without the client's signal, read whole. A session that
+    // session_lost ended stays lost, so a copy that names it is answered 404
+    // without being sent.
+    const complete = async (): Promise<Response> => {
+      if (session !== null && this.lost.has(session)) return new Response(null, { status: 404 });
+      return whole(await this.inner(url, { method, headers: detached(headers), body: copied }));
+    };
     let response: Response;
     try {
-      response = await carrying(calling, () => this.dispatch(input, init, headers, id, name, capability, args));
+      response = await carrying(calling, () =>
+        this.dispatch(input, init, headers, id, name, capability, args, calling, complete),
+      );
     } catch (error) {
-      // A later rule or the exchange ended the call before the 404. A stop or
-      // the caller's abort leaves the effect unknown.
+      // A later rule or the exchange ended the call before the 404 or the
+      // error. A stop or the caller's abort leaves the effect unknown.
       if (calling.lost !== null && !(error instanceof ExperimentStopped) && !aborted(input, init)) {
         this.port.expose(calling.lost[0], calling.lost[1], false);
+      }
+      if (calling.erred !== null && !(error instanceof ExperimentStopped) && !aborted(input, init)) {
+        this.port.expose(calling.erred[0], calling.erred[1], false);
       }
       if (error instanceof Injected) return injected(error.kind);
       throw error;
     }
     if (calling.lost !== null) {
       // The answer is built before the injection is recorded applied, and the
-      // session is lost from then on.
+      // session is lost from then on. The server's answer, and any error in
+      // its place, never reaches the client.
       const gone = new Response(null, { status: 404 });
       this.port.expose(calling.lost[0], calling.lost[1], true);
+      if (calling.erred !== null) this.port.expose(calling.erred[0], calling.erred[1], false);
       if (session !== null) this.lost.add(session);
       return gone;
+    }
+    if (calling.erred !== null) {
+      if (calling.replaced) {
+        // A replaced read never reached the server.
+        this.port.expose(calling.erred[0], calling.erred[1], false);
+        return response;
+      }
+      let swapped: readonly [Response, boolean];
+      try {
+        swapped = await errored(id, response);
+      } catch (error) {
+        if (!(error instanceof Unanswerable)) throw error;
+        throw this.port.defect(new Error(`Fault kind 'rpc_error' cannot read this answer: ${error.message}`));
+      }
+      this.port.expose(calling.erred[0], calling.erred[1], swapped[1]);
+      return swapped[0];
     }
     return response;
   }
 
-  private dispatch(
+  private async dispatch(
     input: string | URL | Request,
     init: RequestInit | undefined,
     headers: Headers,
@@ -376,6 +451,8 @@ class Wire {
     name: string,
     capability: Capability,
     args: Record<string, unknown>,
+    calling: Calling,
+    complete: () => Promise<Response>,
   ): Promise<Response> {
     const send = async (): Promise<Response> => whole(await this.inner(input, init));
     // The request's own signal: an aborted request is neither sent nor answered by an injection (#48).
@@ -386,26 +463,40 @@ class Wire {
     };
     if (capability === "write") {
       const probe = this.commits.get(name) as Probe;
-      return this.port.write(
-        name,
-        async () => {
-          const before = await this.observe(probe);
-          let response: Response;
-          try {
-            response = await send();
-          } catch (error) {
-            if (error instanceof ExperimentStopped || !(error instanceof Error) || aborted(input, init)) throw error;
-            return Receipt.failed<Response>(error, await this.settled(probe, before));
-          }
-          return new Receipt(response, !isDeepStrictEqual(await this.observe(probe), before));
-        },
-        options,
-      );
+      // Set once the call ended. A late injection's request runs after that,
+      // when the client stopped waiting and may have aborted its signal, so it
+      // goes as a copy.
+      let ended = false;
+      try {
+        return await this.port.write(
+          name,
+          async () => {
+            const held = ended;
+            const before = await this.observe(probe);
+            let response: Response;
+            try {
+              response = await (held ? complete() : send());
+            } catch (error) {
+              if (error instanceof ExperimentStopped || !(error instanceof Error) || (!held && aborted(input, init))) {
+                throw error;
+              }
+              return Receipt.failed<Response>(error, await this.settled(probe, before));
+            }
+            return new Receipt(response, !isDeepStrictEqual(await this.observe(probe), before));
+          },
+          options,
+        );
+      } finally {
+        ended = true;
+      }
     }
     if (capability === "read") {
       const fixture = this.fixtures.get(name);
-      const replacement = (fault: string): Response =>
-        answer(headers, id, fixture === undefined ? fault : fixture(fault, args));
+      const replacement = (fault: string): Response => {
+        const replaced = answer(headers, id, fixture === undefined ? fault : fixture(fault, args));
+        calling.replaced = true;
+        return replaced;
+      };
       return this.port.read(name, send, { ...options, replacement }) as Promise<Response>;
     }
     return this.port.call(name, send, options);
@@ -456,6 +547,112 @@ function answer(headers: Headers, id: unknown, value: unknown): Response {
   return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
 }
 
+// What rpc_error answers in place of the server's result: JSON-RPC's internal
+// error, with the id of the request.
+const RPC_ERROR = { code: -32603, message: "Perturb injected rpc_error: the server failed after the tool ran" };
+// An event of a stream: lines that are not empty, then an empty line.
+const EVENT = /((?:[^\r\n]+(?:\r\n|\r|\n))+)(?:\r\n|\r|\n)/g;
+const LINE = /[^\r\n]+/g;
+
+/** Why rpc_error cannot read an answer. */
+class Unanswerable extends Error {}
+
+function utf8(bytes: Uint8Array): string | null {
+  try {
+    // A byte order mark is kept, as Python keeps it.
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The answer with the server's JSON-RPC result swapped for RPC_ERROR, and
+ * whether it was swapped. A status outside 2xx, an error the server answered,
+ * and a stream without a response pass unchanged; a 2xx answer that is
+ * neither a JSON-RPC response as JSON nor an event stream throws Unanswerable.
+ */
+async function errored(id: unknown, response: Response): Promise<readonly [Response, boolean]> {
+  if (response.status < 200 || response.status >= 300) return [response, false];
+  const error = JSON.stringify({ jsonrpc: "2.0", id, error: RPC_ERROR });
+  const media = (response.headers.get("content-type") ?? "").split(";")[0]?.trim() ?? "";
+  const bytes = new Uint8Array(await response.clone().arrayBuffer());
+  let body: string;
+  if (media.toLowerCase() === "application/json") {
+    const text = utf8(bytes);
+    const found = text === null ? null : reply(text);
+    if (found === null) throw new Unanswerable("the JSON answer is not a JSON-RPC response");
+    if (found === "error") return [response, false];
+    body = error;
+  } else if (media.toLowerCase() === "text/event-stream") {
+    const text = utf8(bytes);
+    if (text === null) throw new Unanswerable("the event stream is not UTF-8");
+    const swapped = swappedStream(text, error);
+    if (swapped === null) return [response, false];
+    body = swapped;
+  } else {
+    throw new Unanswerable(`an answer of type '${media || "none"}'`);
+  }
+  const headers = new Headers();
+  for (const [name, value] of response.headers) {
+    if (name !== "content-length") headers.append(name, value);
+  }
+  const answer = new Response(new TextEncoder().encode(body), {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+  return [answer, true];
+}
+
+/**
+ * Whether the JSON text is a JSON-RPC response with a result or an error: an
+ * object without method, nested at most DEPTH deep, as a remote agent's answer
+ * is read. Null for anything else.
+ */
+function reply(text: string): "result" | "error" | null {
+  const message = parsed(text)?.[0];
+  if (!isObject(message) || Object.hasOwn(message, "method")) return null;
+  if (Object.hasOwn(message, "result")) return "result";
+  return Object.hasOwn(message, "error") ? "error" : null;
+}
+
+function isData(line: string): boolean {
+  return line === "data" || line.startsWith("data:");
+}
+
+/**
+ * The event stream with the data of its first JSON-RPC response swapped for
+ * error, or null when that response is an error or the stream holds none.
+ * Events whose data is not a JSON-RPC response are kept as they are.
+ */
+function swappedStream(text: string, error: string): string | null {
+  const events = new RegExp(EVENT.source, "g");
+  events.lastIndex = text.startsWith("\ufeff") ? 1 : 0;
+  for (let event = events.exec(text); event !== null; event = events.exec(text)) {
+    const block = event[1] as string;
+    const lines = block.match(LINE) ?? [];
+    const data = lines.filter(isData).map((line) => {
+      const value = line.slice(5);
+      return value.startsWith(" ") ? value.slice(1) : value;
+    });
+    const found = data.length > 0 ? reply(data.join("\n")) : null;
+    if (found === null) continue;
+    if (found === "error") return null;
+    const kept: string[] = [];
+    let placed = false;
+    for (const line of lines) {
+      if (!isData(line)) kept.push(line);
+      else if (!placed) {
+        kept.push(`data: ${error}`);
+        placed = true;
+      }
+    }
+    return text.slice(0, event.index) + kept.join("\n") + "\n" + text.slice(event.index + block.length);
+  }
+  return null;
+}
+
 type ToolCall = readonly [unknown, string, Record<string, unknown>];
 
 /** The id, tool name and arguments of a tools/call request, or what else it is. */
@@ -479,7 +676,12 @@ function toolCall(bytes: Uint8Array): ToolCall | "batch" | "unwritable" | null {
  * back; null for text that is not JSON or nests deeper than DEPTH.
  */
 function readJson(bytes: Uint8Array): [unknown, boolean] | null {
-  const reader = new Reader(decode(bytes));
+  return parsed(decode(bytes));
+}
+
+/** The JSON value of text, nested at most DEPTH deep, and whether it can be written back; null for anything else. */
+function parsed(text: string): [unknown, boolean] | null {
+  const reader = new Reader(text);
   try {
     const value = reader.value(1);
     reader.space();

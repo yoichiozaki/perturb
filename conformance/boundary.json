@@ -79,7 +79,7 @@
         "incomplete": 0,
         "ineffective": 4,
         "exposed": 20,
-        "omitted": {"incompatible": 16, "superset": 12, "varied": 0, "alone": 0, "budget": 0, "stopped": 0, "size": 0}
+        "omitted": {"incompatible": 17, "superset": 12, "varied": 0, "alone": 0, "budget": 0, "stopped": 0, "size": 0}
       }
     },
     {
@@ -436,7 +436,7 @@
         "incomplete": 0,
         "ineffective": 10,
         "exposed": 45,
-        "omitted": {"incompatible": 9, "superset": 0, "varied": 0, "alone": 0, "budget": 0, "stopped": 0, "size": 0}
+        "omitted": {"incompatible": 11, "superset": 0, "varied": 0, "alone": 0, "budget": 0, "stopped": 0, "size": 0}
       }
     },
     {
@@ -547,7 +547,7 @@
         "incomplete": 0,
         "ineffective": 4,
         "exposed": 20,
-        "omitted": {"incompatible": 16, "superset": 0, "varied": 0, "alone": 12, "budget": 0, "stopped": 0, "size": 0}
+        "omitted": {"incompatible": 17, "superset": 0, "varied": 0, "alone": 12, "budget": 0, "stopped": 0, "size": 0}
       }
     },
     {
@@ -565,7 +565,7 @@
         "incomplete": 0,
         "ineffective": 3,
         "exposed": 19,
-        "omitted": {"incompatible": 6, "superset": 0, "varied": 0, "alone": 12, "budget": 0, "stopped": 0, "size": 0}
+        "omitted": {"incompatible": 7, "superset": 0, "varied": 0, "alone": 12, "budget": 0, "stopped": 0, "size": 0}
       }
     },
     {

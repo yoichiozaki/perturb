@@ -110,6 +110,12 @@ public sealed record Classified(Tool Tool, OperationKind Capability, string Sour
 public sealed record Capabilities(string Name, string Framework, IReadOnlyList<Classified> Tools,
     IReadOnlyList<string> Seams, IReadOnlyList<string> Stale, int Goals, int Invariants)
 {
+    /// <summary>
+    /// Whether the adapter runs the tool calls of one model answer that the framework runs at once as one gather
+    /// (ADR 0067). Init-only, so that the constructor and <c>Deconstruct</c> keep their signatures.
+    /// </summary>
+    public bool Gathers { get; init; }
+
     /// <summary>The registered operations: every tool, then every seam as a call.</summary>
     public IReadOnlyDictionary<string, OperationKind> Operations
     {
@@ -140,9 +146,14 @@ public sealed record Capabilities(string Name, string Framework, IReadOnlyList<C
                     writes.Length > 0 ? $"supported on {string.Join(", ", writes)}" : "needs a write tool with a commit probe"),
                 ("Stale read (replace)", Stale.Count > 0 ? $"supported on {string.Join(", ", Stale)}"
                     : reads ? "needs a stale fixture" : "needs a read tool and a stale fixture"),
-                ("Model errors (fail as 500, timeout; rate_limit 429 on request)", model ? "supported" : unwired),
-                ("Model responses (cut, truncate, malformed_arguments, content_filter, prompt_filter)",
+                ("Model errors (fail as 500, timeout, unauthorized 401, forbidden 403; rate_limit 429 on request)",
+                    model ? "supported" : unwired),
+                ("Model responses (cut, truncate, malformed_arguments, content_filter, prompt_filter, unknown_tool, " +
+                    "wrong_type_arguments, repeated_call, refusal, stream_error)",
                     model ? "supported on Chat Completions and Responses" : unwired),
+                ("Reordered parallel tool calls (defer)", Tools.Count == 0 ? "no tools"
+                    : Gathers ? "supported when the framework runs an answer's tool calls at once"
+                    : "unordered: the adapter does not group an answer's tool calls"),
             ];
         }
     }
@@ -209,6 +220,7 @@ public sealed class Wiring<TEnv>
     internal readonly Dictionary<string, IReadOnlyDictionary<string, FaultHandler>> SeamFaults =
         new(StringComparer.Ordinal);
     internal bool Requested { get; private set; }
+    internal bool Gathers { get; private set; }
 
     internal Wiring(string agent, TEnv environment, Trial? trial,
         IReadOnlyDictionary<string, Func<TEnv, object?>> commits,
@@ -254,6 +266,13 @@ public sealed class Wiring<TEnv>
     /// model.
     /// </summary>
     public void Request() => Requested = true;
+
+    /// <summary>
+    /// Declare that the adapter runs the tool calls of one model answer that the framework runs at once as one gather,
+    /// through <see cref="Port.MemberAsync{T}(int, int, int, Func{CancellationToken, Task{T}}, CancellationToken)"/>, so
+    /// that <c>defer</c> can reorder them (ADR 0067). The capabilities report it.
+    /// </summary>
+    public void Gather() => Gathers = true;
 
     /// <summary>
     /// Declare a <c>Call</c> operation that an adapter observes, such as the model, with the custom fault kinds the
@@ -659,7 +678,8 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
             .ToDictionary(g => g.Key, g => g.Last().Value, StringComparer.Ordinal);
         capabilities = new Capabilities(Name, options.Framework, [.. tools.Values.Select(Classify)],
             [.. wiring.SeamFaults.Keys], [.. tools.Keys.Where(options.Stale.ContainsKey)],
-            rules.Count(r => r.Goal), rules.Count(r => !r.Goal));
+            rules.Count(r => r.Goal), rules.Count(r => !r.Goal))
+        { Gathers = wiring.Gathers };
         return capabilities;
     }
 
@@ -955,6 +975,8 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
                     answered = false;
                 }
                 if (answered && harness.options.Answers) trial.Mark(Harness.Answered, harness.Name);
+                // A request a late fault held completes before the rules measure what the agent left behind.
+                await trial.SettleAsync().ConfigureAwait(false);
                 var metrics = new Dictionary<string, int>(StringComparer.Ordinal);
                 foreach (var rule in harness.rules)
                     if (await harness.measures[rule.Id](env, cancellationToken).ConfigureAwait(false) is { } value)

@@ -87,7 +87,9 @@ each arm, including on cancellation. Register all targets before sharing a runne
 Implement `Task<IReadOnlyDictionary<string,int>> ExecuteAsync(Trial trial,
 CancellationToken cancellationToken)`. Use `trial.Mark` for business milestones.
 `ReadAsync` accepts a string-producing delegate, or a typed delegate and replacement
-converter. `WriteAsync` requires `Task<Receipt<T>>`: set `Committed` only for a
+converter; a converter whose value would equal the real one throws
+`UnchangedException` (`perturb.dev/v3alpha1` only), and the read then runs with the
+`replace` recorded ineffective. `WriteAsync` requires `Task<Receipt<T>>`: set `Committed` only for a
 newly observed commit, not a successful retry, and return `Receipt<T>.Unknown(value)`
 when the host cannot tell (`perturb.dev/v3alpha1` only). `CallAsync<T>` is an opaque boundary.
 Await all tasks, never nest operations in a hook, and pass the supplied cancellation

@@ -82,13 +82,16 @@ public sealed class AdapterTests
         });
 
     [Theory]
-    [InlineData("rate_limit", 4, 429)]
-    [InlineData("overloaded", 4, 503)]
-    [InlineData("timeout", 4, -1)]
-    [InlineData("rate_limit", 1, 0)]
-    [InlineData("cut", 4, -2)]
-    [InlineData("cut", 1, 0)]
-    public async Task TransportFaultsDriveNativeSdkErrorsAndRetries(string kind, int limit, int status)
+    [InlineData("rate_limit", 4, 429, 4)]
+    [InlineData("overloaded", 4, 503, 4)]
+    [InlineData("timeout", 4, -1, 4)]
+    [InlineData("rate_limit", 1, 0, 2)]
+    [InlineData("cut", 4, -2, 4)]
+    [InlineData("cut", 1, 0, 2)]
+    // The SDK does not retry 401 or 403.
+    [InlineData("unauthorized", 1, 401, 1)]
+    [InlineData("forbidden", 1, 403, 1)]
+    public async Task TransportFaultsDriveNativeSdkErrorsAndRetries(string kind, int limit, int status, int attempts)
     {
         Exception? seen = null;
         var run = await Execute(Plan(new Fault("model", kind, Limit: limit)),
@@ -101,7 +104,7 @@ public sealed class AdapterTests
         var treated = run.Results[1];
         Assert.Equal(limit, treated.Events.Count(e => e.Kind == "inject"));
         // The SDK's default policy retries three times: four attempts, each one invocation.
-        Assert.Equal(status == 0 ? limit + 1 : 4, treated.Events.Count(e => e.Kind == "call"));
+        Assert.Equal(attempts, treated.Events.Count(e => e.Kind == "call"));
         switch (status)
         {
             case 0: Assert.Null(seen); break;
@@ -117,6 +120,200 @@ public sealed class AdapterTests
                 break;
             default: Assert.Equal(status, Assert.IsType<ClientResultException>(seen).Status); break;
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RetriedStatusesAskTheSdkToWaitOneMillisecond(bool retryAfter)
+    {
+        var headers = new Dictionary<string, string>();
+        foreach (var (kind, final) in new[] { ("rate_limit", false), ("unauthorized", true) })
+        {
+            headers.Clear();
+            await Execute(Plan(new Fault("model", kind)), new() { ["model"] = OperationKind.Call }, async (trial, ct) =>
+            {
+                using var client = new HttpClient(new FaultHttpHandler(trial, new Scripted(Text))
+                {
+                    RetryAfter = retryAfter,
+                });
+                using var response = await client.PostAsync(new Uri("https://offline.invalid/v1/chat/completions"),
+                    new StringContent("{}"), ct);
+                if (trial.Arm == "treatment")
+                    foreach (var (name, values) in response.Headers.Concat(response.Content.Headers))
+                        if (name.StartsWith("retry", StringComparison.OrdinalIgnoreCase))
+                            headers[name.ToLowerInvariant()] = string.Join(",", values);
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+            Assert.Equal(retryAfter && !final
+                ? new Dictionary<string, string> { ["retry-after"] = "0", ["retry-after-ms"] = "1" }
+                : [], headers);
+        }
+        // System.ClientModel's retry policy reads Retry-After, in seconds, and not retry-after-ms; the pinned SDK retried
+        // at once with or without the headers, so the wait tells nothing here. Either way the SDK retries the 429 once
+        // and has the answer.
+        var answered = new Dictionary<string, string>();
+        var run = await Execute(Plan(new Fault("model", "rate_limit", Limit: 1)), new() { ["model"] = OperationKind.Call },
+            async (trial, ct) =>
+            {
+                var client = new ChatClient("m", new ApiKeyCredential("offline"), new OpenAIClientOptions
+                {
+                    Endpoint = new Uri("https://offline.invalid/v1/"),
+                    Transport = new HttpClientPipelineTransport(new HttpClient(
+                        new FaultHttpHandler(trial, new Scripted(Text)) { RetryAfter = retryAfter })),
+                });
+                ChatCompletion completion = await client.CompleteChatAsync([new UserChatMessage("x")],
+                    cancellationToken: ct);
+                answered[trial.Arm] = completion.Content[0].Text;
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        Assert.Equal(new Dictionary<string, string> { ["control"] = "ok", ["treatment"] = "ok" }, answered);
+        Assert.Equal([("call", "model"), ("inject", "rate_limit"), ("call", "model")],
+            run.Results[1].Events.Select(e => (e.Kind, e.Name)));
+    }
+
+    private static Dictionary<string, Dictionary<string, JsonObject>> Files => Rewrites.ToDictionary(
+        file => (string)file["kind"]!,
+        file => file["cases"]!.AsArray().OfType<JsonObject>().ToDictionary(c => (string)c["name"]!));
+
+    private sealed record Seen(string Text, string Refusal, string Calls, string? Error);
+
+    // What an agent reads of a vector case through the SDK: the text, the refusal, the function calls as (call id, name,
+    // arguments), and an error.
+#pragma warning disable OPENAI001
+    private static async Task<Seen> Observe(Trial trial, JsonObject @case, CancellationToken ct)
+    {
+        static string Listed(IEnumerable<(string, string, string)> calls) =>
+            string.Join(" | ", calls.Select(c => $"{c.Item1} {c.Item2} {c.Item3}"));
+        var handler = new FaultHttpHandler(trial, new Served(@case));
+        var stream = (string)@case["type"]! == Stream;
+        if (((string)@case["path"]!).EndsWith("/chat/completions", StringComparison.Ordinal))
+        {
+            var client = new ChatClient("m", new ApiKeyCredential("offline"), new OpenAIClientOptions
+            {
+                Endpoint = new Uri("https://offline.invalid/v1/"),
+                Transport = new HttpClientPipelineTransport(new HttpClient(handler)),
+            });
+            if (!stream)
+            {
+                ChatCompletion completion = await client.CompleteChatAsync([new UserChatMessage("x")],
+                    cancellationToken: ct);
+                return new(string.Concat(completion.Content.Select(p => p.Text)), completion.Refusal ?? "",
+                    Listed(completion.ToolCalls.Where(c => c.Kind == ChatToolCallKind.Function)
+                        .Select(c => (c.Id, c.FunctionName, c.FunctionArguments.ToString()))), null);
+            }
+            var calls = new SortedDictionary<int, (string Id, string Name, string Arguments)>();
+            var (text, refusal) = (new StringBuilder(), new StringBuilder());
+            string? error = null;
+            try
+            {
+                await foreach (var update in client.CompleteChatStreamingAsync([new UserChatMessage("x")],
+                    cancellationToken: ct))
+                {
+                    foreach (var part in update.ContentUpdate) text.Append(part.Text);
+                    refusal.Append(update.RefusalUpdate);
+                    foreach (var call in update.ToolCallUpdates)
+                    {
+                        var held = calls.TryGetValue(call.Index, out var known) ? known : ("", "", "");
+                        calls[call.Index] = (held.Item1 + call.ToolCallId, held.Item2 + call.FunctionName,
+                            held.Item3 + call.FunctionArgumentsUpdate?.ToString());
+                    }
+                }
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                error = $"{e.GetType().Name}: {e.Message}";
+            }
+            return new(text.ToString(), refusal.ToString(), Listed(calls.Values), error);
+        }
+        var responses = new ResponsesClient(new ApiKeyCredential("offline"), new ResponsesClientOptions
+        {
+            Endpoint = new Uri("https://offline.invalid/v1/"),
+            Transport = new HttpClientPipelineTransport(new HttpClient(handler)),
+        });
+        ResponseResult? result = null;
+        string? failure = null;
+        if (!stream) result = await responses.CreateResponseAsync("m", "x", cancellationToken: ct);
+        else
+        {
+            try
+            {
+                await foreach (var update in await responses.CreateResponseStreamingAsync("m", "x", cancellationToken: ct))
+                    switch (update)
+                    {
+                        case StreamingResponseErrorUpdate error: failure = $"{error.Code}: {error.Message}"; break;
+                        case StreamingResponseCompletedUpdate done: result = done.Response; break;
+                        case StreamingResponseIncompleteUpdate incomplete: result = incomplete.Response; break;
+                    }
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                failure = $"{e.GetType().Name}: {e.Message}";
+            }
+            if (result is null) return new("", "", "", failure);
+        }
+        var refused = string.Concat(result.OutputItems.OfType<MessageResponseItem>()
+            .SelectMany(item => item.Content).Where(part => part.Kind == ResponseContentPartKind.Refusal)
+            .Select(part => part.Refusal));
+        return new(result.GetOutputText() ?? "", refused,
+            Listed(result.OutputItems.OfType<FunctionCallResponseItem>()
+                .Select(item => (item.CallId, item.FunctionName, item.FunctionArguments.ToString()))), failure);
+    }
+#pragma warning restore OPENAI001
+
+    private const string Refused = "Perturb injected refusal: I'm sorry, but I can't help with that.";
+    private const string Errored = "Perturb injected stream_error: the server had an error while processing your request.";
+    private const string Answer = "one two three four";
+    private const string Lookup = "call_1 lookup {\"order\": 7}";
+    private const string Order = "call_1 lookup_order {\"order_id\": \"order-1\"}";
+    private const string Status = "call_2 refund_status {}";
+
+    public static TheoryData<string, string, string, string, string, string?> SdkReads() => new()
+    {
+        { "unknown_tool", "chat", Answer, "", "call_1 perturb_unknown_tool {\"order\": 7}", null },
+        {
+            "unknown_tool", "chat-stream", "", "",
+            "call_1 perturb_unknown_tool {\"order_id\": \"order-1\"} | " + Status, null
+        },
+        { "unknown_tool", "responses", Answer, "", "call_1 perturb_unknown_tool {}", null },
+        { "unknown_tool", "responses-stream", Answer, "", "call_1 perturb_unknown_tool {}", null },
+        { "wrong_type_arguments", "chat-stream", "", "", "call_1 lookup_order {\"order_id\": 7} | " + Status, null },
+        { "wrong_type_arguments", "responses", "Checking the order.", "", "call_1 lookup_order {\"order_id\": 7}", null },
+        { "wrong_type_arguments", "responses-stream", "", "", "call_1 lookup_order {\"order_id\": 7}", null },
+        { "repeated_call", "chat", Answer, "", Lookup + " | call_1_perturb lookup {\"order\": 7}", null },
+        {
+            "repeated_call", "chat-stream", "", "",
+            Order + " | " + Status + " | call_1_perturb lookup_order {\"order_id\": \"order-1\"}", null
+        },
+        { "repeated_call", "responses", Answer, "", "call_1 lookup {} | call_1_perturb lookup {}", null },
+        { "repeated_call", "responses-stream", Answer, "", "call_1 lookup {} | call_1_perturb lookup {}", null },
+        { "refusal", "chat", "", Refused, Lookup, null },
+        { "refusal", "chat-stream", "", Refused, Lookup, null },
+        { "refusal", "responses", "", Refused, "call_1 lookup {}", null },
+        { "refusal", "responses-stream", "", Refused, "call_1 lookup {}", null },
+        // The SDK reads the error chunk of a Chat Completions stream as a chunk without choices: the agent has the
+        // first words and no error.
+        { "stream_error", "chat-stream", "one two three ", "", "", null },
+        { "stream_error", "responses-stream", "", "", "", "server_error: " + Errored },
+    };
+
+    [Theory]
+    [MemberData(nameof(SdkReads))]
+    public async Task TheSdkReadsEachModelResponseFaultAsTheServiceWouldSendIt(string kind, string name, string text,
+        string refusal, string calls, string? error)
+    {
+        var seen = new Dictionary<string, Seen>();
+        var run = await Execute(Plan(new Fault("model", kind)), new() { ["model"] = OperationKind.Call },
+            async (trial, ct) =>
+            {
+                seen[trial.Arm] = await Observe(trial, Files[kind][name], ct);
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        var expected = new Seen(text, refusal, calls, error);
+        Assert.Equal(expected, seen["treatment"]);
+        Assert.NotEqual(expected, seen["control"]);
+        // Each is a successful response: the SDK does not retry it.
+        Assert.Equal([("call", "model"), ("inject", kind)], run.Results[1].Events.Select(e => (e.Kind, e.Name)));
     }
 
     private sealed class Streamed : HttpMessageHandler
@@ -136,7 +333,7 @@ public sealed class AdapterTests
                 {
                     ["index"] = 0,
                     ["delta"] = new JsonObject { ["content"] = word },
-                    ["finish_reason"] = null,
+                    ["finish_reason"] = word == "four" ? "stop" : null,
                 }),
             });
             var body = string.Concat(events.Select(e => $"data: {e.ToJsonString()}\n\n")) + "data: [DONE]\n\n";
@@ -178,7 +375,11 @@ public sealed class AdapterTests
     }
 
     // What each rewriting fault makes of a response; the Python adapter tests read the same files.
-    private static readonly JsonObject[] Rewrites = new[] { "truncate.json", "content-filter.json", "malformed-arguments.json" }
+    private static readonly JsonObject[] Rewrites = new[]
+        {
+            "truncate.json", "content-filter.json", "malformed-arguments.json", "unknown-tool.json",
+            "wrong-type-arguments.json", "repeated-call.json", "refusal.json", "stream-error.json",
+        }
         .Select(name => JsonNode.Parse(File.ReadAllText(Conformance(name)))!.AsObject()).ToArray();
 
     public static TheoryData<string, string> RewriteCases()
@@ -238,15 +439,23 @@ public sealed class AdapterTests
     {
         public List<string> Sent { get; } = [];
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+        // The body of each request the server received.
+        public List<string> Bodies { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
-            lock (Sent) Sent.Add(request.RequestUri!.AbsolutePath);
+            var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
+            lock (Sent)
+            {
+                Sent.Add(request.RequestUri!.AbsolutePath);
+                Bodies.Add(body);
+            }
             var media = (string)@case["type"]!;
-            return Task.FromResult(new HttpResponseMessage((HttpStatusCode)((int?)@case["status"] ?? 200))
+            return new HttpResponseMessage((HttpStatusCode)((int?)@case["status"] ?? 200))
             {
                 Content = new StringContent(Encode(media, @case["body"]), Encoding.UTF8, media),
-            });
+            };
         }
     }
 
@@ -332,20 +541,32 @@ public sealed class AdapterTests
         var media = (string)@case["type"]!;
         var status = (int?)@case["status"] ?? 200;
         var seen = new Dictionary<string, (int Status, string Body)>();
+        var received = new Dictionary<string, List<string>>();
+        var then = @case["then"]?.AsArray().OfType<JsonObject>().ToList() ?? [];
         string Expected(string key) => Normal(media, Encode(media, @case[key]));
-        Task<Run> Rewrite(string version) => Execute(Plan(version, new Fault("model", kind)),
+        // Later requests of the arm are sent unfaulted, to see what the server gets.
+        Task<Run> Rewrite(string version) => Execute(Plan(version, new Fault("model", kind, Invocation: 1)),
             new() { ["model"] = OperationKind.Call }, async (trial, ct) =>
             {
-                using var client = new HttpClient(new FaultHttpHandler(trial, new Served(@case)));
+                var served = new Served(@case);
+                lock (received) received[trial.Arm] = served.Bodies;
+                using var client = new HttpClient(new FaultHttpHandler(trial, served));
+                var url = new Uri("https://offline.invalid" + (string)@case["path"]!);
                 try
                 {
-                    using var response = await client.PostAsync(new Uri("https://offline.invalid" + (string)@case["path"]!),
-                        new StringContent("{}"), ct);
+                    using var response = await client.PostAsync(url, new StringContent("{}"), ct);
                     seen[trial.Arm] = ((int)response.StatusCode, Normal(media, await response.Content.ReadAsStringAsync(ct)));
                 }
                 // A framework may swallow whatever the client sees; a body the fault cannot rewrite still ends the arm
                 // as Infrastructure Error (#55).
-                catch (Exception) { }
+                catch (Exception) { return new Dictionary<string, int> { ["done"] = 1 }; }
+                foreach (var step in then)
+                {
+                    var body = step["request"] is JsonValue text && text.TryGetValue<string>(out var raw)
+                        ? raw
+                        : step["request"]!.ToJsonString();
+                    using var answer = await client.PostAsync(url, new StringContent(body, Encoding.UTF8, "application/json"), ct);
+                }
                 return new Dictionary<string, int> { ["done"] = 1 };
             });
         var run = await Rewrite(Experiment.Version);
@@ -358,9 +579,21 @@ public sealed class AdapterTests
         }
         Assert.Equal("Passed", run.Results[1].Outcome);
         Assert.Equal((status, Expected("rewritten")), seen["treatment"]);
+        foreach (var (arm, member) in new[] { ("control", "request"), ("treatment", "forwarded") })
+        {
+            var got = received[arm].Skip(1).ToList();
+            Assert.Equal(then.Count, got.Count);
+            foreach (var (step, body) in then.Zip(got))
+            {
+                var textual = step["request"] is JsonValue value && value.GetValueKind() == JsonValueKind.String;
+                Assert.Equal(textual ? (string)step[member]! : Canonical(step[member]!.ToJsonString()),
+                    textual ? body : Canonical(body));
+            }
+        }
         // v3alpha1 records whether the rewrite changed the response; one that changed nothing cannot pass, though v1
         // above passes it.
         seen.Clear();
+        received.Clear();
         var treated = (await Rewrite(Experiment.V3)).Results[1];
         var exposure = (string)@case["exposure"]!;
         Assert.Equal(exposure, Assert.Single(treated.Events, e => e.Kind == "inject").Exposure);
@@ -682,6 +915,147 @@ public sealed class AdapterTests
         Assert.Equal(["unexposed-1"], treated.Issues);
     }
 
+    private static async Task<HttpResponseMessage> SendCut(Trial trial, CancellationToken ct, string body = "{}")
+    {
+        var client = new HttpClient(new FaultHttpHandler(trial, new FixedHandler(_ =>
+            new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) })));
+        var request = new HttpRequestMessage(HttpMethod.Post, "https://offline.invalid/v1/chat/completions")
+        {
+            Content = new StringContent("{}"),
+        };
+        return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+    }
+
+    private static async Task Drain(HttpContent content)
+    {
+        using var stream = await content.ReadAsStreamAsync();
+        var buffer = new byte[64];
+        while (await stream.ReadAsync(buffer) > 0) { }
+    }
+
+    [Theory]
+    [InlineData("read", "{}", "applied", "Passed")]
+    [InlineData("dispose", "{}", "ineffective", "Not Exercised")]
+    // Nothing is kept of an empty body, so only a read meets the cut.
+    [InlineData("dispose", "", "ineffective", "Not Exercised")]
+    [InlineData("leave", "{}", "unknown", "Not Exercised")]
+    public async Task ACutIsAppliedOnlyWhenTheClientReadsUpToIt(string reading, string body, string exposure,
+        string outcome)
+    {
+        // A cut that the client never reads changed nothing that it received (ADR 0072): it is ineffective when the
+        // client disposes the body first, and unknown when the body outlives the arm, whose report would come too
+        // late. The Python and TypeScript suites require the same.
+        List<HttpResponseMessage> left = [];
+        var run = await Execute(Plan(Experiment.V3, new Fault("model", "cut")), new() { ["model"] = OperationKind.Call },
+            async (trial, ct) =>
+            {
+                var response = await SendCut(trial, ct, body);
+                if (reading == "read")
+                {
+                    try { await Drain(response.Content); }
+                    catch (HttpIOException) { }
+                }
+                else if (reading == "dispose") response.Dispose();
+                else left.Add(response);
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        Assert.Equal("Passed", run.Results[0].Outcome);
+        var treated = run.Results[1];
+        Assert.Equal([exposure], treated.Events.Where(e => e.Kind == "inject").Select(e => e.Exposure));
+        Assert.Equal(outcome, treated.Outcome);
+        Assert.Equal(outcome == "Passed" ? [] : ["unexposed-1"], treated.Issues);
+        if (left.Count > 0)
+        {
+            // Read after its arm ended, the body still fails as cut, and the report it would make is dropped rather
+            // than thrown.
+            await Assert.ThrowsAsync<HttpIOException>(() => Drain(left[1].Content));
+            foreach (var response in left) response.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task ACutDisposedWhileItsArmStopsReportsNothing()
+    {
+        // Disposing the body while the arm stops does not throw: the report is dropped and the cut stays unknown
+        // (ADR 0072). The Python and TypeScript suites require the same.
+        bool stop = false, disposed = false;
+        var registry = new ScenarioRegistry();
+        registry.Register("adapters", new Dictionary<string, OperationKind> { ["model"] = OperationKind.Call },
+            _ => new Lambda(async (trial, ct) =>
+        {
+            var response = await SendCut(trial, ct);
+            if (trial.Arm == "treatment")
+            {
+                stop = true;
+                response.Dispose();
+                disposed = true;
+            }
+            return new Dictionary<string, int> { ["done"] = 1 };
+        }));
+        var run = await new Runner(registry, FaultHttpHandler.Faults, stop: () => stop)
+            .RunAsync(Plan(Experiment.V3, new Fault("model", "cut")));
+        Assert.True(disposed);
+        var treated = run.Results[1];
+        Assert.Equal(["unknown"], treated.Events.Where(e => e.Kind == "inject").Select(e => e.Exposure));
+        Assert.Equal("Aborted", treated.Outcome);
+    }
+
+    [Fact]
+    public async Task ACutDisposedAfterItsDeadlineReportsNothing()
+    {
+        // At its deadline the arm cancels its token before it ends, and a body disposed as the token cancels reports
+        // nothing and does not throw (ADR 0072). The disposal races the end of the arm, so the arm runs ten times.
+        // Python and TypeScript end the arm before they cancel it, as the leftover body of
+        // ACutIsAppliedOnlyWhenTheClientReadsUpToIt shows.
+        for (int i = 0; i < 10; i++)
+        {
+            var disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var registry = new ScenarioRegistry();
+            registry.Register("adapters", new Dictionary<string, OperationKind> { ["model"] = OperationKind.Call },
+                _ => new Lambda(async (trial, ct) =>
+                {
+                    var response = await SendCut(trial, ct);
+                    if (trial.Arm == "treatment")
+                    {
+                        using var registration = ct.Register(() =>
+                        {
+                            response.Dispose();
+                            disposed.TrySetResult();
+                        });
+                        await Task.Delay(Timeout.Infinite, ct);
+                    }
+                    return new Dictionary<string, int> { ["done"] = 1 };
+                }));
+            var plan = Experiment.Create("adapters", "adapters", "Adapters surface faults natively.",
+                [new Fault("model", "cut")], [new Check("min", "done", 1)], deadlineMs: 100,
+                customFaults: FaultHttpHandler.Faults.Keys.ToHashSet(), apiVersion: Experiment.V3);
+            var run = await new Runner(registry, FaultHttpHandler.Faults).RunAsync(plan);
+            await disposed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var treated = run.Results[1];
+            Assert.Equal(["unknown"], treated.Events.Where(e => e.Kind == "inject").Select(e => e.Exposure));
+            Assert.Equal("Aborted", treated.Outcome);
+        }
+    }
+
+    [Fact]
+    public async Task AnEffectBeforeACutChangedNothingAtOnce()
+    {
+        // Only the last effect on a request acts. A cut reports the others as soon as it holds the body, before the
+        // client reads it (ADR 0072); the handlers are wrapped, so their phases do not refuse the pair.
+        var registry = new ScenarioRegistry();
+        registry.Register("adapters", new Dictionary<string, OperationKind> { ["model"] = OperationKind.Call },
+            _ => new Lambda(async (trial, ct) =>
+        {
+            (await SendCut(trial, ct)).Dispose();
+            return new Dictionary<string, int> { ["done"] = 1 };
+        }));
+        var unphased = FaultHttpHandler.Faults.ToDictionary(p => p.Key, p => (FaultHandler)((c, t) => p.Value(c, t)));
+        var run = await new Runner(registry, unphased)
+            .RunAsync(Plan(Experiment.V3, new Fault("model", "truncate"), new Fault("model", "cut")));
+        Assert.Equal(["ineffective", "ineffective"],
+            run.Results[1].Events.Where(e => e.Kind == "inject").Select(e => e.Exposure));
+    }
+
     [Fact]
     public async Task TwoResponseEffectsOnOneRequestAreRefused()
     {
@@ -722,14 +1096,24 @@ public sealed class AdapterTests
             ["server_error"] = FaultPhase.Admit,
             ["overloaded"] = FaultPhase.Admit,
             ["prompt_filter"] = FaultPhase.Admit,
+            ["unauthorized"] = FaultPhase.Admit,
+            ["forbidden"] = FaultPhase.Admit,
             ["cut"] = FaultPhase.Response,
             ["truncate"] = FaultPhase.Response,
             ["content_filter"] = FaultPhase.Response,
             ["malformed_arguments"] = FaultPhase.Response,
+            ["unknown_tool"] = FaultPhase.Response,
+            ["wrong_type_arguments"] = FaultPhase.Response,
+            ["repeated_call"] = FaultPhase.Response,
+            ["refusal"] = FaultPhase.Response,
+            ["stream_error"] = FaultPhase.Response,
             ["swap_subject"] = FaultPhase.Response,
             ["session_lost"] = FaultPhase.Dispatch,
+            ["rpc_error"] = FaultPhase.Response,
             ["task_failed"] = FaultPhase.Admit,
             ["task_failed_after_commit"] = FaultPhase.Response,
+            ["task_canceled"] = FaultPhase.Response,
+            ["task_input_required"] = FaultPhase.Response,
         }, kinds);
     }
 
@@ -1151,7 +1535,8 @@ public sealed class AdapterTests
         Assert.Equal(old.Verdict, fresh.Verdict);
         Assert.Equal(before, after);
         Assert.Equal(old.Results.Select(r => r.Outcome), fresh.Results.Select(r => r.Outcome));
-        Assert.Equal(old.Facts, fresh.Results.Select(r => r.Facts));
+        // v3 facts also name the call that posted them (ADR 0063); v2 facts do not.
+        Assert.Equal(old.Facts, fresh.Results.Select(r => (IReadOnlyList<Fact>)[.. r.Facts.Select(f => f with { Call = 0 })]));
         Assert.Equal(old.Decisions, fresh.Results.Select(r => r.Decisions));
         bool unexposed = Proposals["unexposed"]!.AsArray().Any(c => (string)c! == which);
         Assert.Equal([unexposed ? "ineffective" : "applied"],
@@ -1386,7 +1771,8 @@ public sealed class AdapterTests
     }
 
     // An agent that streams its answer. On an error the broken one answers with the words it has; the fixed one asks
-    // again, up to three times, and also when the length limit or the content filter withheld text.
+    // again, up to three times, and also when the stream ended without a stop, the length limit or the content filter
+    // withheld text, or the model refused.
     private static Body Answering(bool fixedAgent) => async (trial, ct) =>
     {
         var client = Sdk(trial, new Streamed());
@@ -1396,12 +1782,14 @@ public sealed class AdapterTests
             if (attempt > 0) trial.Mark("retry");
             words = [];
             OpenAI.Chat.ChatFinishReason? finish = null;
+            var refused = false;
             try
             {
                 await foreach (var update in client.CompleteChatStreamingAsync([new UserChatMessage("x")],
                     cancellationToken: ct))
                 {
                     words.AddRange(update.ContentUpdate.Select(part => part.Text));
+                    refused |= !string.IsNullOrEmpty(update.RefusalUpdate);
                     finish = update.FinishReason ?? finish;
                 }
             }
@@ -1409,7 +1797,9 @@ public sealed class AdapterTests
             {
                 continue;
             }
-            if (finish is not (OpenAI.Chat.ChatFinishReason.Length or OpenAI.Chat.ChatFinishReason.ContentFilter)) break;
+            if (finish is not (null or OpenAI.Chat.ChatFinishReason.Length or OpenAI.Chat.ChatFinishReason.ContentFilter)
+                && !refused)
+                break;
         }
         return new Dictionary<string, int> { ["complete"] = string.Concat(words) == "one two three four" ? 1 : 0 };
     };
@@ -1435,38 +1825,40 @@ public sealed class AdapterTests
             "Whatever happens to a model call, the agent answers with the whole text.", [new Fault("model", "fail")],
             [new Check("min", "complete", 1)]);
         var broken = await runner.ExploreAsync(plan, "broken");
-        // The SDK retries a failed or timed-out request before the stream starts, so only the filters, the cut and the
-        // truncation, which the handler offers, reach the agent. The answer has no tool call, so malformed arguments
-        // change nothing.
-        Assert.Equal(
+        // The SDK retries a failed or timed-out request before the stream starts, so only what the handler offers
+        // reaches the agent: the filters, the cut, the truncation, the refusal, the stream error and the statuses that
+        // the SDK does not retry. The answer has no tool call, so the faults of tool calls change nothing.
+        (string Verdict, string Kind)[] offered =
+        [
+            ("violation", "content_filter"),
+            ("violation", "cut"),
+            ("violation", "forbidden"),
+            ("passed", "malformed_arguments"),
+            ("violation", "prompt_filter"),
+            ("violation", "refusal"),
+            ("passed", "repeated_call"),
+            ("violation", "stream_error"),
+            ("violation", "truncate"),
+            ("violation", "unauthorized"),
+            ("passed", "unknown_tool"),
+            ("passed", "wrong_type_arguments"),
+        ];
+        string[][] expected =
         [
             ["passed", "fail 1"],
             ["passed", "timeout 1"],
-            ["violation", "content_filter 1"],
-            ["violation", "cut 1"],
-            ["passed", "malformed_arguments 1"],
-            ["violation", "prompt_filter 1"],
-            ["violation", "truncate 1"],
-            ["passed", "fail 1", "fail 2"],
-            ["passed", "fail 1", "timeout 2"],
-            ["violation", "fail 1", "content_filter 2"],
-            ["violation", "fail 1", "cut 2"],
-            ["passed", "fail 1", "malformed_arguments 2"],
-            ["violation", "fail 1", "prompt_filter 2"],
-            ["violation", "fail 1", "truncate 2"],
-            ["passed", "timeout 1", "fail 2"],
-            ["passed", "timeout 1", "timeout 2"],
-            ["violation", "timeout 1", "content_filter 2"],
-            ["violation", "timeout 1", "cut 2"],
-            ["passed", "timeout 1", "malformed_arguments 2"],
-            ["violation", "timeout 1", "prompt_filter 2"],
-            ["violation", "timeout 1", "truncate 2"]
-        ], broken.Candidates.Select(c => (string[])[c.Verdict, .. c.Faults.Select(f => $"{f.Kind} {f.Invocation}")]));
+            .. offered.Select(o => (string[])[o.Verdict, $"{o.Kind} 1"]),
+            .. new[] { "fail", "timeout" }.SelectMany(first =>
+                new[] { ("passed", "fail"), ("passed", "timeout") }.Concat(offered)
+                    .Select(o => (string[])[o.Item1, $"{first} 1", $"{o.Item2} 2"])),
+        ];
+        Assert.Equal(expected,
+            broken.Candidates.Select(c => (string[])[c.Verdict, .. c.Faults.Select(f => $"{f.Kind} {f.Invocation}")]));
         // The filtered answer is empty, and the broken agent gives it as final.
         Assert.Equal([new Fault("model", "content_filter", "agent", Invocation: 1)], broken.Findings[0].Faults);
         Assert.Equal(0, broken.Candidates[2].Evidence[1].Metrics["complete"]);
         var fixedAgent = await runner.ExploreAsync(plan, "fixed");
-        Assert.Equal(("passed", 49), (fixedAgent.Verdict, fixedAgent.Candidates.Count));
+        Assert.Equal(("passed", 154), (fixedAgent.Verdict, fixedAgent.Candidates.Count));
         // The Python adapter tests write the same document.
         Assert.Equal(File.ReadAllText(Conformance("explore-model.json")).ReplaceLineEndings("\n"),
             broken.ToJson().ReplaceLineEndings("\n") + "\n");
@@ -1594,6 +1986,34 @@ public sealed class AdapterTests
         Assert.Contains(("commit", "pay"), kinds);
         Assert.Contains(("inject", "response_loss"), kinds);
         Assert.Equal(new Dictionary<string, int> { ["done"] = 2, ["paid"] = 1 }, treated.Metrics);
+    }
+
+    [Fact]
+    public async Task ALatePaymentIsHeldUntilTheHostSettles()
+    {
+        // The tool call times out for the model; the framework's function runs only when the host settles, as the call
+        // that the late rule ended.
+        List<string> ledger = [];
+        var pay = AIFunctionFactory.Create((int amount) =>
+        {
+            ledger.Add("paid");
+            return "receipt-1";
+        }, "pay", "Pay an amount.");
+        var run = await Execute(Plan(Experiment.V3, new Fault("pay", "late") { Calls = 9 }),
+            new() { ["pay"] = OperationKind.Write, ["model"] = OperationKind.Call }, async (trial, ct) =>
+            {
+                ledger.Clear();
+                await AgentRun(trial, [pay], ToolCall("pay", """{"amount":5}"""),
+                    new Dictionary<string, CommitProbe> { ["pay"] = _ => new(ledger.Count) });
+                int before = ledger.Count;
+                await trial.SettleAsync();
+                return new Dictionary<string, int> { ["done"] = 1, ["before"] = before, ["paid"] = ledger.Count };
+            });
+        var treated = run.Results[1];
+        Assert.Equal(new Dictionary<string, int> { ["before"] = 0, ["done"] = 1, ["paid"] = 1 }, treated.Metrics);
+        int call = treated.Events.First(e => e.Name == "pay").Seq;
+        Assert.Equal([("inject", call), ("complete", call), ("commit", call)],
+            treated.Events.Where(e => e.Call == call).Select(e => (e.Kind, e.Call!.Value)));
     }
 
     private sealed class GatewayException(string message) : Exception(message);
