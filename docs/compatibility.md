@@ -499,6 +499,15 @@ The HTTP adapters gain the custom kinds `unknown_tool`, `wrong_type_arguments`, 
 - **Retried statuses.** `fail`, `server_error`, `rate_limit` and `overloaded` carry `retry-after-ms: 1` where they carried `0`, so the Python and Node.js OpenAI SDKs retry after a millisecond rather than after their own back-off, and a run with retries ends sooner. Pass `retry_after=False` / `RetryAfter = false` / `retryAfter: false` to send them without retry headers and keep each SDK's own back-off, as the previous headers did.
 - **API.** Python `FaultTransport(..., retry_after=True)` and `wire_model(..., retry_after=True)`, keyword arguments with defaults; C# `FaultHttpHandler.RetryAfter`, an init-only property, so the constructor keeps its signature, and the overload `wiring.Model(inner, operation, retryAfter)` beside `wiring.Model(inner, operation = "model")`, which compiled callers keep; TypeScript `FaultFetchOptions.retryAfter`.
 
+### JSON-RPC errors and paged tool lists (1.21.0)
+
+The MCP wire adapters gain the custom kind `rpc_error`, and the operations of an MCP server can come from every page of its tool list ([ADR 0069](adr/0069-rpc-errors-and-paged-tool-lists.md), [#84](https://github.com/yoichiozaki/perturb/issues/84)). Definitions, records and readers do not change.
+
+- **Registrations.** Python `perturb.adapters.mcp.INTERVENTIONS`, C# `McpWireHandler.Faults` and TypeScript `INTERVENTIONS` of the MCP module hold `session_lost` and `rpc_error`. A host that registers a kind of its own called `rpc_error` must rename it, as the reference hosts did (`server_rpc_error`): whichever mapping comes later wins.
+- **Searches.** With the MCP kinds registered, a search offers `rpc_error` at every tool call through the wire adapters, so it runs more candidates and may report more findings: a write that the agent asks again after an error.
+- **Tool lists.** `operations()` and `McpTools.Operations` now accept a list of every page of a `tools/list` result, in order. A single page with a `nextCursor` is still refused. A C# JSON object with both `tools` and `name` is now refused, as in Python.
+- **API.** C# gains the overload `McpTools.Operations(IEnumerable<(string? NextCursor, IEnumerable<(string Name, bool? ReadOnlyHint)> Tools)> pages, registered)`; the other overloads keep their signatures. Python and TypeScript take the pages in the argument they had.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

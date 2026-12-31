@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
 from types import TracebackType
@@ -34,6 +35,7 @@ from ..engine import (
 )
 from ..model import Capability, label
 from ._wire import (
+    _DEPTH,
     Fixture,
     Probe,
     Req,
@@ -41,13 +43,18 @@ from ._wire import (
     _AsyncTransport,
     _body,
     _changed,
+    _constant,
+    _integer,
     _ipv4,
     _library,
     _method,
+    _object,
     _observe,
     _path,
+    _real,
     _settled,
     _whole,
+    _within,
     _writable,
 )
 
@@ -58,14 +65,17 @@ def operations(
     """The operations for ``tools``, after those in ``registered``: ``read`` for a
     tool annotated ``readOnlyHint: true`` and ``write`` for any other.
 
-    ``tools`` is a ``tools/list`` result or its list of tools, as wire JSON or as
-    the ``mcp`` package's objects. A result with a ``nextCursor`` is one page of
-    several and is refused; pass every page's tools. Each tool's name must be an
-    operation name, a letter followed by up to 63 letters, digits, ``_``, ``.``
-    or ``-``, and appear once; rename a tool on the client otherwise. A tool that
+    ``tools`` is a ``tools/list`` result, a list of every page of one in order,
+    or a list of tools, as wire JSON or as the ``mcp`` package's objects. Every
+    page but the last states a ``nextCursor`` and the last states none, so a
+    single result with a ``nextCursor`` is one page of several and is refused;
+    pass every page. Each tool's name must be an operation name, a letter
+    followed by up to 63 letters, digits, ``_``, ``.`` or ``-``, and appear once
+    across the pages; rename a tool on the client otherwise. A tool that
     ``registered`` names as a ``call`` stays one, as for a write whose effect the
-    host cannot observe; one that it names as the other of ``read`` and ``write``
-    is refused, because the host and the server disagree about whether it writes.
+    host cannot observe; one that it names as the other of ``read`` and
+    ``write`` is refused, because the host and the server disagree about
+    whether it writes.
     """
     found: dict[str, Capability] = {}
     for n, tool in enumerate(_tools(tools), 1):
@@ -87,19 +97,49 @@ def operations(
     return merged
 
 
+def _page(page: object) -> tuple[object, object] | None:
+    """The ``nextCursor`` and tools of a ``tools/list`` result, or None for
+    anything else: a result has ``tools`` and no ``name``."""
+    if isinstance(page, Mapping):
+        if "tools" not in page or "name" in page:
+            return None
+        return page.get("nextCursor"), page["tools"]
+    if not hasattr(page, "tools") or hasattr(page, "name"):
+        return None
+    cursor = getattr(page, "next_cursor", None)
+    return (cursor if cursor is not None else getattr(page, "nextCursor", None)), (
+        page.tools
+    )
+
+
 def _tools(tools: object) -> list[object]:
-    if isinstance(tools, Mapping):
-        cursor, listed = tools.get("nextCursor"), tools.get("tools")
-    elif hasattr(tools, "tools"):
-        cursor, listed = getattr(tools, "next_cursor", None), tools.tools
-        cursor = cursor if cursor is not None else getattr(tools, "nextCursor", None)
+    single = _page(tools)
+    pages: list[tuple[object, object]]
+    if single is not None:
+        pages = [single]
+    elif isinstance(tools, Iterable) and not isinstance(tools, (str, bytes, Mapping)):
+        items = list(tools)
+        each = [_page(item) for item in items]
+        stated = [page for page in each if page is not None]
+        pages = stated if items and len(stated) == len(items) else [(None, items)]
     else:
-        cursor, listed = None, tools
-    if cursor is not None:
-        raise ValueError("A tools/list result with nextCursor is one page of several")
-    if isinstance(listed, (str, bytes, Mapping)) or not isinstance(listed, Iterable):
-        raise ValueError("Expected a tools/list result or a list of MCP tools")
-    return list(listed)
+        pages = [(None, tools)]
+    found: list[object] = []
+    for n, (cursor, listed) in enumerate(pages, 1):
+        if cursor is not None and n == len(pages):
+            raise ValueError(
+                "A tools/list result with nextCursor is one page of several"
+            )
+        if cursor is None and n < len(pages):
+            raise ValueError(
+                "Only the last page of a tools/list result has no nextCursor"
+            )
+        if isinstance(listed, (str, bytes, Mapping)) or not isinstance(
+            listed, Iterable
+        ):
+            raise ValueError("Expected a tools/list result or a list of MCP tools")
+        found.extend(listed)
+    return found
 
 
 def _tool(tool: object, n: int) -> tuple[str, bool | None]:
@@ -181,32 +221,48 @@ def _session(request: Any) -> tuple[tuple[str, str, int, str], str] | None:
 
 # The tool call in flight in this async context. The session_lost handler marks
 # it with the injection's attempt and rule, and the transport answers it after
-# the server has run it.
+# the server has run it; the rpc_error handler marks it likewise, and the
+# transport swaps the server's result for an error.
 class _Call:
-    __slots__ = ("lost", "operation")
+    __slots__ = ("erred", "lost", "operation", "replaced")
 
     def __init__(self, operation: str) -> None:
         self.operation = operation
         self.lost: tuple[int, int] | None = None
+        self.erred: tuple[int, int] | None = None
+        self.replaced = False
 
 
 _CALLING: ContextVar[_Call | None] = ContextVar("perturb_mcp_call", default=None)
 
 
-async def _lose(context: FaultContext) -> Literal["continue", "fail"]:
+def _flight(context: FaultContext) -> _Call:
     call = _CALLING.get()
     if call is None or call.operation != context.fault.operation:
         raise RuntimeError(
-            "Fault kind 'session_lost' acts on an MCP tool call over HTTP, so "
-            f"{context.fault.operation!r} must be a tool called through a "
-            "WireTransport"
+            f"Fault kind {context.fault.kind!r} acts on an MCP tool call over "
+            f"HTTP, so {context.fault.operation!r} must be a tool called through "
+            "a WireTransport"
         )
-    call.lost = (context.attempt, context.rule)
+    return call
+
+
+async def _lose(context: FaultContext) -> Literal["continue", "fail"]:
+    _flight(context).lost = (context.attempt, context.rule)
     return "continue"
 
 
-INTERVENTIONS: Mapping[str, Intervention] = {"session_lost": phased("dispatch", _lose)}
-"""Pass to ``run(interventions=...)``, with any others, to enable ``session_lost``."""
+async def _err(context: FaultContext) -> Literal["continue", "fail"]:
+    _flight(context).erred = (context.attempt, context.rule)
+    return "continue"
+
+
+INTERVENTIONS: Mapping[str, Intervention] = {
+    "session_lost": phased("dispatch", _lose),
+    "rpc_error": phased("response", _err),
+}
+"""Pass to ``run(interventions=...)``, with any others, to enable ``session_lost``
+and ``rpc_error``."""
 
 _OFFERS = frozenset(INTERVENTIONS)
 
@@ -253,7 +309,15 @@ class WireTransport(Generic[Req, Resp]):
     stays lost once the 404 is recorded applied: every later request with that
     id to the same endpoint, whatever its method, is answered 404 without being
     read, sent or recorded, so a client must start a new session. An event
-    stream that the client opened before stays open.
+    stream that the client opened before stays open. ``rpc_error``, enabled by
+    :data:`INTERVENTIONS` too, sends the request, so the server runs the call
+    and a write commits, and then swaps the server's JSON-RPC result for an
+    internal error (code -32603) with the request's id: the whole body of a JSON
+    answer, or the data of the first JSON-RPC response of an event stream, the
+    other events kept. It is applied only when the server answered a result; a
+    status outside 2xx, an error the server answered, a stream without a
+    response and a replaced read pass unchanged, and a 2xx answer that is
+    neither JSON nor an event stream ends the arm as Infrastructure Error.
     """
 
     def __init__(
@@ -323,9 +387,11 @@ class WireTransport(Generic[Req, Resp]):
                     request, rpc_id, name, capability, arguments
                 )
             except Exception:
-                # A later rule or the exchange ended the call before the 404.
-                if flight.lost is not None:
-                    self._session.expose(*flight.lost, False)
+                # A later rule or the exchange ended the call before the 404
+                # or the error.
+                for injection in (flight.lost, flight.erred):
+                    if injection is not None:
+                        self._session.expose(*injection, False)
                 raise
         except Injected as fault:
             lib = _library(request)
@@ -349,12 +415,30 @@ class WireTransport(Generic[Req, Resp]):
             _CALLING.reset(token)
         if flight.lost is not None:
             # The answer is built before the injection is recorded applied, and
-            # the session is lost from then on.
+            # the session is lost from then on. The server's answer, and any
+            # error in its place, never reaches the client.
             gone = _library(request).Response(404, request=request)
             self._session.expose(*flight.lost, True)
+            if flight.erred is not None:
+                self._session.expose(*flight.erred, False)
             if named is not None:
                 self._lost.add(named)
             return cast(Resp, gone)
+        if flight.erred is not None:
+            if flight.replaced:
+                # A replaced read never reached the server.
+                self._session.expose(*flight.erred, False)
+                return response
+            try:
+                answer, applied = _errored(request, rpc_id, response)
+            except ValueError as error:
+                raise self._port.defect(
+                    RuntimeError(
+                        f"Fault kind 'rpc_error' cannot read this answer: {error}"
+                    )
+                ) from None
+            self._session.expose(*flight.erred, applied)
+            return cast(Resp, answer)
         return response
 
     async def _dispatch(
@@ -394,6 +478,9 @@ class WireTransport(Generic[Req, Resp]):
 
             def replacement(fault: str) -> Resp:
                 answer = fault if fixture is None else fixture(fault, arguments)
+                flight = _CALLING.get()
+                if flight is not None:
+                    flight.replaced = True
                 return cast(Resp, _answer(request, rpc_id, answer))
 
             return cast(
@@ -473,3 +560,119 @@ def _answer(request: Any, rpc_id: object, answer: object) -> Any:
         json={"jsonrpc": "2.0", "id": rpc_id, "result": result},
         request=request,
     )
+
+
+# What rpc_error answers in place of the server's result: JSON-RPC's internal
+# error, with the id of the request.
+_RPC_ERROR: Mapping[str, object] = {
+    "code": -32603,
+    "message": "Perturb injected rpc_error: the server failed after the tool ran",
+}
+# An event of a stream: lines that are not empty, then an empty line.
+_EVENT = re.compile(r"((?:[^\r\n]+(?:\r\n|\r|\n))+)(?:\r\n|\r|\n)")
+_LINE = re.compile(r"[^\r\n]+")
+
+
+def _errored(request: Any, rpc_id: object, response: Any) -> tuple[Any, bool]:
+    """The answer with the server's JSON-RPC result swapped for ``_RPC_ERROR``,
+    and whether it was swapped. A status outside 2xx, an error the server
+    answered, and a stream without a response pass unchanged; a 2xx answer that
+    is neither a JSON-RPC response as JSON nor an event stream raises
+    ValueError."""
+    if not 200 <= response.status_code < 300:
+        return response, False
+    error = json.dumps(
+        {"jsonrpc": "2.0", "id": rpc_id, "error": dict(_RPC_ERROR)},
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    media = response.headers.get("content-type", "").partition(";")[0].strip()
+    if media.lower() == "application/json":
+        try:
+            reply = _reply(response.content.decode("utf-8"))
+        except UnicodeDecodeError:
+            reply = None
+        if reply is None:
+            raise ValueError("the JSON answer is not a JSON-RPC response")
+        if reply == "error":
+            return response, False
+        body = error
+    elif media.lower() == "text/event-stream":
+        try:
+            text = response.content.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("the event stream is not UTF-8") from None
+        swapped = _swapped(text, error)
+        if swapped is None:
+            return response, False
+        body = swapped
+    else:
+        raise ValueError(f"an answer of type {media or 'none'!r}")
+    headers = [
+        (name, value)
+        for name, value in response.headers.multi_items()
+        if name.lower() != "content-length"
+    ]
+    return (
+        _library(request).Response(
+            response.status_code,
+            headers=headers,
+            content=body.encode("utf-8"),
+            request=request,
+            extensions=response.extensions,
+        ),
+        True,
+    )
+
+
+def _reply(text: str) -> Literal["result", "error"] | None:
+    """Whether the JSON text is a JSON-RPC response with a result or an error:
+    an object without ``method``, nested at most ``_DEPTH`` deep, as the A2A
+    adapters read an answer. None for anything else."""
+    try:
+        message = json.loads(
+            text,
+            object_pairs_hook=_object,
+            parse_constant=_constant,
+            parse_int=_integer,
+            parse_float=_real,
+        )
+    except (ValueError, RecursionError):
+        return None
+    if not _within(message, _DEPTH):
+        return None
+    if not isinstance(message, dict) or "method" in message:
+        return None
+    if "result" in message:
+        return "result"
+    return "error" if "error" in message else None
+
+
+def _swapped(text: str, error: str) -> str | None:
+    """The event stream with the data of its first JSON-RPC response swapped for
+    ``error``, or None when that response is an error or the stream holds none.
+    Events whose data is not a JSON-RPC response are kept as they are."""
+    start = 1 if text.startswith("\ufeff") else 0
+    for event in _EVENT.finditer(text, start):
+        lines = _LINE.findall(event.group(1))
+        data = [
+            line[5:].removeprefix(" ")
+            for line in lines
+            if line == "data" or line.startswith("data:")
+        ]
+        reply = _reply("\n".join(data)) if data else None
+        if reply is None:
+            continue
+        if reply == "error":
+            return None
+        kept: list[str] = []
+        placed = False
+        for line in lines:
+            if line == "data" or line.startswith("data:"):
+                if not placed:
+                    kept.append("data: " + error)
+                    placed = True
+            else:
+                kept.append(line)
+        return text[: event.start()] + "\n".join(kept) + "\n" + text[event.end(1) :]
+    return None

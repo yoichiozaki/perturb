@@ -1,5 +1,5 @@
 {
-  "about": "How perturb.adapters.mcp.WireTransport and McpWireHandler meet one HTTP request of an MCP Streamable HTTP client. Each case sends 'request' (a JSON-RPC body, with the MCP-Protocol-Version header when 'version' is given) through the adapter to a server that answers every tools/call with the 'served' result, every other request with an empty result, and counts each issue_refund call in the ledger that the write's commit probe reads. The scenario registers 'operations', injects 'fault', and passes 'fixture', when given, as lookup_order's fixture: it answers that value for any label. A case with 'echo' true passes, instead, a fixture that answers the arguments it is given. Both test suites check whether the server received the request ('sent'), what the client got ('status' and the JSON-RPC 'result', or 'error': timeout or response_ended), and the outcome and events of the last arm that ran: the treatment, or the control when it failed closed. A case runs under perturb.dev/v1 unless it gives 'apiVersion'. A case with 'drop' makes the connection fail with the HTTP library's error for a response that ended early: 'before' fails it before the server reads the request, 'after' after the server has handled it, and 'down' as 'after' while the commit probe raises too, as a ledger that is down with the gateway would. A case with a 'body', stated in pieces, POSTs it instead of 'request', one byte per character, and keeps 'request' for the JSON-RPC id; each piece is a string as it is or a [string, count] pair repeated count times. 'headers' adds each [name, value] pair to the request as one field, so a name may repeat. 'faults', when given instead of 'fault', injects each in order; a fault's 'start' is the first call it meets. 'url', when given, is the absolute URL that the case POSTs to instead of http://127.0.0.1/mcp. 'then' sends later requests in the same arm, in the control as in the treatment, each with its 'method' (POST when not given), its absolute 'url' or its 'path' on http://127.0.0.1 (/mcp when neither is given), 'headers' and JSON 'request', if any, and states whether the server received it ('sent') and the status the client got in the arm the case checks.",
+  "about": "How perturb.adapters.mcp.WireTransport and McpWireHandler meet one HTTP request of an MCP Streamable HTTP client. Each case sends 'request' (a JSON-RPC body, with the MCP-Protocol-Version header when 'version' is given) through the adapter to a server that answers every tools/call with the 'served' result, every other request with an empty result, and counts each issue_refund call in the ledger that the write's commit probe reads. The scenario registers 'operations', injects 'fault', and passes 'fixture', when given, as lookup_order's fixture: it answers that value for any label. A case with 'echo' true passes, instead, a fixture that answers the arguments it is given. A case with 'stream' true makes the server answer every request as an event stream: a notification, then the response. 'serves' 'error' makes it answer each tools/call with the JSON-RPC error 'refused' instead of 'served', 'media' makes it answer each tools/call with the body 'served' of that content type, and 'depth' with a result whose response nests that many arrays and objects: the response, the result object, and in its 'nested' member depth - 2 arrays, the innermost empty. Both test suites check whether the server received the request ('sent'), what the client got ('status' and the JSON-RPC 'result' or 'rpcError', 'notices', the notifications of a stream, or 'error': timeout or response_ended), and the outcome and events of the last arm that ran: the treatment, or the control when it failed closed. 'exposures', when given, is what the record states of each injection, in order. A case runs under perturb.dev/v1 unless it gives 'apiVersion'. A case with 'drop' makes the connection fail with the HTTP library's error for a response that ended early: 'before' fails it before the server reads the request, 'after' after the server has handled it, and 'down' as 'after' while the commit probe raises too, as a ledger that is down with the gateway would. A case with a 'body', stated in pieces, POSTs it instead of 'request', one byte per character, and keeps 'request' for the JSON-RPC id; each piece is a string as it is or a [string, count] pair repeated count times. 'headers' adds each [name, value] pair to the request as one field, so a name may repeat. 'faults', when given instead of 'fault', injects each in order; a fault's 'start' is the first call it meets. 'url', when given, is the absolute URL that the case POSTs to instead of http://127.0.0.1/mcp. 'then' sends later requests in the same arm, in the control as in the treatment, each with its 'method' (POST when not given), its absolute 'url' or its 'path' on http://127.0.0.1 (/mcp when neither is given), 'headers' and JSON 'request', if any, and states whether the server received it ('sent') and the status the client got in the arm the case checks.",
   "operations": {
     "lookup_order": "read",
     "issue_refund": "write",
@@ -12,6 +12,10 @@
         "text": "served"
       }
     ]
+  },
+  "refused": {
+    "code": -32602,
+    "message": "served error"
   },
   "cases": [
     {
@@ -1886,6 +1890,422 @@
       "outcome": "Not Exercised",
       "events": [
         ["call", "issue_refund"]
+      ]
+    },
+    {
+      "about": "rpc_error sends the call, so the server runs it and the write commits, and answers JSON-RPC's internal error in place of the server's result, with the request's id.",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "rpc_error"
+      },
+      "sent": true,
+      "status": 200,
+      "rpcError": {
+        "code": -32603,
+        "message": "Perturb injected rpc_error: the server failed after the tool ran"
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "rpc_error"],
+        ["commit", "issue_refund"]
+      ]
+    },
+    {
+      "about": "rpc_error is applied when it swaps the server's result.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "rpc_error"
+      },
+      "sent": true,
+      "status": 200,
+      "rpcError": {
+        "code": -32603,
+        "message": "Perturb injected rpc_error: the server failed after the tool ran"
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "rpc_error"],
+        ["commit", "issue_refund"]
+      ],
+      "exposures": ["applied"]
+    },
+    {
+      "about": "In an event stream, rpc_error swaps the data of the first JSON-RPC response and keeps the other events, here a notification before it, on a read.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "stream": true,
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "lookup_order",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "rpc_error"
+      },
+      "sent": true,
+      "status": 200,
+      "rpcError": {
+        "code": -32603,
+        "message": "Perturb injected rpc_error: the server failed after the tool ran"
+      },
+      "notices": 1,
+      "outcome": "Passed",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "rpc_error"]
+      ],
+      "exposures": ["applied"]
+    },
+    {
+      "about": "An error that the server answered passes unchanged, so rpc_error is ineffective.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "serves": "error",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "rpc_error"
+      },
+      "sent": true,
+      "status": 200,
+      "rpcError": {
+        "code": -32602,
+        "message": "served error"
+      },
+      "outcome": "Not Exercised",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "rpc_error"],
+        ["commit", "issue_refund"]
+      ],
+      "exposures": ["ineffective"]
+    },
+    {
+      "about": "So is an error that the server streams, on a plain call.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "serves": "error",
+      "stream": true,
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "notify",
+          "arguments": {
+            "text": "done"
+          }
+        }
+      },
+      "fault": {
+        "operation": "notify",
+        "kind": "rpc_error"
+      },
+      "sent": true,
+      "status": 200,
+      "rpcError": {
+        "code": -32602,
+        "message": "served error"
+      },
+      "notices": 1,
+      "outcome": "Not Exercised",
+      "events": [
+        ["call", "notify"],
+        ["inject", "rpc_error"]
+      ],
+      "exposures": ["ineffective"]
+    },
+    {
+      "about": "A failure that a later rule injects before sending leaves rpc_error ineffective: the server never answered.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "faults": [
+        {
+          "operation": "issue_refund",
+          "kind": "rpc_error"
+        },
+        {
+          "operation": "issue_refund",
+          "kind": "fail"
+        }
+      ],
+      "sent": false,
+      "status": 500,
+      "outcome": "Not Exercised",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "rpc_error"],
+        ["inject", "fail"]
+      ],
+      "exposures": ["ineffective", "applied"]
+    },
+    {
+      "about": "A read that a later rule replaces never reaches the server, so rpc_error is ineffective and the replacement passes.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "lookup_order",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "faults": [
+        {
+          "operation": "lookup_order",
+          "kind": "rpc_error"
+        },
+        {
+          "operation": "lookup_order",
+          "kind": "replace",
+          "value": "stale"
+        }
+      ],
+      "sent": false,
+      "status": 200,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "stale"
+          }
+        ]
+      },
+      "outcome": "Not Exercised",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "rpc_error"],
+        ["inject", "replace"]
+      ],
+      "exposures": ["ineffective", "applied"]
+    },
+    {
+      "about": "A lost session answers 404, so the server's answer and any error in its place never reach the client: rpc_error is ineffective.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "faults": [
+        {
+          "operation": "issue_refund",
+          "kind": "session_lost"
+        },
+        {
+          "operation": "issue_refund",
+          "kind": "rpc_error"
+        }
+      ],
+      "sent": true,
+      "status": 404,
+      "outcome": "Not Exercised",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "session_lost"],
+        ["inject", "rpc_error"],
+        ["commit", "issue_refund"]
+      ],
+      "exposures": ["applied", "ineffective"]
+    },
+    {
+      "about": "response_loss ends the write after it commits, so rpc_error is ineffective.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "faults": [
+        {
+          "operation": "issue_refund",
+          "kind": "rpc_error"
+        },
+        {
+          "operation": "issue_refund",
+          "kind": "response_loss"
+        }
+      ],
+      "sent": true,
+      "error": "response_ended",
+      "outcome": "Not Exercised",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "rpc_error"],
+        ["commit", "issue_refund"],
+        ["inject", "response_loss"]
+      ],
+      "exposures": ["ineffective", "applied"]
+    },
+    {
+      "about": "A 2xx answer that is neither JSON nor an event stream is no JSON-RPC response that rpc_error can read: the arm ends as Infrastructure Error.",
+      "media": "text/plain",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "lookup_order",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "rpc_error"
+      },
+      "sent": true,
+      "outcome": "Infrastructure Error",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "rpc_error"]
+      ]
+    },
+    {
+      "about": "Nor is a JSON answer that does not parse as a JSON-RPC response.",
+      "media": "application/json",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "lookup_order",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "rpc_error"
+      },
+      "sent": true,
+      "outcome": "Infrastructure Error",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "rpc_error"]
+      ]
+    },
+    {
+      "about": "rpc_error reads a response nested 64 deep, as the A2A adapters read an answer, and swaps its result.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "depth": 64,
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "lookup_order",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "rpc_error"
+      },
+      "sent": true,
+      "status": 200,
+      "rpcError": {
+        "code": -32603,
+        "message": "Perturb injected rpc_error: the server failed after the tool ran"
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "rpc_error"]
+      ],
+      "exposures": ["applied"]
+    },
+    {
+      "about": "A response nested 65 deep is not read: the arm ends as Infrastructure Error.",
+      "depth": 65,
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "lookup_order",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "rpc_error"
+      },
+      "sent": true,
+      "outcome": "Infrastructure Error",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "rpc_error"]
       ]
     }
   ]

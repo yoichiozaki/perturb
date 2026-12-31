@@ -5,6 +5,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using static Perturb.Adapters.Wire;
 
 namespace Perturb.Adapters;
@@ -41,33 +42,48 @@ namespace Perturb.Adapters;
 /// <c>Mcp-Session-Id</c> field of visible ASCII, the session stays lost once the 404 is recorded applied: every later
 /// request with that id to the same endpoint, whatever its method, is answered 404 without being read, sent or
 /// recorded, so a client must start a new session. An event stream that the client opened before stays open.
+/// <c>rpc_error</c>, enabled by <see cref="Faults"/> too, sends the request, so the server runs the call and a write
+/// commits, and then swaps the server's JSON-RPC result for an internal error (code -32603) with the request's id: the
+/// whole body of a JSON answer, or the data of the first JSON-RPC response of an event stream, the other events kept.
+/// It is applied only when the server answered a result; a status outside 2xx, an error the server answered, a stream
+/// without a response and a replaced read pass unchanged, and a 2xx answer that is neither JSON nor an event stream
+/// ends the arm as Infrastructure Error.
 /// </remarks>
 public sealed class McpWireHandler : DelegatingHandler
 {
     private const string SessionLost = "session_lost";
+
+    private const string RpcError = "rpc_error";
 
     private const string SessionHeader = "Mcp-Session-Id";
 
     // The first protocol version whose results state their type.
     private const string ResultTypes = "2026-07-28";
 
-    private static readonly FrozenSet<string> Offers = FrozenSet.Create(StringComparer.Ordinal, SessionLost);
+    private static readonly FrozenSet<string> Offers = FrozenSet.Create(StringComparer.Ordinal, SessionLost, RpcError);
 
     // The tool call in flight in this async flow. The session_lost handler marks it with the injection's attempt and
-    // rule, and the handler answers it after the server has run it.
+    // rule, and the handler answers it after the server has run it; the rpc_error handler marks it likewise, and the
+    // handler swaps the server's result for an error.
     private sealed class Call(string operation)
     {
         public string Operation { get; } = operation;
 
         public (int Attempt, int Rule)? Lost { get; set; }
+
+        public (int Attempt, int Rule)? Erred { get; set; }
+
+        public bool Replaced { get; set; }
     }
 
     private static readonly AsyncLocal<Call?> Calling = new();
 
-    /// <summary>Pass to the <see cref="Runner"/>, with any others, to enable <c>session_lost</c>.</summary>
+    /// <summary>Pass to the <see cref="Runner"/>, with any others, to enable <c>session_lost</c> and
+    /// <c>rpc_error</c>.</summary>
     public static IReadOnlyDictionary<string, FaultHandler> Faults { get; } = new Dictionary<string, FaultHandler>
     {
         [SessionLost] = FaultPhases.Phased(FaultPhase.Dispatch, Lose),
+        [RpcError] = FaultPhases.Phased(FaultPhase.Response, Err),
     };
 
     private readonly Port port;
@@ -141,10 +157,13 @@ public sealed class McpWireHandler : DelegatingHandler
             {
                 response = await DispatchAsync(request, id, name, kind, arguments, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception error) when (flight.Lost is { } lost && !Port.Interrupted(error, cancellationToken))
+            catch (Exception error) when ((flight.Lost is not null || flight.Erred is not null) &&
+                !Port.Interrupted(error, cancellationToken))
             {
-                // A later rule or the exchange ended the call before the 404. A stop or a cancellation leaves it
-                // unknown.
+                // A later rule or the exchange ended the call before the 404 or the error. A stop or a cancellation
+                // leaves it unknown.
+                if (flight.Erred is { } unsent) port.Expose(unsent.Attempt, unsent.Rule, false);
+                if (flight.Lost is not { } lost) throw;
                 port.Expose(lost.Attempt, lost.Rule, false);
                 throw;
             }
@@ -171,13 +190,38 @@ public sealed class McpWireHandler : DelegatingHandler
         {
             Calling.Value = null;
         }
-        if (flight.Lost is not { } reported) return response;
-        response.Dispose();
-        // The answer is built before the injection is recorded applied, and the session is lost from then on.
-        var gone = new HttpResponseMessage(HttpStatusCode.NotFound) { RequestMessage = request };
-        port.Expose(reported.Attempt, reported.Rule, true);
-        if (named is { } ended) lost.TryAdd(ended, 0);
-        return gone;
+        if (flight.Lost is { } reported)
+        {
+            response.Dispose();
+            // The answer is built before the injection is recorded applied, and the session is lost from then on. The
+            // server's answer, and any error in its place, never reaches the client.
+            var gone = new HttpResponseMessage(HttpStatusCode.NotFound) { RequestMessage = request };
+            port.Expose(reported.Attempt, reported.Rule, true);
+            if (flight.Erred is { } unseen) port.Expose(unseen.Attempt, unseen.Rule, false);
+            if (named is { } ended) lost.TryAdd(ended, 0);
+            return gone;
+        }
+        if (flight.Erred is not { } erred) return response;
+        if (flight.Replaced)
+        {
+            // A replaced read never reached the server.
+            port.Expose(erred.Attempt, erred.Rule, false);
+            return response;
+        }
+        HttpResponseMessage answer;
+        bool applied;
+        try
+        {
+            (answer, applied) = await ErroredAsync(request, id, response, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FormatException error)
+        {
+            response.Dispose();
+            throw port.Defect(new InvalidOperationException(
+                $"Fault kind 'rpc_error' cannot read this answer: {error.Message}"));
+        }
+        port.Expose(erred.Attempt, erred.Rule, applied);
+        return answer;
     }
 
     // The endpoint and session that a request names: one Mcp-Session-Id field, whatever the case of its name, among
@@ -251,9 +295,13 @@ public sealed class McpWireHandler : DelegatingHandler
                 }
             case OperationKind.Read:
                 var fixture = fixtures.GetValueOrDefault(name);
-                return await port.ReadAsync(name, Send, label => Answer(request, id,
-                    fixture is null ? JsonValue.Create(label) : fixture(label, arguments)), agent, Offers,
-                    cancellationToken).ConfigureAwait(false);
+                return await port.ReadAsync(name, Send, label =>
+                {
+                    var answer = Answer(request, id,
+                        fixture is null ? JsonValue.Create(label) : fixture(label, arguments));
+                    if (Calling.Value is { } flight) flight.Replaced = true;
+                    return answer;
+                }, agent, Offers, cancellationToken).ConfigureAwait(false);
             default:
                 return await port.CallAsync(name, Send, agent, Offers, cancellationToken).ConfigureAwait(false);
         }
@@ -268,13 +316,24 @@ public sealed class McpWireHandler : DelegatingHandler
         catch (Exception error) { throw port.Defect(error); }
     }
 
-    private static ValueTask<FaultEffect> Lose(FaultContext context, CancellationToken cancellationToken)
+    private static Call Flight(FaultContext context)
     {
         var call = Calling.Value;
         if (call is null || call.Operation != context.Fault.Operation)
-            throw new InvalidOperationException("Fault kind 'session_lost' acts on an MCP tool call over HTTP, so " +
-                $"'{context.Fault.Operation}' must be a tool called through a McpWireHandler.");
-        call.Lost = (context.Attempt, context.Rule);
+            throw new InvalidOperationException($"Fault kind '{context.Fault.Kind}' acts on an MCP tool call over " +
+                $"HTTP, so '{context.Fault.Operation}' must be a tool called through a McpWireHandler.");
+        return call;
+    }
+
+    private static ValueTask<FaultEffect> Lose(FaultContext context, CancellationToken cancellationToken)
+    {
+        Flight(context).Lost = (context.Attempt, context.Rule);
+        return ValueTask.FromResult(FaultEffect.Continue);
+    }
+
+    private static ValueTask<FaultEffect> Err(FaultContext context, CancellationToken cancellationToken)
+    {
+        Flight(context).Erred = (context.Attempt, context.Rule);
         return ValueTask.FromResult(FaultEffect.Continue);
     }
 
@@ -338,4 +397,121 @@ public sealed class McpWireHandler : DelegatingHandler
             Content = new StringContent(reply.ToJsonString(), Encoding.UTF8, "application/json"),
         };
     }
+
+    // What rpc_error answers in place of the server's result: JSON-RPC's internal error, with the id of the request.
+    private const string RpcErrorMessage = "Perturb injected rpc_error: the server failed after the tool ran";
+
+    // An event of a stream: lines that are not empty, then an empty line.
+    private static readonly Regex Event = new(@"((?:[^\r\n]+(?:\r\n|\r|\n))+)(?:\r\n|\r|\n)", RegexOptions.CultureInvariant);
+
+    private static readonly Regex Line = new(@"[^\r\n]+", RegexOptions.CultureInvariant);
+
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+    // The answer with the server's JSON-RPC result swapped for the error, and whether it was swapped. A status outside
+    // 2xx, an error the server answered, and a stream without a response pass unchanged; a 2xx answer that is neither a
+    // JSON-RPC response as JSON nor an event stream throws FormatException.
+    private static async Task<(HttpResponseMessage Answer, bool Applied)> ErroredAsync(HttpRequestMessage request,
+        JsonElement id, HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        if ((int)response.StatusCode is < 200 or >= 300) return (response, false);
+        var refusal = new JsonObject { ["jsonrpc"] = "2.0" };
+        refusal["id"] = Node(id);
+        refusal["error"] = new JsonObject { ["code"] = -32603, ["message"] = RpcErrorMessage };
+        var error = refusal.ToJsonString(Relaxed);
+        var media = response.Content.Headers.NonValidated.TryGetValues("Content-Type", out var types)
+            ? string.Join(", ", types).Split(';')[0].Trim()
+            : "";
+        var content = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        string body;
+        if (string.Equals(media, "application/json", StringComparison.OrdinalIgnoreCase))
+        {
+            var reply = Decoded(content) is { } text ? Reply(text) : null;
+            if (reply is null) throw new FormatException("the JSON answer is not a JSON-RPC response");
+            if (reply == "error") return (response, false);
+            body = error;
+        }
+        else if (string.Equals(media, "text/event-stream", StringComparison.OrdinalIgnoreCase))
+        {
+            var text = Decoded(content) ?? throw new FormatException("the event stream is not UTF-8");
+            if (Swapped(text, error) is not { } swapped) return (response, false);
+            body = swapped;
+        }
+        else throw new FormatException($"an answer of type '{(media.Length > 0 ? media : "none")}'");
+        var answer = new HttpResponseMessage(response.StatusCode)
+        {
+            RequestMessage = request,
+            Version = response.Version,
+            ReasonPhrase = response.ReasonPhrase,
+            Content = new ByteArrayContent(Encoding.UTF8.GetBytes(body)),
+        };
+        foreach (var header in response.Headers.NonValidated)
+            answer.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        foreach (var header in response.Content.Headers.NonValidated)
+            if (!string.Equals(header.Key, "Content-Length", StringComparison.OrdinalIgnoreCase))
+                answer.Content.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        response.Dispose();
+        return (answer, true);
+    }
+
+    private static readonly JsonSerializerOptions Relaxed =
+        new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    private static string? Decoded(byte[] content)
+    {
+        try { return StrictUtf8.GetString(content); }
+        catch (DecoderFallbackException) { return null; }
+    }
+
+    // Whether the JSON text is a JSON-RPC response with a result or an error: an object without method. Null for
+    // anything else, as for a leading byte order mark, which Python's reader refuses too, or for nesting deeper than
+    // Depth, as the A2A handler reads a remote agent's answer.
+    private static string? Reply(string text)
+    {
+        if (text.StartsWith('\uFEFF')) return null;
+        JsonElement message;
+        try
+        {
+            using var document = JsonDocument.Parse(text, new JsonDocumentOptions { MaxDepth = Depth });
+            message = document.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        if (message.ValueKind != JsonValueKind.Object || Find(message, "method", out _)) return null;
+        if (Find(message, "result", out _)) return "result";
+        return Find(message, "error", out _) ? "error" : null;
+    }
+
+    // The event stream with the data of its first JSON-RPC response swapped for the error, or null when that response
+    // is an error or the stream holds none. Events whose data is not a JSON-RPC response are kept as they are.
+    private static string? Swapped(string text, string error)
+    {
+        var start = text.StartsWith('\uFEFF') ? 1 : 0;
+        for (var match = Event.Match(text, start); match.Success; match = match.NextMatch())
+        {
+            var lines = Line.Matches(match.Groups[1].Value).Select(m => m.Value).ToList();
+            var data = lines.Where(IsData).Select(l => l[5..]).Select(d => d.StartsWith(' ') ? d[1..] : d).ToList();
+            var reply = data.Count > 0 ? Reply(string.Join('\n', data)) : null;
+            if (reply is null) continue;
+            if (reply == "error") return null;
+            List<string> kept = [];
+            var placed = false;
+            foreach (var line in lines)
+            {
+                if (IsData(line))
+                {
+                    if (!placed) kept.Add("data: " + error);
+                    placed = true;
+                }
+                else kept.Add(line);
+            }
+            var group = match.Groups[1];
+            return text[..match.Index] + string.Join('\n', kept) + "\n" + text[(group.Index + group.Length)..];
+        }
+        return null;
+    }
+
+    private static bool IsData(string line) => line == "data" || line.StartsWith("data:", StringComparison.Ordinal);
 }

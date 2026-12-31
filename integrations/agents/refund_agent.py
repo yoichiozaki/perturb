@@ -15,7 +15,7 @@ read-only except ``issue_refund``, and the agent reaches them through Agent
 Framework's MCP client; the operations come from the server's annotations. With
 ``--instrument server`` Perturb wraps the server's tools instead of the client's, so a
 fault fails inside the server, which reports it to the client: as a result with
-``isError``, or, for the host's ``rpc_error`` kind, as a JSON-RPC error.
+``isError``, or, for the host's ``server_rpc_error`` kind, as a JSON-RPC error.
 ``--transport http`` serves the tools over Streamable HTTP in the same process, with
 no socket, and Agent Framework opens and owns the connection; ``--sessions`` serves
 the session-based protocol that servers before 2026-07-28 speak. With
@@ -160,20 +160,21 @@ def refund_server(tools: list[Callable[..., Awaitable[str]]]) -> MCPServer:
     return server
 
 
-async def rpc_error(context: FaultContext) -> Literal["continue", "fail"]:
-    """The host's ``rpc_error`` kind fails the call; a server tool that the host
-    instrumented answers it with a JSON-RPC error instead of a result."""
+async def server_rpc_error(context: FaultContext) -> Literal["continue", "fail"]:
+    """The host's ``server_rpc_error`` kind fails the call; a server tool that the
+    host instrumented answers it with a JSON-RPC error instead of running. Perturb's
+    own ``rpc_error``, of the MCP wire adapter, answers one after the tool ran."""
     return "fail"
 
 
 # The HTTP kinds, the MCP and A2A wire kinds, and the kind that answers a server tool
 # call with a JSON-RPC error.
-KINDS = {**INTERVENTIONS, **WIRE, **DELEGATION, "rpc_error": rpc_error}
+KINDS = {**INTERVENTIONS, **WIRE, **DELEGATION, "server_rpc_error": server_rpc_error}
 
 
 def answering(tool: Callable[..., Awaitable[str]]) -> Callable[..., Awaitable[str]]:
-    """A server tool that answers an injected ``rpc_error`` with the JSON-RPC error a
-    server sends when it cannot handle a request. Any other failure raises, and the
+    """A server tool that answers an injected ``server_rpc_error`` with the JSON-RPC
+    error a server sends when it cannot handle a request. Any other failure raises, and the
     server reports it as a result with ``isError``."""
 
     @functools.wraps(tool)
@@ -181,9 +182,11 @@ def answering(tool: Callable[..., Awaitable[str]]) -> Callable[..., Awaitable[st
         try:
             return await tool(*args, **kwargs)
         except Injected as fault:
-            if fault.kind != "rpc_error":
+            if fault.kind != "server_rpc_error":
                 raise
-            raise MCPError(INTERNAL_ERROR, "Perturb injected rpc_error") from None
+            raise MCPError(
+                INTERNAL_ERROR, "Perturb injected server_rpc_error"
+            ) from None
 
     return answer
 

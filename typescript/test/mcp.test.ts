@@ -10,6 +10,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { McpError } from "@modelcontextprotocol/sdk/types.js";
 
 import { Experiment, ValidationError, run, type Run, type Scenario, type Session } from "../src/index.js";
 import { INTERVENTIONS, operations, wireFetch, type Fetch, type Fixture } from "../src/mcp.js";
@@ -108,28 +109,50 @@ async function bytesOf(init: RequestInit | undefined): Promise<Uint8Array> {
  * every other request an empty one, with the request's id, and each call of
  * issue_refund is counted in the ledger. sent records what it read. With drop,
  * the connection fails before or after the server handles the request, as
- * fetch fails.
+ * fetch fails. A case's media, serves, stream and depth change the answer as the
+ * conformance file says.
  */
-function server(ledger: string[], sent: unknown[], drop: string | null = null): Fetch {
+function server(ledger: string[], sent: unknown[], drop: string | null = null, item: JsonObject = {}): Fetch {
   return async (_input, init) => {
     if (drop === "before") throw new TypeError("fetch failed");
     const message = loads(await bytesOf(init));
     sent.push(message);
     const fields = isObject(message) ? message : {};
     let result: unknown = {};
-    if (fields["method"] === "tools/call") {
+    const calling = fields["method"] === "tools/call";
+    if (calling) {
       const params = fields["params"];
       if (isObject(params) && params["name"] === "issue_refund") ledger.push("refunded");
       result = WIRE["served"];
     }
     if (drop !== null) throw new TypeError("fetch failed");
-    return Response.json({ jsonrpc: "2.0", id: Object.hasOwn(fields, "id") ? fields["id"] : null, result });
+    if (calling && Object.hasOwn(item, "depth")) {
+      let nested: unknown[] = [];
+      for (let i = 0; i < (item["depth"] as number) - 3; i += 1) nested = [nested];
+      result = { nested };
+    }
+    if (calling && Object.hasOwn(item, "media")) {
+      return new Response("served", { status: 200, headers: { "content-type": item["media"] as string } });
+    }
+    const reply: JsonObject = { jsonrpc: "2.0", id: Object.hasOwn(fields, "id") ? fields["id"] : null };
+    if (calling && item["serves"] === "error") reply["error"] = WIRE["refused"];
+    else reply["result"] = result;
+    if (item["stream"] === true) {
+      // A notification, then the response, as a server streams them.
+      const note = { jsonrpc: "2.0", method: "notifications/message", params: { level: "info", data: "working" } };
+      const body =
+        `event: message\ndata: ${JSON.stringify(note)}\n\n` + `event: message\nid: 1\ndata: ${JSON.stringify(reply)}\n\n`;
+      return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+    }
+    return Response.json(reply);
   };
 }
 
 interface Seen {
   status?: number;
   result?: unknown;
+  rpcError?: unknown;
+  notices?: number;
   error?: string;
   sent?: boolean;
   then?: Array<{ sent: boolean; status: number }>;
@@ -155,7 +178,7 @@ for (const item of WIRE["cases"] as JsonObject[]) {
           ? (_label, args) => args
           : null;
       const drop = (item["drop"] as string | undefined) ?? null;
-      const send = wireFetch(session, server(ledger, sent, drop), {
+      const send = wireFetch(session, server(ledger, sent, drop, item), {
         commits: {
           issue_refund: () => {
             if (drop === "down" && ledger.length > 0) throw new Error("the ledger is down");
@@ -174,10 +197,23 @@ for (const item of WIRE["cases"] as JsonObject[]) {
       try {
         const response = await send((item["url"] as string | undefined) ?? `${BASE}/mcp`, { method: "POST", body, headers });
         seen.status = response.status;
-        if (response.status === 200) {
-          const reply = (await response.json()) as JsonObject;
+        const media = response.headers.get("content-type") ?? "";
+        let reply: JsonObject | null = null;
+        if (response.status === 200 && media.startsWith("text/event-stream")) {
+          const messages = (await response.text())
+            .split("\n")
+            .filter((line) => line.startsWith("data: "))
+            .map((line) => JSON.parse(line.slice("data: ".length)) as JsonObject);
+          seen.notices = messages.filter((m) => Object.hasOwn(m, "method")).length;
+          reply = messages.find((m) => !Object.hasOwn(m, "method")) ?? null;
+          assert.ok(reply !== null, "the stream holds no response");
+        } else if (response.status === 200 && media.startsWith("application/json")) {
+          reply = (await response.json().catch(() => null)) as JsonObject | null;
+        }
+        if (reply !== null) {
           assert.deepStrictEqual(reply["id"], request["id"]);
-          seen.result = reply["result"];
+          if (Object.hasOwn(reply, "error")) seen.rpcError = reply["error"];
+          else seen.result = reply["result"];
         }
       } catch (error) {
         // A client that swallows errors.
@@ -215,11 +251,19 @@ for (const item of WIRE["cases"] as JsonObject[]) {
       treated.events.map((e) => [e.kind, e.name]),
       item["events"],
     );
+    if (Object.hasOwn(item, "exposures")) {
+      assert.deepStrictEqual(
+        treated.events.filter((e) => e.kind === "inject").map((e) => e.exposure),
+        item["exposures"],
+      );
+    }
     assert.equal(seen.sent, item["sent"]);
     if (item["outcome"] === "Infrastructure Error") return;
     assert.equal(seen.status, item["status"]);
     assert.equal(seen.error, item["error"]);
     assert.deepStrictEqual(seen.result, item["result"]);
+    assert.deepStrictEqual(seen.rpcError, item["rpcError"]);
+    assert.equal(seen.notices, item["notices"]);
     assert.deepStrictEqual(
       seen.then,
       ((item["then"] ?? []) as JsonObject[]).map((s) => ({ sent: s["sent"], status: s["status"] })),
@@ -252,6 +296,19 @@ test("operations explain what they refuse", () => {
     assert.fail("operations accepted the tools");
   };
   assert.equal(refused({ tools: [], nextCursor: "2" }), "A tools/list result with nextCursor is one page of several");
+  assert.equal(
+    refused([{ tools: [] }, { tools: [{ name: "a" }] }]),
+    "Only the last page of a tools/list result has no nextCursor",
+  );
+  assert.equal(
+    refused([{ tools: [], nextCursor: "2" }, { tools: [], nextCursor: "3" }]),
+    "A tools/list result with nextCursor is one page of several",
+  );
+  // A list that mixes a tool and a page is a list of tools, so the page is no tool.
+  assert.equal(
+    refused([{ name: "a" }, { tools: [] }]),
+    "MCP tool 2 needs a name that is an operation name: a letter, then up to 63 letters, digits, '_', '.' or '-'",
+  );
   assert.equal(refused("lookup"), "Expected a tools/list result or a list of MCP tools");
   assert.equal(refused({ tools: { name: "lookup" } }), "Expected a tools/list result or a list of MCP tools");
   assert.equal(refused([{ name: "a", annotations: [] }]), "MCP tool 1 has annotations that are not an object");
@@ -848,6 +905,66 @@ test("a client of the official MCP SDK cannot run a write twice after session_lo
   // the server.
   assert.equal(log.filter(([, method]) => method === "tools/call").length, 2);
   assert.equal(log.filter(([method]) => method === "DELETE").length, 1);
+});
+
+test("an rpc_error reaches a client of the official MCP SDK after the write commits", async () => {
+  // The server streams each answer, so the adapter swaps the response event
+  // of the stream: the refund runs once, the client rejects with the injected
+  // JSON-RPC error in place of its result, and the session goes on.
+  const seen = new Map<boolean, [unknown[], number]>();
+  const media: Array<string | null> = [];
+  const scenario: Scenario = async (session: Session) => {
+    const ledger: string[] = [];
+    const results: unknown[] = [];
+    media.length = 0;
+    const send = wireFetch(session, refunds(ledger, []), { commits: { issue_refund: () => ledger.length } });
+    const traced: Fetch = async (input, init) => {
+      const response = await send(input, init);
+      media.push(response.headers.get("content-type"));
+      return response;
+    };
+    const transport = new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), { fetch: traced });
+    const client = new Client({ name: "perturb", version: "1.0.0" });
+    await client.connect(transport);
+    for (const [name, args] of [
+      ["issue_refund", { order_id: "order-1", amount_cents: 3500 }],
+      ["refund_status", { order_id: "order-1" }],
+    ] as const) {
+      try {
+        const result = await client.callTool({ name, arguments: args });
+        results.push((result.content as Array<{ text: string }>)[0]?.text);
+      } catch (error) {
+        assert.ok(error instanceof McpError, String(error));
+        results.push([error.code, error.message]);
+      }
+    }
+    await transport.terminateSession();
+    await client.close();
+    seen.set(session.treatment, [results, ledger.length]);
+    return { done: 1 };
+  };
+  const [, treated] = (
+    await execute(plan([{ operation: "issue_refund", kind: "rpc_error" }], "perturb.dev/v3alpha1"), scenario, {
+      issue_refund: "write",
+      refund_status: "read",
+    })
+  ).results;
+  assert.deepStrictEqual([treated?.outcome, treated?.error], ["Passed", undefined]);
+  assert.deepStrictEqual(
+    treated?.events.filter((e) => e.kind !== "mark").map((e) => [e.kind, e.name, e.exposure ?? null]),
+    [
+      ["call", "issue_refund", null],
+      ["inject", "rpc_error", "applied"],
+      ["commit", "issue_refund", null],
+      ["call", "refund_status", null],
+    ],
+  );
+  const erred = [-32603, "MCP error -32603: Perturb injected rpc_error: the server failed after the tool ran"];
+  assert.deepStrictEqual(seen.get(false), [["rf-1", "refunded"], 1]);
+  assert.deepStrictEqual(seen.get(true), [[erred, "refunded"], 1]);
+  // Initialize, its notification, the refused GET of an event stream, the two
+  // calls and the closing DELETE: the calls' answers are streams.
+  assert.deepStrictEqual(media.slice(3, 5), ["text/event-stream", "text/event-stream"], String(media));
 });
 
 test("an aborted request is neither sent nor answered by an injected replacement (#48)", async () => {

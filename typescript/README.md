@@ -491,6 +491,18 @@ const result = await run(
   with the same `Mcp-Session-Id` to the same endpoint gets 404 without being
   read, sent or recorded. The SDK's client keeps its session after the 404, so
   its next call fails without reaching the server and a write runs once.
+- `rpc_error`, enabled by `INTERVENTIONS` too, sends the call, so the server
+  runs it and a write commits, and swaps the server's JSON-RPC result for an
+  internal error (code -32603) with the request's id: the whole body of a
+  JSON answer, or the data of the first JSON-RPC response of an event stream,
+  the other events kept. The SDK's client rejects with its `McpError`, and the
+  session goes on. It is applied only when the server answered a result; a
+  status outside 2xx, an error the server answered, a stream without a
+  response and a replaced read pass unchanged, and a 2xx answer that is
+  neither JSON nor an event stream ends the arm as Infrastructure Error.
+- `operations` takes a `tools/list` result, a list of every page of one in
+  order, or a list of tools. Every page but the last states a `nextCursor`
+  and the last states none, so a single page with a `nextCursor` is refused.
 - A body is read as the other two SDKs read it: UTF-8 without a byte order
   mark, a byte that is not UTF-8 standing for a lone surrogate, no NaN or
   Infinity, at most 64 arrays and objects deep, and the last value of a

@@ -936,6 +936,7 @@ public sealed class AdapterTests
             ["stream_error"] = FaultPhase.Response,
             ["swap_subject"] = FaultPhase.Response,
             ["session_lost"] = FaultPhase.Dispatch,
+            ["rpc_error"] = FaultPhase.Response,
             ["task_failed"] = FaultPhase.Admit,
             ["task_failed_after_commit"] = FaultPhase.Response,
         }, kinds);

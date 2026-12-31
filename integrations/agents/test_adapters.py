@@ -1077,6 +1077,7 @@ def test_the_adapters_declare_where_their_effects_act():
         "stream_error": "response",
         "swap_subject": "response",
         "session_lost": "dispatch",
+        "rpc_error": "response",
         "task_failed": "admit",
         "task_failed_after_commit": "response",
     }
@@ -1923,9 +1924,34 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
         if drop is not None:
             raise dropped(request)
         rpc_id = message.get("id") if isinstance(message, dict) else None
-        return httpx2.Response(
-            200, json={"jsonrpc": "2.0", "id": rpc_id, "result": result}
-        )
+        if method == "tools/call" and "depth" in case:
+            nested: list[object] = []
+            for _ in range(case["depth"] - 3):
+                nested = [nested]
+            result = {"nested": nested}
+        if method == "tools/call" and "media" in case:
+            return httpx2.Response(
+                200, content=b"served", headers={"content-type": case["media"]}
+            )
+        reply: dict[str, object] = {"jsonrpc": "2.0", "id": rpc_id}
+        if method == "tools/call" and case.get("serves") == "error":
+            reply["error"] = WIRE_CASES["refused"]
+        else:
+            reply["result"] = result
+        if case.get("stream"):
+            # A notification, then the response, as a server streams them.
+            note = {"jsonrpc": "2.0", "method": "notifications/message"}
+            note["params"] = {"level": "info", "data": "working"}
+            body = (
+                f"event: message\ndata: {json.dumps(note)}\n\n"
+                f"event: message\nid: 1\ndata: {json.dumps(reply)}\n\n"
+            )
+            return httpx2.Response(
+                200,
+                content=body.encode(),
+                headers={"content-type": "text/event-stream"},
+            )
+        return httpx2.Response(200, json=reply)
 
     def probe() -> int:
         if drop == "down" and ledger:
@@ -1973,10 +1999,33 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
                 seen["error"] = "infrastructure"
             else:
                 seen["status"] = response.status_code
-                if response.status_code == 200:
-                    reply = response.json()
+                media = response.headers.get("content-type", "")
+                if response.status_code == 200 and media.startswith(
+                    "text/event-stream"
+                ):
+                    messages = [
+                        json.loads(line[len("data: ") :])
+                        for line in response.text.split("\n")
+                        if line.startswith("data: ")
+                    ]
+                    notes = [m for m in messages if "method" in m]
+                    seen["notices"] = len(notes)
+                    reply = next(m for m in messages if "method" not in m)
+                elif response.status_code == 200 and media.startswith(
+                    "application/json"
+                ):
+                    try:
+                        reply = response.json()
+                    except ValueError:
+                        reply = None
+                else:
+                    reply = None
+                if reply is not None:
                     assert reply["id"] == case["request"]["id"]
-                    seen["result"] = reply["result"]
+                    if "error" in reply:
+                        seen["rpcError"] = reply["error"]
+                    else:
+                        seen["result"] = reply["result"]
             seen["sent"] = bool(sent)
             seen["then"] = [
                 await mcp_step(http, step, sent) for step in case.get("then", [])
@@ -2008,12 +2057,17 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
     assert treated.outcome == case["outcome"], treated.error
     seen = got[-1]
     assert [[e.kind, e.name] for e in treated.events] == case["events"]
+    if "exposures" in case:
+        injected = [e.exposure for e in treated.events if e.kind == "inject"]
+        assert injected == case["exposures"]
     assert seen["sent"] is case["sent"]
     if case["outcome"] == "Infrastructure Error":
         return
     assert seen.get("status") == case.get("status")
     assert seen.get("error") == case.get("error")
     assert seen.get("result") == case.get("result")
+    assert seen.get("rpcError") == case.get("rpcError")
+    assert seen.get("notices") == case.get("notices")
     then = [{"sent": s["sent"], "status": s["status"]} for s in case.get("then", [])]
     assert seen["then"] == then
 
@@ -2330,6 +2384,72 @@ def test_a_lost_session_stays_lost_for_the_mcp_client():
     # the server.
     assert len(calls) == 2
     assert seen[True][2].count(("DELETE", None)) == 1
+
+
+def test_an_rpc_error_reaches_the_mcp_client_after_the_write_commits():
+    """rpc_error through the `mcp` package's client and its server, which
+    streams each answer: the refund runs once, the client raises the injected
+    JSON-RPC error in place of its result, and the session goes on."""
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+    from refund_agent import URL, Ledger, Serving, Sessions, build_tools, refund_server
+
+    seen: dict[bool, tuple[list[object], int]] = {}
+
+    async def scenario(session):
+        results: list[object] = []
+        ledger = Ledger()
+        server = refund_server(build_tools(session, ledger, "broken"))
+        app = server.streamable_http_app()
+        async with server.session_manager.run():
+            wire = WireTransport(
+                session,
+                Sessions(Serving(app)),
+                commits={"issue_refund": lambda: len(ledger.entries)},
+            )
+            async with (
+                httpx2.AsyncClient(transport=wire, timeout=30) as http,
+                streamable_http_client(URL, http_client=http) as (read, write, *_),
+                ClientSession(read, write) as client,
+            ):
+                await client.initialize()
+                for name, arguments in (
+                    ("issue_refund", {"order_id": "order-1", "amount_cents": 3500}),
+                    ("refund_status", {"order_id": "order-1"}),
+                ):
+                    try:
+                        result = await client.call_tool(name, arguments)
+                        results.append(result.content[0].text)
+                    except Exception as error:  # noqa: BLE001
+                        results.append((type(error).__name__, str(error)))
+        seen[session.treatment] = (results, ledger.count("order-1"))
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("issue_refund", "rpc_error"),), api_version=V3)
+    _, treated = asyncio.run(
+        run(
+            plan,
+            scenario,
+            target="adapters",
+            operations={"issue_refund": "write", "refund_status": "read"},
+            interventions=WIRE,
+        )
+    ).results
+    assert (treated.outcome, treated.error) == ("Passed", None)
+    assert [
+        (e.kind, e.name, e.exposure) for e in treated.events if e.kind != "mark"
+    ] == [
+        ("call", "issue_refund", None),
+        ("inject", "rpc_error", "applied"),
+        ("commit", "issue_refund", None),
+        ("call", "refund_status", None),
+    ]
+    erred = (
+        "MCPError",
+        "Perturb injected rpc_error: the server failed after the tool ran",
+    )
+    assert seen[False] == (["rf-1", "refunded"], 1)
+    assert seen[True] == ([erred, "refunded"], 1)
 
 
 A2A_CASES = json.loads(

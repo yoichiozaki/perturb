@@ -2594,6 +2594,24 @@ def check():
             "        asyncio.create_task(port.member(turn, index, len(calls), call))",
             "        asyncio.create_task(port.member(turn, 0, 1, call))",
         ),
+        # A tools/list result given as every page in order (#84 slice C),
+        # caught by test_mcp.py and mcp-tools.json's paging cases.
+        (
+            "adapters/mcp.py",
+            "if cursor is not None and n == len(pages):",
+            "if cursor is not None and n > len(pages):",
+        ),
+        ("adapters/mcp.py", "if cursor is None and n < len(pages):", "if False:"),
+        (
+            "adapters/mcp.py",
+            "pages = stated if items and len(stated) == len(items) else [(None, items)]",
+            "pages = stated if stated else [(None, items)]",
+        ),
+        (
+            "adapters/mcp.py",
+            'return (cursor if cursor is not None else getattr(page, "nextCursor", None)), (',
+            "return cursor, (",
+        ),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -2632,6 +2650,7 @@ def check():
             "concurrent",
             "redeliver",
             "parallel",
+            "mcp",
         )
     ]
 
@@ -2966,10 +2985,10 @@ MCP = [
     ("if named is not None and named in self._lost:", "if False:"),
     ("                self._lost.add(named)", "                pass"),
     (
-        "                    self._session.expose(*flight.lost, False)\n",
-        "                    self._session.expose(*flight.lost, False)\n"
-        "                    if named is not None:\n"
-        "                        self._lost.add(named)\n",
+        "                        self._session.expose(*injection, False)\n",
+        "                        self._session.expose(*injection, False)\n"
+        "                        if named is not None and injection is flight.lost:\n"
+        "                            self._lost.add(named)\n",
     ),
     (
         "    if len(values) != 1:\n        return None",
@@ -2987,6 +3006,49 @@ MCP = [
     ("host = _ipv4(host) or host", "host = host"),
     ('host = f"[{ipaddress.IPv6Address(host)}]"', 'host = f"[{host}]"'),
     ('        if "%" in host:\n            return None\n', ""),
+    # rpc_error (#84 slice C) swaps the server's JSON-RPC result for an error,
+    # caught by the MCP wire cases and the mcp client's own test.
+    (
+        "                for injection in (flight.lost, flight.erred):",
+        "                for injection in (flight.lost,):",
+    ),
+    (
+        "            if flight.erred is not None:\n"
+        "                self._session.expose(*flight.erred, False)\n"
+        "            if named is not None:",
+        "            if named is not None:",
+    ),
+    ("            if flight.replaced:", "            if False:"),
+    (
+        '        if reply == "error":\n            return response, False\n        body = error',
+        "        body = error",
+    ),
+    (
+        "        if swapped is None:\n            return response, False\n        body = swapped",
+        "        body = swapped if swapped is not None else error",
+    ),
+    (
+        "        raise ValueError(f\"an answer of type {media or 'none'!r}\")",
+        "        return response, False",
+    ),
+    (
+        '            raise ValueError("the JSON answer is not a JSON-RPC response")',
+        "            return response, False",
+    ),
+    (
+        '        if reply == "error":\n            return None\n        kept',
+        "        kept",
+    ),
+    (
+        "        if reply is None:\n            continue",
+        "        if reply is None:\n            return None",
+    ),
+    (
+        '{"jsonrpc": "2.0", "id": rpc_id, "error"',
+        '{"jsonrpc": "2.0", "id": None, "error"',
+    ),
+    ('kept.append("data: " + error)', 'kept.append("data:" + error)'),
+    ("    if not _within(message, _DEPTH):\n        return None\n", ""),
 ]
 
 # The harness's Agent Framework driver, scripted model and model wiring (ADR
@@ -3116,7 +3178,11 @@ SCRIPTED_GATHER = [
 # Each Python adapter's controls, with the adapter tests that must catch them.
 ADAPTER_CONTROLS = [
     ("adapters/a2a.py", "a2a or task_failed", A2A),
-    ("adapters/mcp.py", "wire_faults_meet_mcp or a_lost_session", MCP),
+    (
+        "adapters/mcp.py",
+        "wire_faults_meet_mcp or a_lost_session or rpc_error_reaches",
+        MCP,
+    ),
     (
         "adapters/_wire.py",
         "a2a or task_failed or wire_faults_meet_mcp or a_lost_session",
@@ -5375,6 +5441,88 @@ def check_dotnet():
             "Adapters/McpWireHandler.cs",
             "return Endpoint(uri) is { } endpoint",
             'return Endpoint(new Uri(uri, "/")) is { } endpoint',
+        ),
+        # rpc_error and paged tools/list results (#84 slice C), caught by
+        # McpWireTests and McpToolsTests; check_adapters holds the Python half.
+        (
+            "Adapters/McpWireHandler.cs",
+            "                if (flight.Erred is { } unsent) port.Expose(unsent.Attempt, unsent.Rule, false);\n",
+            "",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "            if (flight.Erred is { } unseen) port.Expose(unseen.Attempt, unseen.Rule, false);\n",
+            "",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "if (Calling.Value is { } flight) flight.Replaced = true;",
+            "_ = Calling.Value;",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            '            if (reply == "error") return (response, false);\n',
+            "",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "            if (Swapped(text, error) is not { } swapped) return (response, false);\n            body = swapped;",
+            "            body = Swapped(text, error) ?? error;",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            '        else throw new FormatException($"an answer of type \'{(media.Length > 0 ? media : "none")}\'");',
+            "        else return (response, false);",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            '            if (reply is null) throw new FormatException("the JSON answer is not a JSON-RPC response");',
+            "            if (reply is null) return (response, false);",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            '            if (reply == "error") return null;\n',
+            "",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "            if (reply is null) continue;",
+            "            if (reply is null && match.Index < 0) continue;",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            '        refusal["id"] = Node(id);',
+            '        refusal["id"] = null;',
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            'if (!placed) kept.Add("data: " + error);',
+            'if (!placed) kept.Add("data:" + error);',
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "using var document = JsonDocument.Parse(text, new JsonDocumentOptions { MaxDepth = Depth });",
+            "using var document = JsonDocument.Parse(text, new JsonDocumentOptions { MaxDepth = Depth + 1 });",
+        ),
+        (
+            "Adapters/McpTools.cs",
+            "        if (cursor && n == count)",
+            "        if (cursor && n > count)",
+        ),
+        (
+            "Adapters/McpTools.cs",
+            "        if (!cursor && n < count)",
+            "        if (!cursor && n < 0)",
+        ),
+        (
+            "Adapters/McpTools.cs",
+            "            pages = each.Count > 0 && each.All(p => p is not null)\n                ? [.. each.Select(p => p!.Value)]",
+            "            pages = each.Any(p => p is not null)\n                ? [.. each.OfType<(bool Cursor, JsonElement Tools)>()]",
+        ),
+        (
+            "Adapters/McpTools.cs",
+            "            Paged(cursor is not null, n, listed.Count);",
+            "            Paged(false, n, listed.Count);",
         ),
         # The session id among the content's headers, and the endpoint that
         # Wire.cs computes for both handlers as in Python (#39 review, ADR 0051).
@@ -9101,6 +9249,68 @@ TYPESCRIPT = [
         "mcp.ts",
         "    if (!Number.isFinite(number)) {",
         "    if (Number.isNaN(number)) {",
+    ),
+    # rpc_error and paged tools/list results (#84 slice C), caught by the
+    # MCP wire cases, mcp-tools.json's paging cases and the official SDK
+    # client's test in mcp.test.ts.
+    (
+        "mcp.ts",
+        "    if (stated && i === pages.length - 1) {",
+        "    if (stated && i > pages.length - 1) {",
+    ),
+    ("mcp.ts", "    if (!stated && i < pages.length - 1) {", "    if (false) {"),
+    (
+        "mcp.ts",
+        "pages = tools.length > 0 && stated.length === tools.length ? stated : [[null, tools]];",
+        "pages = stated.length > 0 ? stated : [[null, tools]];",
+    ),
+    (
+        "mcp.ts",
+        "      if (calling.erred !== null && !(error instanceof ExperimentStopped) && !aborted(input, init)) {\n        this.port.expose(calling.erred[0], calling.erred[1], false);\n      }\n",
+        "",
+    ),
+    (
+        "mcp.ts",
+        "      if (calling.erred !== null) this.port.expose(calling.erred[0], calling.erred[1], false);\n",
+        "",
+    ),
+    ("mcp.ts", "        calling.replaced = true;", "        calling.replaced = false;"),
+    (
+        "mcp.ts",
+        '    if (found === "error") return [response, false];\n    body = error;',
+        "    body = error;",
+    ),
+    (
+        "mcp.ts",
+        "    if (swapped === null) return [response, false];\n    body = swapped;",
+        "    body = swapped ?? error;",
+    ),
+    (
+        "mcp.ts",
+        "    throw new Unanswerable(`an answer of type '${media || \"none\"}'`);",
+        "    return [response, false];",
+    ),
+    (
+        "mcp.ts",
+        '    if (found === null) throw new Unanswerable("the JSON answer is not a JSON-RPC response");',
+        "    if (found === null) return [response, false];",
+    ),
+    ("mcp.ts", '    if (found === "error") return null;\n', ""),
+    (
+        "mcp.ts",
+        "    if (found === null) continue;",
+        "    if (found === null) return null;",
+    ),
+    (
+        "mcp.ts",
+        'JSON.stringify({ jsonrpc: "2.0", id, error: RPC_ERROR })',
+        'JSON.stringify({ jsonrpc: "2.0", id: id && null, error: RPC_ERROR })',
+    ),
+    ("mcp.ts", "kept.push(`data: ${error}`);", "kept.push(`data:${error}`);"),
+    (
+        "mcp.ts",
+        "  private array(level: number): unknown[] {\n    if (level > DEPTH) throw new Unreadable();",
+        "  private array(level: number): unknown[] {\n    if (level > DEPTH + 1) throw new Unreadable();",
     ),
     # The A2A wire adapter, caught by a2a.test.ts through the shared wire
     # vectors, its endpoint, answer and historyLength tables, exploration and

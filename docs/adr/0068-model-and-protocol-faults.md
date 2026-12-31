@@ -132,7 +132,8 @@ The statuses and the retry headers:
   yields a `StreamingResponseErrorUpdate` on Responses. The Python and
   Node.js SDKs honor `retry-after-ms`; OpenAI .NET reads only `Retry-After`.
   An agent must therefore judge a stream by its stop, not by an exception.
-- The MCP and A2A kinds of #84 (`rpc_error`, MCP paging, `task_canceled`,
-  `task_input_required`), the consumer exposure of a same-value `replace` and
-  an unread `cut`, and the exit tests on the reference hosts are later
-  slices of this issue.
+- The MCP kind and paging of #84 came in slice C
+  ([ADR 0069](0069-rpc-errors-and-paged-tool-lists.md)). The A2A kinds
+  (`task_canceled`, `task_input_required`), the consumer exposure of a
+  same-value `replace` and an unread `cut`, and the exit tests on the
+  reference hosts are later slices of this issue.

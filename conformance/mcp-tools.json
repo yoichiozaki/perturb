@@ -1,5 +1,5 @@
 {
-  "about": "The operations that perturb.adapters.mcp.operations and McpTools.Operations derive from an MCP server's tool list: read for a tool annotated readOnlyHint true and write for any other, after the operations the host registered, where a call that the host registered stays a call. Both test suites derive the 'operations' of each accepted case, in order, and refuse each rejected case.",
+  "about": "The operations that perturb.adapters.mcp.operations and McpTools.Operations derive from an MCP server's tool list, given as one tools/list result, a list of every page of one in order, or a list of tools: read for a tool annotated readOnlyHint true and write for any other, after the operations the host registered, where a call that the host registered stays a call. Both test suites derive the 'operations' of each accepted case, in order, and refuse each rejected case.",
   "accepted": [
     {
       "about": "A tools/list result. The hint alone decides, whatever the other annotations say, and a tool that the host registered with the same capability keeps its place.",
@@ -162,6 +162,82 @@
       "operations": {
         "model": "call"
       }
+    },
+    {
+      "about": "Every page of a paged tools/list result, in order: each page but the last states a nextCursor, and the tools of all pages count.",
+      "registered": {
+        "model": "call"
+      },
+      "tools": [
+        {
+          "tools": [
+            {
+              "name": "lookup_order",
+              "inputSchema": {
+                "type": "object"
+              },
+              "annotations": {
+                "readOnlyHint": true
+              }
+            }
+          ],
+          "nextCursor": "page-2"
+        },
+        {
+          "tools": [
+            {
+              "name": "issue_refund",
+              "inputSchema": {
+                "type": "object"
+              }
+            }
+          ],
+          "nextCursor": "page-3"
+        },
+        {
+          "tools": [
+            {
+              "name": "refund_status",
+              "inputSchema": {
+                "type": "object"
+              },
+              "annotations": {
+                "readOnlyHint": true
+              }
+            }
+          ]
+        }
+      ],
+      "operations": {
+        "model": "call",
+        "lookup_order": "read",
+        "issue_refund": "write",
+        "refund_status": "read"
+      }
+    },
+    {
+      "about": "A page may list no tool; the last page states a null nextCursor, as no cursor.",
+      "registered": {},
+      "tools": [
+        {
+          "tools": [],
+          "nextCursor": "page-2"
+        },
+        {
+          "tools": [
+            {
+              "name": "notify",
+              "inputSchema": {
+                "type": "object"
+              }
+            }
+          ],
+          "nextCursor": null
+        }
+      ],
+      "operations": {
+        "notify": "write"
+      }
     }
   ],
   "rejected": [
@@ -288,6 +364,100 @@
           "annotations": {
             "readOnlyHint": true
           }
+        }
+      ]
+    },
+    {
+      "about": "A page that is not the last states no nextCursor, so the pages are not one result in order.",
+      "registered": {},
+      "tools": [
+        {
+          "tools": [
+            {
+              "name": "lookup_order",
+              "annotations": {
+                "readOnlyHint": true
+              }
+            }
+          ]
+        },
+        {
+          "tools": [
+            {
+              "name": "issue_refund"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "about": "The last page states a nextCursor: a page is missing.",
+      "registered": {},
+      "tools": [
+        {
+          "tools": [
+            {
+              "name": "lookup_order",
+              "annotations": {
+                "readOnlyHint": true
+              }
+            }
+          ],
+          "nextCursor": "page-2"
+        },
+        {
+          "tools": [
+            {
+              "name": "issue_refund"
+            }
+          ],
+          "nextCursor": "page-3"
+        }
+      ]
+    },
+    {
+      "about": "A name listed on two pages.",
+      "registered": {},
+      "tools": [
+        {
+          "tools": [
+            {
+              "name": "lookup_order",
+              "annotations": {
+                "readOnlyHint": true
+              }
+            }
+          ],
+          "nextCursor": "page-2"
+        },
+        {
+          "tools": [
+            {
+              "name": "lookup_order",
+              "annotations": {
+                "readOnlyHint": true
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "about": "A list that mixes a tool and a page is neither every page nor a list of tools, even when the page is the last and states no nextCursor.",
+      "registered": {},
+      "tools": [
+        {
+          "name": "issue_refund"
+        },
+        {
+          "tools": [
+            {
+              "name": "lookup_order",
+              "annotations": {
+                "readOnlyHint": true
+              }
+            }
+          ]
         }
       ]
     }

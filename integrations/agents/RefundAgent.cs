@@ -8,8 +8,8 @@
 // "--tools mcp" serves the same tools from an MCP server in the same process, annotated read-only except
 // issue_refund, and the agent calls them through the MCP client; the operations come from the server's annotations.
 // With "--instrument server" Perturb wraps the server's tools instead of the client's, so a fault fails inside the
-// server, which reports it to the client: as a result with isError, or, for the host's rpc_error kind, as a JSON-RPC
-// error. "--transport http" serves the tools over Streamable HTTP in the same process, through ASP.NET Core's test
+// server, which reports it to the client: as a result with isError, or, for the host's server_rpc_error kind, as a
+// JSON-RPC error instead of running the tool. "--transport http" serves the tools over Streamable HTTP in the same process, through ASP.NET Core's test
 // server, with no socket, and "--sessions" serves the session-based protocol that servers before 2026-07-28 speak.
 // With "--instrument wire" Perturb observes the tool calls on that HTTP traffic instead of wrapping any tool, so the
 // MCP client's own transport, session and error handling meet the faults. "--tools a2a" makes each tool a remote
@@ -55,6 +55,10 @@ if (args is ["--test-tasks"])
     return await TaskTests.RunAsync();
 if (args.Contains("--test-tasks"))
     throw new ArgumentException("Usage: RefundAgent --test-tasks");
+if (args is ["--test-mcp"])
+    return await McpTests.RunAsync();
+if (args.Contains("--test-mcp"))
+    throw new ArgumentException("Usage: RefundAgent --test-mcp");
 
 var options = Arguments.Parse(args);
 var operations = options.Tools == "mcp" ? await RefundScenario.ServedOperationsAsync() : RefundScenario.Operations;
@@ -65,7 +69,7 @@ registry.Register("agent-refund", operations,
 // The HTTP kinds, the MCP and A2A wire kinds, and the kind that answers a server tool call with a JSON-RPC error.
 var faults = new Dictionary<string, FaultHandler>(FaultHttpHandler.Faults)
 {
-    ["rpc_error"] = (_, _) => ValueTask.FromResult(FaultEffect.Fail),
+    ["server_rpc_error"] = (_, _) => ValueTask.FromResult(FaultEffect.Fail),
 };
 foreach (var (kind, handler) in McpWireHandler.Faults) faults[kind] = handler;
 foreach (var (kind, handler) in A2AWireHandler.Faults) faults[kind] = handler;
@@ -412,7 +416,7 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
     /// <paramref name="use"/> with a client connected through <paramref name="wrap"/> of the server's handler. With
     /// <paramref name="sessions"/> the server keeps sessions, so it speaks the protocol before 2026-07-28.
     /// </summary>
-    private static async Task<T> ServeHttpAsync<T>(IEnumerable<AIFunction> functions, bool sessions,
+    internal static async Task<T> ServeHttpAsync<T>(IEnumerable<AIFunction> functions, bool sessions,
         Func<HttpMessageHandler, HttpMessageHandler> wrap, Func<McpClient, CancellationToken, Task<T>> use,
         CancellationToken cancellationToken)
     {
@@ -498,8 +502,9 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
     }
 
     /// <summary>
-    /// A server tool that answers an injected <c>rpc_error</c> with the JSON-RPC error a server sends when it cannot
-    /// handle a request. Any other failure throws, and the server reports it as a result with <c>isError</c>.
+    /// A server tool that answers an injected <c>server_rpc_error</c> with the JSON-RPC error a server sends when it
+    /// cannot handle a request. Perturb's own <c>rpc_error</c>, of the MCP wire handler, answers one after the tool
+    /// ran. Any other failure throws, and the server reports it as a result with <c>isError</c>.
     /// </summary>
     private sealed class Answering(AIFunction inner) : DelegatingAIFunction(inner)
     {
@@ -510,9 +515,9 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
             {
                 return await base.InvokeCoreAsync(arguments, cancellationToken);
             }
-            catch (InjectedFault fault) when (fault.Kind == "rpc_error")
+            catch (InjectedFault fault) when (fault.Kind == "server_rpc_error")
             {
-                throw new McpProtocolException("Perturb injected rpc_error", McpErrorCode.InternalError);
+                throw new McpProtocolException("Perturb injected server_rpc_error", McpErrorCode.InternalError);
             }
         }
     }

@@ -401,6 +401,9 @@ def sdk_tests(python):
     # The A2A .NET SDK's client and server read a task that a fault failed; the
     # Python SDK's run in test_adapters.py above.
     subprocess.run(["dotnet", agent, "--test-tasks"], check=True, timeout=120)
+    # The .NET MCP client reads the JSON-RPC error that rpc_error answers after
+    # the server ran the refund; the Python client's runs in test_adapters.py.
+    subprocess.run(["dotnet", agent, "--test-mcp"], check=True, timeout=120)
     adapter_tests(ROOT / "dotnet/Perturb.Extensions.AI.Tests", OUT / "proposals")
     reference(python)
     # The marker check with the agents' stack, whose pytest runs the
@@ -1020,10 +1023,11 @@ def checked(records, served, transcripts):
         assert (document["control"], document["complete"]) == ("passed", True)
         faults = [c["faults"] for c in document["candidates"]]
         if host in WIRE or host in A2A:
-            # The wire hosts also lose the session of each tool call, and the
-            # A2A hosts fail each delegated task, before and after it runs.
+            # The wire hosts also lose the session of each tool call and answer
+            # it with a JSON-RPC error after it ran, and the A2A hosts fail each
+            # delegated task, before and after it runs.
             kinds = (
-                ("session_lost",)
+                ("session_lost", "rpc_error")
                 if host in WIRE
                 else ("task_failed", "task_failed_after_commit")
             )
@@ -1355,9 +1359,9 @@ RAISES = {
 def unsafe(host, api):
     found = UNSAFE | RAISES.get((host.split("/")[0], api), set())
     if host in WIRE:
-        # A lost session after the refund: the client reads an error, and the
-        # broken host refunds again.
-        found |= {("session_lost", "issue_refund", 1)}
+        # A lost session, or a JSON-RPC error, after the refund: the client reads
+        # an error, and the broken host refunds again.
+        found |= {("session_lost", "issue_refund", 1), ("rpc_error", "issue_refund", 1)}
     if host in CLOSES:
         # The lost reply closes the connection, so the refund is not repeated.
         found -= {("response_loss", "issue_refund", 1)}

@@ -9,7 +9,7 @@
   "deadline_ms": 180000,
   "faults": [
     {"operation": "issue_refund", "kind": "fail", "invocation": 1},
-    {"operation": "issue_refund", "kind": "rpc_error", "invocation": 2}
+    {"operation": "issue_refund", "kind": "server_rpc_error", "invocation": 2}
   ],
   "checks": [
     {"kind": "min", "metric": "refunds", "limit": 1},
