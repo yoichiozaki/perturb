@@ -545,6 +545,21 @@ public sealed class SearchComparisonTests
     }
 
     [Fact]
+    public async Task ShiftedLateFaultsWithDifferentCallsAreNotMoved()
+    {
+        var source = await Search("broken");
+        var before = WithControl(source,
+            [Finding(new Fault("pay", "late", "agent", Invocation: 1) { Calls = 3 })],
+            [("pay", "agent")]);
+        var after = WithControl(source,
+            [Finding(new Fault("pay", "late", "agent", Invocation: 2) { Calls = 1 })],
+            [("pay", "agent"), ("pay", "agent")]);
+        var change = SearchComparison.Compute(before, after);
+        Assert.Empty(change.Moved);
+        Assert.Single(change.New);
+    }
+
+    [Fact]
     public async Task AnExactFindingTakesPrecedenceOverAMovedMatch()
     {
         var source = await Search("broken");

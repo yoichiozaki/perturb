@@ -712,6 +712,16 @@ def test_moved_findings_prefer_identity_and_claim_sources_once():
     assert change["moved"][0]["finding"] == 2
     assert change["new"] == []
 
+    after_shift = _control_calls(
+        replace(base, candidates=(second, third)),
+        ["issue_refund", "issue_refund", "issue_refund"],
+    )
+    change = compare_searches(before, after_shift)
+    assert [c["faults"][0]["invocation"] for c in change["persisting"]] == [2]
+    assert [c["faults"][0]["invocation"] for c in change["new"]] == [3]
+    assert [c["faults"][0]["invocation"] for c in change["unresolved"]] == [1]
+    assert not change["moved"]
+
     broader_before = replace(
         base,
         candidates=(replace(first, issues=("check-1", "check-2")),),
@@ -933,6 +943,36 @@ def test_moved_findings_require_the_same_fault_identity_and_a_joint_call_lcs():
     )
     assert compare_searches(before, after_agent_change)["moved"] == []
 
+    for old, new in (
+        (
+            Fault("issue_refund", "fail", agent="agent", invocation=1),
+            Fault("issue_refund", "timeout", agent="agent", invocation=2),
+        ),
+        (
+            Fault("issue_refund", "delay", agent="agent", invocation=1, ms=1),
+            Fault("issue_refund", "delay", agent="agent", invocation=2, ms=2),
+        ),
+        (
+            Fault("issue_refund", "replace", agent="agent", invocation=1, value="one"),
+            Fault("issue_refund", "replace", agent="agent", invocation=2, value="two"),
+        ),
+        (
+            Fault("issue_refund", "late", agent="agent", invocation=1, calls=3),
+            Fault("issue_refund", "late", agent="agent", invocation=2, calls=1),
+        ),
+    ):
+        previous = _control_calls(
+            replace(base, candidates=(replace(original, faults=(old,)),)),
+            ["issue_refund"],
+        )
+        current = _control_calls(
+            replace(base, candidates=(replace(original, faults=(new,)),)),
+            ["issue_refund", "issue_refund"],
+        )
+        result = compare_searches(previous, current)
+        assert not result["moved"]
+        assert len(result["new"]) == 1
+
     extra = Fault("notify", "fail", agent="agent", invocation=1)
     after_extra_fault = _control_calls(
         replace(
@@ -1081,6 +1121,13 @@ def test_a_failure_that_lasts_is_masked_by_the_fail_it_contains():
     moved = compare_searches(_told(1, 0), _told(0, 1))
     assert [n["faults"] for n in moved["new"]] == [lasting]
     assert moved["verdict"] == "violation"
+
+
+def test_comparison_of_exact_and_lasting_failures_does_not_crash():
+    change = compare_searches(_told(0, 1), _told(0, 2))
+    assert change["verdict"] == "passed"
+    assert len(change["masked"]) == 4
+    assert len(change["fixed"]) == 5
 
 
 def test_a_failure_that_lasts_after_a_fault_is_masked_by_the_fail_it_contains():

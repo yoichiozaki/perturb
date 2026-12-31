@@ -74,8 +74,9 @@
         "kind": {"$ref": "#/$defs/label"},
         "agent": {"$ref": "#/$defs/label"},
         "invocation": {"type": "integer", "minimum": 1, "maximum": 256},
-        "ms": {"type": "integer", "minimum": 1, "maximum": 60000},
-        "value": {"$ref": "#/$defs/label"}
+        "ms": {"type": "integer", "minimum": 1, "maximum": 86400000},
+        "value": {"$ref": "#/$defs/label"},
+        "calls": {"type": "integer", "minimum": 1, "maximum": 256}
       }
     },
     "change": {

@@ -367,7 +367,7 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
         && later.Groups[group.Key].All(invocation => after.ByInvocation.ContainsKey(
             new(group.Key.Operation, agent, invocation))));
 
-    private readonly record struct FaultIdentity(string Operation, string Kind, string? Agent, int? Ms, string? Value);
+    private readonly record struct FaultIdentity(string Operation, string Kind, string? Agent, int? Ms, string? Value, int? Calls);
 
     private sealed record FaultProfile(string Signature, Dictionary<FaultIdentity, List<int>> Groups)
     {
@@ -377,17 +377,17 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
             foreach (var fault in faults)
             {
                 if (fault.Invocation is not { } invocation) return null;
-                var identity = new FaultIdentity(fault.Operation, fault.Kind, fault.Agent, fault.Ms, fault.Value);
+                var identity = new FaultIdentity(fault.Operation, fault.Kind, fault.Agent, fault.Ms, fault.Value, fault.Calls);
                 if (!groups.TryGetValue(identity, out var invocations)) groups[identity] = invocations = [];
                 invocations.Add(invocation);
             }
             foreach (var invocations in groups.Values) invocations.Sort();
             var signature = string.Concat(groups.OrderBy(g => g.Key.Operation, StringComparer.Ordinal)
                 .ThenBy(g => g.Key.Kind, StringComparer.Ordinal).ThenBy(g => g.Key.Agent, StringComparer.Ordinal)
-                .ThenBy(g => g.Key.Ms).ThenBy(g => g.Key.Value, StringComparer.Ordinal)
+                .ThenBy(g => g.Key.Ms).ThenBy(g => g.Key.Value, StringComparer.Ordinal).ThenBy(g => g.Key.Calls)
                 .Select(g => $"{Encode(g.Key.Operation)}{Encode(g.Key.Kind)}{Encode(g.Key.Agent)}" +
                     $"{Encode(g.Key.Ms?.ToString(System.Globalization.CultureInfo.InvariantCulture))}" +
-                    $"{Encode(g.Key.Value)}{g.Value.Count};"));
+                    $"{Encode(g.Key.Value)}{Encode(g.Key.Calls?.ToString(System.Globalization.CultureInfo.InvariantCulture))}{g.Value.Count};"));
             return new(signature, groups);
         }
 

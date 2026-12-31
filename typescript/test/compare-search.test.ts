@@ -308,6 +308,21 @@ test("an invocation moved by a harmless earlier call persists without failing", 
   }
 });
 
+test("shifted late faults with different calls are not moved", async () => {
+  const base = await search("broken");
+  const source = base.candidates.find((c) => c.verdict === "violation");
+  assert.ok(source);
+  const before = controlled(base, [
+    candidate(source, [new Fault("pay", "late", "agent", null, 1, 10000, 1, 256, 1, null, null, null, null, 3)], "violation", ["check-1"]),
+  ], [["pay", "agent"]]);
+  const after = controlled(base, [
+    candidate(source, [new Fault("pay", "late", "agent", null, 2, 10000, 1, 256, 1, null, null, null, null, 1)], "violation", ["check-1"]),
+  ], [["pay", "agent"], ["pay", "agent"]]);
+  const change = compareSearches(before, after);
+  assert.equal(change.moved.length, 0);
+  assert.equal(change.new.length, 1);
+});
+
 test("the shared moved-finding vector agrees with compareSearches", async () => {
   const fixture = JSON.parse(readFileSync(join(ROOT, "conformance/moved-findings.json"), "utf8")) as {
     searches: Record<

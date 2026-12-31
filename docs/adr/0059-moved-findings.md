@@ -40,9 +40,9 @@ bounded correspondence for searches that retained control-call boundaries.
   all of its faults must fit one alignment of the earlier and later control
   sequences. Separate pairings cannot combine unrelated calls into a move.
 - **Fault matching.** The findings must have equal fault counts. Sort each
-  finding's faults by (`operation`, `kind`, `agent`, `ms`, `value`,
+  finding's faults by (`operation`, `kind`, `agent`, `ms`, `value`, `calls`,
   `invocation`) and pair them in that order. Each pair must have the same
-  `operation`, `kind`, `agent`, `ms` and `value`, and at least one pair
+  `operation`, `kind`, `agent`, `ms`, `value` and `calls`, and at least one pair
   must have different invocations. Each fault must identify a call in its
   side's control sequence by `operation`, `agent` and `invocation`.
 - **Alignment test.** Map fault pairs to call-position pairs and deduplicate
@@ -65,7 +65,8 @@ bounded correspondence for searches that retained control-call boundaries.
 - **Persistence and output.** A moved later finding is persisting: it does not
   contribute a new finding or change the comparison verdict. `changes.json`
   reports it in `moved`, with the later `finding` and `faults` and an
-  `earlier` object containing the earlier `finding` and `faults`. JUnit marks
+  `earlier` object containing the earlier `finding` and `faults`. Its `before`
+  is the claimed earlier finding's status, `violation`. JUnit marks
   it skipped. A claimed earlier finding is excluded from both fixed and
   unresolved.
 

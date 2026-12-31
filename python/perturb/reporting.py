@@ -2406,6 +2406,7 @@ def _moved_alignment(
             fault.agent or "",
             fault.ms or 0,
             fault.value or "",
+            fault.calls or 0,
         )
 
     earlier_faults = sorted(
@@ -2588,6 +2589,7 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
                     fault.agent,
                     fault.ms or 0,
                     fault.value or "",
+                    fault.calls or 0,
                 )
                 for fault in candidate.faults
             )
@@ -2620,35 +2622,6 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
                 later_n in claimed_later
                 or later_key in exact_finding_keys
                 or not _broken(candidate) <= _broken(source)
-            ):
-                continue
-            if not any(
-                earlier_fault.invocation != later_fault.invocation
-                for earlier_fault, later_fault in zip(
-                    sorted(
-                        source.faults,
-                        key=lambda f: (
-                            f.operation,
-                            f.kind,
-                            f.agent,
-                            f.ms or 0,
-                            f.value or "",
-                            f.invocation,
-                        ),
-                    ),
-                    sorted(
-                        candidate.faults,
-                        key=lambda f: (
-                            f.operation,
-                            f.kind,
-                            f.agent,
-                            f.ms or 0,
-                            f.value or "",
-                            f.invocation,
-                        ),
-                    ),
-                    strict=True,
-                )
             ):
                 continue
             if alignment is None:

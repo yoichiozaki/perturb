@@ -1246,7 +1246,7 @@ function callAlignment(before: Exploration, after: Exploration): CallAlignment |
 }
 
 function faultShape(fault: Fault): string {
-  return JSON.stringify([fault.operation, fault.kind, fault.agent, fault.ms, fault.value]);
+  return JSON.stringify([fault.operation, fault.kind, fault.agent, fault.ms, fault.value, fault.calls]);
 }
 
 function lcsLength(
