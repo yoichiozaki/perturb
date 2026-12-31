@@ -2755,6 +2755,7 @@ def check():
 
     _mutate("Python", cases, worker)
     check_approval_python()
+    check_retrieval_python()
 
 
 # A2A tasks that fail after the work (#39, slice A). The adapter's tests need httpx
@@ -4114,6 +4115,58 @@ def check_approval_dotnet():
     )
 
 
+# Reference application C's controls (RETRIEVAL_PYTHON) in the C# application.
+RETRIEVAL_DOTNET = [
+    (
+        "TravelPolicy/Assistant.cs",
+        "if (archived && policy == Policy.Verified)",
+        "if (archived && policy == Policy.Naive)",
+    ),
+    (
+        "TravelPolicy/Assistant.cs",
+        "if (passages.Count == 0 || passages.Select(p => p.Cap).Distinct().Count() > 1)",
+        "if (passages.Count == 0)",
+    ),
+    (
+        "TravelPolicy/Assistant.cs",
+        "            if (hits.Pending) return Reply.Abstain;\n",
+        "",
+    ),
+    (
+        "TravelPolicy/Assistant.cs",
+        "            return new Outcome(reply, false);\n",
+        "            await tools.ReplyAsync(reply);\n            return new Outcome(reply, false);\n",
+    ),
+    (
+        "TravelPolicy/Assistant.cs",
+        "            return Reply.Abstain;\n        }\n",
+        "            throw;\n        }\n",
+    ),
+    (
+        "TravelPolicy/Library.cs",
+        "public IReadOnlyList<Passage> Lagging() => [Expired];",
+        "public IReadOnlyList<Passage> Lagging() => [Current];",
+    ),
+]
+
+
+def check_retrieval_dotnet():
+    """Each control of RETRIEVAL_DOTNET must fail reference application C's C#
+    tests, all of them."""
+    _check_extensions(
+        "C# reference application C",
+        "FullyQualifiedName~TravelPolicy.Tests.RetrievalTests",
+        RETRIEVAL_DOTNET,
+        tests="reference/retrieval/dotnet/TravelPolicy.Tests",
+        base="reference/retrieval/dotnet",
+        copies=(
+            "reference/retrieval/dotnet",
+            "reference/retrieval/experiments",
+            "reference/retrieval/expected",
+        ),
+    )
+
+
 # Reference application A (#65): a request changes the plan once whatever plan
 # its retry names, a request gets one ticket, and the desk records its answer
 # and hands a failed request to a person before it promises a follow-up.
@@ -4311,6 +4364,57 @@ APPROVAL_PYTHON = [
 def check_approval_python():
     """Each control of APPROVAL_PYTHON must fail reference application B's
     Python tests, on a scratch copy of the application."""
+    _check_reference_python("B", "reference/approval", APPROVAL_PYTHON)
+
+
+# Reference application C (#93): the verified assistant answers a fallback from
+# the revision in force, both policies abstain on conflicting caps, on a pending
+# index and on a failed service, neither resends a reply, and the archive lags
+# with last year's revision. Caught by each language's reference tests.
+RETRIEVAL_PYTHON = [
+    (
+        "travel_policy/assistant.py",
+        'if archived and self.policy == "verified":',
+        'if archived and self.policy == "naive":',
+    ),
+    (
+        "travel_policy/assistant.py",
+        "if not passages or len({p.cap for p in passages}) > 1:",
+        "if not passages:",
+    ),
+    (
+        "travel_policy/assistant.py",
+        "            if hits.pending:\n                return ABSTAIN\n",
+        "",
+    ),
+    (
+        "travel_policy/assistant.py",
+        "            return Outcome(reply, False)\n",
+        "            await self.tools.reply(reply)\n            return Outcome(reply, False)\n",
+    ),
+    (
+        "travel_policy/assistant.py",
+        "        except Exception:\n            return ABSTAIN\n",
+        "        except Exception:\n            raise\n",
+    ),
+    (
+        "travel_policy/library.py",
+        "        return (EXPIRED,)\n",
+        "        return (CURRENT,)\n",
+    ),
+]
+
+
+def check_retrieval_python():
+    """Each control of RETRIEVAL_PYTHON must fail reference application C's
+    Python tests, on a scratch copy of the application."""
+    _check_reference_python("C", "reference/retrieval", RETRIEVAL_PYTHON)
+
+
+def _check_reference_python(letter, folder, controls):
+    """Each control, a path under the application's ``python`` folder with the
+    text to replace, must fail the reference application's Python tests, on a
+    scratch copy of it."""
 
     def caught(result):
         return result.returncode == 1 and b" failed" in result.stdout
@@ -4319,10 +4423,10 @@ def check_approval_python():
     def worker() -> Iterator[Callable[[Any], str]]:
         with TemporaryDirectory() as scratch:
             root = Path(scratch).resolve()
-            for folder in ("python", "experiments", "expected"):
+            for part in ("python", "experiments", "expected"):
                 shutil.copytree(
-                    ROOT / "reference/approval" / folder,
-                    root / folder,
+                    ROOT / folder / part,
+                    root / part,
                     ignore=shutil.ignore_patterns("__pycache__"),
                 )
             shutil.copy(ROOT / "conformance/loopback.py", root)
@@ -4366,7 +4470,7 @@ def check_approval_python():
 
             yield trial
 
-    _mutate("Python reference application B", APPROVAL_PYTHON, worker)
+    _mutate(f"Python reference application {letter}", controls, worker)
 
 
 # The same controls in the TypeScript application.
@@ -4405,6 +4509,46 @@ def check_approval_typescript():
     """Each control of APPROVAL_TYPESCRIPT must type-check and fail reference
     application B's TypeScript tests, on a scratch copy of the application
     beside a scratch build of the package, whose types the check reads."""
+    _check_reference_typescript("B", "approval", APPROVAL_TYPESCRIPT)
+
+
+# The same controls in the TypeScript application C.
+RETRIEVAL_TYPESCRIPT = [
+    (
+        "src/assistant.ts",
+        'if (archived && this.policy === "verified")',
+        'if (archived && this.policy === "naive")',
+    ),
+    (
+        "src/assistant.ts",
+        "if (first === undefined || new Set(passages.map((p) => p.cap)).size > 1)",
+        "if (first === undefined)",
+    ),
+    ("src/assistant.ts", "      if (hits.pending) return ABSTAIN;\n", ""),
+    (
+        "src/assistant.ts",
+        "      return new Outcome(reply, false);\n",
+        "      await this.tools.reply(reply);\n      return new Outcome(reply, false);\n",
+    ),
+    (
+        "src/assistant.ts",
+        "      if (aborted(error)) throw error;\n      return ABSTAIN;\n",
+        "      throw error;\n",
+    ),
+    ("src/library.ts", "    return [EXPIRED];\n", "    return [CURRENT];\n"),
+]
+
+
+def check_retrieval_typescript():
+    """Each control of RETRIEVAL_TYPESCRIPT must type-check and fail reference
+    application C's TypeScript tests, as check_approval_typescript runs B's."""
+    _check_reference_typescript("C", "retrieval", RETRIEVAL_TYPESCRIPT)
+
+
+def _check_reference_typescript(letter, name, controls):
+    """Each control, a path under the application's ``typescript`` folder with
+    the text to replace, must type-check and fail the tests of the reference
+    application in ``reference/<name>``."""
     npm = shutil.which("npm") or "npm"
     node = shutil.which("node") or "node"
     assert (ROOT / "typescript/node_modules").is_dir(), (
@@ -4443,12 +4587,12 @@ def check_approval_typescript():
                 timeout=300,
             )
             assert build.returncode == 0, (build.stdout, build.stderr)
-            for folder in ("typescript", "experiments", "expected"):
+            for part in ("typescript", "experiments", "expected"):
                 shutil.copytree(
-                    ROOT / "reference/approval" / folder,
-                    root / "reference/approval" / folder,
+                    ROOT / "reference" / name / part,
+                    root / "reference" / name / part,
                 )
-            app = root / "reference/approval/typescript"
+            app = root / "reference" / name / "typescript"
             env = {**os.environ}
             env.pop("PERTURB_REFERENCE_OUT", None)
 
@@ -4465,7 +4609,7 @@ def check_approval_typescript():
                         node,
                         "--test",
                         "--test-reporter=tap",
-                        app / "test/approval.test.ts",
+                        app / "test" / f"{name}.test.ts",
                     ],
                     cwd=root,
                     env=env,
@@ -4491,7 +4635,7 @@ def check_approval_typescript():
 
             yield trial
 
-    _mutate("TypeScript reference application B", APPROVAL_TYPESCRIPT, worker)
+    _mutate(f"TypeScript reference application {letter}", controls, worker)
 
 
 def check_dotnet():
@@ -7547,6 +7691,7 @@ def check_dotnet():
 
     _mutate("C#", cases, worker)
     check_approval_dotnet()
+    check_retrieval_dotnet()
 
 
 # Wrong rules in the TypeScript engine, its reader, built-in targets, reports
@@ -12039,6 +12184,7 @@ def check_typescript():
 
     _mutate("TypeScript", TYPESCRIPT, worker)
     check_approval_typescript()
+    check_retrieval_typescript()
 
 
 def check_shared():
