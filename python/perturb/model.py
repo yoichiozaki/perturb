@@ -180,6 +180,14 @@ def decode(text: str) -> dict[str, object]:
     return obj
 
 
+def _read_definition(path: str | Path) -> dict[str, object]:
+    with Path(path).open("rb") as stream:
+        data = stream.read(65537)
+    if len(data) > 65536:
+        raise ValueError("Experiment exceeds 64 KiB")
+    return decode(data.decode("utf-8"))
+
+
 def _fields(obj: object, required: str, optional: str = "") -> dict[str, object]:
     if (
         not isinstance(obj, dict)
@@ -684,6 +692,67 @@ def _items(value: object, maximum: int) -> list[object]:
     return value
 
 
+@dataclass(frozen=True)
+class RecordedTurn:
+    """Tools in one model answer. An empty turn requests a synthetic text reply."""
+
+    tools: tuple[str, ...]
+    unordered: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.tools, tuple) or len(self.tools) > 16:
+            raise ValueError("A recorded turn names at most 16 tools")
+        for tool in self.tools:
+            label(tool)
+        if not isinstance(self.unordered, bool):
+            raise ValueError("A turn's unordered flag must be a boolean")
+        if self.unordered and (
+            not self.tools or self.tools != tuple(sorted(self.tools))
+        ):
+            raise ValueError("An unordered turn lists 1..16 tools in ordinal order")
+
+
+@dataclass(frozen=True)
+class RecordedScript:
+    """Model decisions from a trace, without the conversation or tool arguments."""
+
+    operation: str
+    turns: tuple[RecordedTurn, ...]
+
+    def __post_init__(self) -> None:
+        label(self.operation)
+        if (
+            not isinstance(self.turns, tuple)
+            or len(self.turns) > 256
+            or not all(isinstance(turn, RecordedTurn) for turn in self.turns)
+        ):
+            raise ValueError("A script has at most 256 recorded turns")
+
+    @classmethod
+    def parse(cls, value: object) -> Self:
+        obj = _fields(value, "operation turns")
+        raw = obj["turns"]
+        if not isinstance(raw, list) or len(raw) > 256:
+            raise ValueError("Expected an array of at most 256 turns")
+        turns = []
+        for turn in raw:
+            unordered = isinstance(turn, dict)
+            tools = _fields(turn, "unordered")["unordered"] if unordered else turn
+            if not isinstance(tools, list) or len(tools) > 16:
+                raise ValueError("Expected an array of at most 16 tools")
+            turns.append(RecordedTurn(tuple(tools), unordered))
+        return cls(label(obj["operation"]), tuple(turns))
+
+    def document(self) -> dict[str, object]:
+        return {
+            "operation": self.operation,
+            "turns": [
+                {"unordered": list(t.tools)} if t.unordered else list(t.tools)
+                for t in self.turns
+            ],
+        }
+
+
 @dataclass(frozen=True, slots=True)
 class ProfileCase:
     """A semantic profile and one of its cases (perturb.dev/v3alpha1, ADR
@@ -801,14 +870,11 @@ class Experiment:
     # definition that declares domains runs on a virtual clock and its records
     # state the time of every event.
     domains: tuple[Domain, ...] = ()
+    script: RecordedScript | None = None
 
     @classmethod
     def load(cls, path: str | Path, *, custom: frozenset[str] = frozenset()) -> Self:
-        with Path(path).open("rb") as stream:
-            data = stream.read(65537)
-        if len(data) > 65536:
-            raise ValueError("Experiment exceeds 64 KiB")
-        return cls.parse(decode(data.decode("utf-8")), custom=custom)
+        return cls.parse(_read_definition(path), custom=custom)
 
     @classmethod
     def parse(cls, value: object, *, custom: frozenset[str] = frozenset()) -> Self:
@@ -819,7 +885,7 @@ class Experiment:
             "max_calls"
             if legacy
             else "max_calls deadline_ms facts profile sampling tolerance confidence "
-            "domains",
+            "domains script",
         )
         if obj["apiVersion"] not in (VERSION, LEGACY, V3):
             raise ValueError(f"Use apiVersion {VERSION}")
@@ -888,6 +954,11 @@ class Experiment:
                     f"Fault {n}: the delay must be shorter than deadline_ms"
                 )
         domains = _bind_domains(obj, faults)
+        script = None
+        if "script" in obj:
+            if obj["apiVersion"] != V3:
+                raise ValueError(f"A recorded script needs apiVersion {V3}")
+            script = RecordedScript.parse(obj["script"])
         for n, f in enumerate(faults, 1):
             if f.kind == "late" and f.ms is not None and not domains:
                 raise ValueError(
@@ -925,6 +996,7 @@ class Experiment:
             confidence,
             profile,
             domains,
+            script,
         )
 
     @property
@@ -960,6 +1032,7 @@ class Experiment:
                 "tolerance",
                 "confidence",
                 "domains",
+                "script",
             )
         }
         if version == LEGACY:
@@ -1012,6 +1085,12 @@ class Experiment:
                 ordered[key] = getattr(self, key)
         if self.domains:
             ordered["domains"] = {d.name: list(d.operations) for d in self.domains}
+        if self.script is not None:
+            if version != V3:
+                raise ValueError(f"A recorded script needs apiVersion {V3}")
+            if not isinstance(self.script, RecordedScript):
+                raise ValueError("A script must be a RecordedScript")
+            ordered["script"] = self.script.document()
         return ordered
 
     def validate(
@@ -1071,6 +1150,16 @@ class Experiment:
                     raise ValueError(
                         f"Domain {d.name!r} names {member!r}; register that "
                         "operation before running"
+                    )
+        if self.script is not None:
+            for operation in (
+                self.script.operation,
+                *(tool for turn in self.script.turns for tool in turn.tools),
+            ):
+                if operation not in operations:
+                    raise ValueError(
+                        f"Script names {operation!r}; register that operation "
+                        "before running"
                     )
         for n, f in enumerate(self.faults, 1):
             if f.kind == "outage":

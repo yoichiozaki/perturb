@@ -775,6 +775,19 @@ def _saved(tmp_path, document, name="drifted.json"):
     return path
 
 
+@pytest.mark.parametrize("from_file", [False, True])
+def test_reproduce_refuses_a_script_before_constructing_the_agent(tmp_path, from_file):
+    _, document = _lost_reply(tmp_path)
+    document["script"] = {"operation": "model", "turns": [["charge"], []]}
+    source = _saved(tmp_path, document) if from_file else Experiment.parse(document)
+
+    def unexpected(*args):
+        pytest.fail("Capability discovery cannot construct a live agent")
+
+    host = shop(agent=unexpected, seam=True)
+    assert "recorded script" in _refused(host.reproduce(source, "Charge order o-1"))
+
+
 _RULE = f"'{CHARGED}' (a-customer-is-charged-at-most-once)"
 
 

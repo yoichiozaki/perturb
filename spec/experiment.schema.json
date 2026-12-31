@@ -12,6 +12,7 @@
     "deadline_ms":{"type":"integer","minimum":100,"maximum":3600000,"description":"Per-arm wall-clock limit; an expired arm is Aborted with issue deadline. Default 300000."},
     "faults":{"type":"array","minItems":1,"maxItems":16,"items":{"$ref":"#/$defs/fault"}},
     "checks":{"type":"array","minItems":1,"maxItems":32,"items":{"$ref":"#/$defs/check"}},
+    "script":{"type":"object","additionalProperties":false,"required":["operation","turns"],"properties":{"operation":{"$ref":"#/$defs/label"},"turns":{"type":"array","maxItems":256,"items":{"oneOf":[{"$ref":"#/$defs/scriptTurn"},{"type":"object","additionalProperties":false,"required":["unordered"],"properties":{"unordered":{"allOf":[{"$ref":"#/$defs/scriptTurn"},{"minItems":1}]}}}]}}},"description":"perturb.dev/v3alpha1 only. A payload-free model decision script."},
     "facts":{"type":"array","minItems":1,"maxItems":32,"items":{"$ref":"#/$defs/declaration"},"description":"perturb.dev/v3alpha1 only (ADR 0026). The fact roles the host may report, each declared once. A count, permits or reconciled check reads declared roles that are not seals, and its closed names a declared seal."},
     "profile":{"type":"object","additionalProperties":false,"required":["name","case"],"properties":{"name":{"enum":["refund.v1","policy.v1","authority.v1","proposal.v1"]},"case":{"$ref":"#/$defs/label"}},"description":"perturb.dev/v3alpha1 only (ADR 0028). The semantic profile whose SDK evaluator decides the attested checks, and the case its one fault delivers. The definition then has no facts, targets the profile, states exactly the profile's attested checks in order and exactly the fault that delivers the case at invocation 1: a replaced label on the profile's first read, with the case as its value, or for proposal.v1 the host's swap_subject on the first model call. Readers check what this schema cannot relate."},
     "sampling":{"enum":["scripted","independent"],"description":"perturb.dev/v3alpha1 only (ADR 0027). scripted: every trial follows one scripted path, so a pass rules out no failure rate and no Wilson interval is reported. independent: the host states that trials are independent samples of one system, so the run is judged against its tolerance."},
@@ -28,6 +29,7 @@
     }
   },
   "allOf":[
+    {"if":{"required":["script"]},"then":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}}},
     {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},"else":{"not":{"anyOf":[{"required":["facts"]},{"required":["profile"]},{"required":["sampling"]},{"required":["tolerance"]},{"required":["confidence"]},{"required":["domains"]}]},"properties":{"faults":{"items":{"properties":{"kind":{"not":{"enum":["outage","late","redeliver"]}}}}},"checks":{"items":{"properties":{"kind":{"not":{"enum":["committed","calls","count","permits","reconciled","attested"]}}},"not":{"required":["arm"]}}}}}},
     {"if":{"required":["domains"]},"else":{"properties":{"faults":{"items":{"if":{"properties":{"kind":{"const":"late"}}},"then":{"not":{"required":["ms"]}}}}}}},
     {"if":{"required":["tolerance"]},"then":{"required":["sampling"],"properties":{"sampling":{"const":"independent"}}}},
@@ -40,6 +42,7 @@
   ],
   "$defs":{
     "label":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]{0,63}(?!\\n)$"},
+    "scriptTurn":{"type":"array","maxItems":16,"items":{"$ref":"#/$defs/label"}},
     "step":{"type":"integer","minimum":1,"maximum":256},
     "number":{"type":"integer","minimum":0,"maximum":1000000},
     "fault":{

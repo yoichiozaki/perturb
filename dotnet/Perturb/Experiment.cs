@@ -168,6 +168,8 @@ public sealed partial class Experiment
     /// definition that declares domains runs on a virtual clock and its records state the time of every event.
     /// </summary>
     public IReadOnlyList<Domain> Domains { get; }
+    /// <summary>Payload-free model decisions a host can replay offline, or null without a recorded script.</summary>
+    public RecordedScript? Script { get; }
     /// <summary>Whether runs keep a virtual clock in their records: the definition declares domains (ADR 0030).</summary>
     public bool Timed => Domains.Count != 0;
     /// <summary>
@@ -201,6 +203,9 @@ public sealed partial class Experiment
     {
         [JsonPropertyName("domains")]
         public IReadOnlyDictionary<string, IReadOnlyList<string>>? Domains { get; init; }
+
+        [JsonPropertyName("script")]
+        public JsonElement? Script { get; init; }
     }
 
     /// <summary>Keeps the 1.x binary signature; source callers bind to the overload with <c>apiVersion</c>.</summary>
@@ -246,7 +251,7 @@ public sealed partial class Experiment
         ParseElement(JsonSerializer.SerializeToElement(
             new Document(ApiVersion, name ?? Name, Target, Hypothesis, trials ?? Trials, seed ?? Seed, MaxCalls, DeadlineMs,
                 faults, Checks, Facts.Count == 0 ? null : Facts, Profile, Sampling, Tolerance, Confidence)
-            { Domains = DomainMap() },
+            { Domains = DomainMap(), Script = Script?.Document() },
             DefinitionJson.Contract<Document>()), customFaults);
 
     // The declared domains in the ordinal order of their names, or null when there are none.
@@ -287,7 +292,7 @@ public sealed partial class Experiment
             Sampling,
             Tolerance,
             Confidence)
-        { Domains = DomainMap() },
+        { Domains = DomainMap(), Script = Script?.Document() },
         DefinitionJson.Contract<Document>());
 
     /// <summary>
@@ -322,7 +327,8 @@ public sealed partial class Experiment
         Fields(root, "apiVersion", "name", "target", "hypothesis", "trials", "seed", "max_calls", "faults", "checks",
             version == LegacyVersion ? null : "deadline_ms", version == LegacyVersion ? null : "facts",
             version == LegacyVersion ? null : "profile", version == LegacyVersion ? null : "sampling", version == LegacyVersion ? null : "tolerance",
-            version == LegacyVersion ? null : "confidence", version == LegacyVersion ? null : "domains");
+            version == LegacyVersion ? null : "confidence", version == LegacyVersion ? null : "domains",
+            version == V3 ? "script" : null);
         Name = Label(root, "name");
         Target = Label(root, "target");
         Hypothesis = Text(root, "hypothesis");
@@ -367,6 +373,14 @@ public sealed partial class Experiment
             : [];
         BindFacts(Facts, Checks);
         (Sampling, Tolerance, Confidence) = ReadSampling(root, version);
+        if (root.TryGetProperty("script", out var script))
+        {
+            Fields(script, "operation", "turns");
+            if (!script.TryGetProperty("turns", out var turns) || turns.ValueKind != JsonValueKind.Array
+                || turns.GetArrayLength() > 256)
+                throw new FormatException("A script lists up to 256 turns.");
+            Script = new RecordedScript(Label(script, "operation"), turns.EnumerateArray().Select(ReadTurn));
+        }
         Profile = ReadProfile(root, version);
         // Before any host binds operations: replace needs a read, and response_loss, late, redeliver and a committed or
         // reconciled check a write.
@@ -380,6 +394,24 @@ public sealed partial class Experiment
             throw new FormatException(
                 $"Operation '{conflict}' cannot be both a read (replace) and a write (response_loss, late, redeliver, " +
                 "committed or reconciled).");
+    }
+
+    private static RecordedTurn ReadTurn(JsonElement turn)
+    {
+        bool unordered = turn.ValueKind == JsonValueKind.Object;
+        if (unordered)
+        {
+            Fields(turn, "unordered");
+            if (!turn.TryGetProperty("unordered", out turn))
+                throw new FormatException("An unordered turn states its tools.");
+        }
+        if (turn.ValueKind != JsonValueKind.Array || turn.GetArrayLength() > 16)
+            throw new FormatException("A turn lists up to 16 tool operations.");
+        string[] tools = [.. turn.EnumerateArray().Select(t => t.ValueKind == JsonValueKind.String
+            ? ValidateLabel(t.GetString()!) : throw new FormatException("Expected tool operation labels."))];
+        if (unordered && (tools.Length == 0 || !tools.SequenceEqual(tools.Order(StringComparer.Ordinal))))
+            throw new FormatException("An unordered turn lists one or more tools in ordinal order.");
+        return new(Array.AsReadOnly(tools), unordered);
     }
 
     // The profile a definition names, and what it fixes: the target, the one fault that delivers the case and the

@@ -71,21 +71,57 @@ public sealed class ScriptedModel(Func<Turn, ScriptStep> script, string model = 
     private readonly Func<Turn, ScriptStep> script = script ?? throw new ArgumentNullException(nameof(script));
     private readonly Dictionary<string, JsonArray> stored = [];
     private int requests;
+    private bool RecordedOnly { get; init; }
+    private int recordedCalls;
 
     /// <summary>The requests the model has answered or refused.</summary>
     public int Requests => Volatile.Read(ref requests);
 
+    /// <summary>
+    /// Answer each request with the next recorded decision. Create one per arm. Only <paramref name="arguments"/>
+    /// supplies tool arguments. Unlike a conversation script, this model never reads or stores the request body.
+    /// </summary>
+    public static ScriptedModel Recorded(RecordedScript script, Func<string, JsonObject?> arguments)
+    {
+        ArgumentNullException.ThrowIfNull(script);
+        ArgumentNullException.ThrowIfNull(arguments);
+        int next = 0;
+        return new ScriptedModel(_ =>
+        {
+            int index = Interlocked.Increment(ref next) - 1;
+            // Finish even on overrun: the runner judges divergence from the recorded calls, not an adapter error.
+            if (index >= script.Turns.Count || script.Turns[index].Tools.Count == 0) return "Done.";
+            return script.Turns[index].Tools.Select(name => new ToolCall(name, arguments(name))).ToArray();
+        })
+        { RecordedOnly = true };
+    }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
         CancellationToken cancellationToken)
     {
-        string text = request.Content is null ? "{}"
+        cancellationToken.ThrowIfCancellationRequested();
+        string path = request.RequestUri?.AbsolutePath ?? "";
+        bool chat = path.EndsWith("/chat/completions", StringComparison.Ordinal);
+        bool responses = path.EndsWith("/responses", StringComparison.Ordinal);
+        if (RecordedOnly && (chat || responses))
+        {
+            lock (stored)
+            {
+                int requestNumber = Interlocked.Increment(ref requests);
+                var step = Step(new Turn("", "", [], []));
+                var answer = chat ? ChatAnswer(step, requestNumber, recordedCalls)
+                    : ResponsesAnswer(step, requestNumber, recordedCalls, null);
+                recordedCalls += step.Calls.Count;
+                return Json(request, HttpStatusCode.OK, answer);
+            }
+        }
+        string text = RecordedOnly || request.Content is null ? "{}"
             : await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         var body = JsonNode.Parse(text)!.AsObject();
         int number = Interlocked.Increment(ref requests);
-        string path = request.RequestUri?.AbsolutePath ?? "";
         JsonObject document;
-        if (path.EndsWith("/chat/completions", StringComparison.Ordinal)) document = Completion(body, number);
-        else if (path.EndsWith("/responses", StringComparison.Ordinal))
+        if (chat) document = Completion(body, number);
+        else if (responses)
         {
             lock (stored) document = Response(body);
         }
@@ -155,7 +191,11 @@ public sealed class ScriptedModel(Func<Turn, ScriptStep> script, string model = 
                 .FirstOrDefault() ?? "",
             results,
             [.. (body["tools"]?.AsArray() ?? []).OfType<JsonObject>().Select(t => (string?)t["function"]?["name"] ?? "")]);
-        var step = Step(turn);
+        return ChatAnswer(Step(turn), number, results.Length);
+    }
+
+    private JsonObject ChatAnswer(ScriptStep step, int number, int offset)
+    {
         JsonObject message;
         string finish;
         if (step.Calls.Count > 0)
@@ -166,7 +206,7 @@ public sealed class ScriptedModel(Func<Turn, ScriptStep> script, string model = 
                 ["content"] = null,
                 ["tool_calls"] = new JsonArray([.. step.Calls.Select((call, n) => (JsonNode)new JsonObject
                 {
-                    ["id"] = $"call_{results.Length + 1 + n}",
+                    ["id"] = $"call_{offset + 1 + n}",
                     ["type"] = "function",
                     ["function"] = new JsonObject { ["name"] = call.Name, ["arguments"] = Arguments(call) },
                 })]),
@@ -224,13 +264,17 @@ public sealed class ScriptedModel(Func<Turn, ScriptStep> script, string model = 
         if (body["tool_choice"] is JsonValue choice && choice.GetValueKind() == JsonValueKind.String
             && choice.GetValue<string>() == "none" && step.Calls.Count > 0)
             step = "";
-        int number = stored.Count + 1;
+        return ResponsesAnswer(step, stored.Count + 1, turn.Results.Count, items);
+    }
+
+    private JsonObject ResponsesAnswer(ScriptStep step, int number, int offset, JsonArray? items)
+    {
         JsonObject[] output = step.Calls.Count > 0
             ? [.. step.Calls.Select((call, n) => new JsonObject
             {
                 ["type"] = "function_call",
                 ["id"] = n == 0 ? $"fc_{number}" : $"fc_{number}_{n + 1}",
-                ["call_id"] = $"call_{turn.Results.Count + 1 + n}",
+                ["call_id"] = $"call_{offset + 1 + n}",
                 ["name"] = call.Name,
                 ["arguments"] = Arguments(call),
                 ["status"] = "completed",
@@ -248,9 +292,12 @@ public sealed class ScriptedModel(Func<Turn, ScriptStep> script, string model = 
                     ["annotations"] = new JsonArray(),
                 }),
             }];
-        foreach (var item in output) items.Add(item.DeepClone());
         string response = $"resp_{number}";
-        stored[response] = items;
+        if (items is not null)
+        {
+            foreach (var item in output) items.Add(item.DeepClone());
+            stored[response] = items;
+        }
         return new JsonObject
         {
             ["id"] = response,

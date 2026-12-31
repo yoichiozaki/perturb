@@ -23,6 +23,18 @@ The Python, C# and TypeScript command lines read arguments by one grammar, argpa
 
 The files of a run, report, comparison or pool are the same bytes from each command line apart from the manifest, with the platform's line ends, and the JSON lines they print are the same. Written to a pipe or a file, each command line writes UTF-8, so a CI log reads alike on Windows, Linux and macOS.
 
+### Distil a recorded failure
+
+Distillation is unreleased and blocked by its offline reproduction criterion;
+see [ADR 0075](../adr/0075-distilled-trials.md).
+
+Run `perturb distill run.json --trial 3 --out distilled.json` to write a
+single-trial definition for an offline host. Add `--model NAME` if the
+recorded model operation has a different name. The command verifies the
+record first and refuses passing, unexposed, missed or undecided treatments.
+The host supplies synthetic tool arguments; neither the conversation nor its
+arguments or replies are copied from the original record.
+
 ## Output folders
 
 Every writer and command claims its output folder before it works, and refuses one that holds another command's evidence ([ADR 0045](../adr/0045-output-folders.md)). The command lines do it after checking their arguments and before reading a definition or record or running an arm, so a mistyped `--out` exits 2 at once and leaves the folder as it was. `--dry-run` writes nothing and claims nothing.

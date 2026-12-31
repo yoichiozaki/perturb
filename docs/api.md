@@ -28,6 +28,32 @@ Perturb rejects a fault that the operation cannot express before any trial runs.
 - [CI and the command line](guide/ci.md): exit codes, command-line arguments, output folders and the gate action.
 - [Extend Perturb](guide/extend.md): write an adapter, add a custom fault or an evaluator, and validate an extension.
 
+### Distil a failing trial
+
+This unreleased feature must not ship: offline replay reproduced 2 of 11
+failures, below its acceptance threshold (ADR 0075).
+
+`perturb distill run.json --trial 3 --out distilled.json` verifies the record
+and writes a single-trial `v3alpha1` definition with the faults and model
+operation names from the failing treatment. Use `--model NAME` when the model
+operation is not `model`. The definition contains no conversation or tool
+arguments; the host supplies synthetic arguments to its recorded model.
+
+In Python, construct a fresh `perturb.adapters.scripted.RecordedModel(plan.script, arguments)`
+inside each arm. The `arguments` callback maps a tool name to synthetic arguments.
+Bind that same script explicitly with
+`await perturb.run(plan, scenario, target=target, operations=operations, recorded=plan.script)`.
+An omitted or different binding refuses the script before any arm runs.
+In C#, register the offline factory with `ScenarioRegistry.RegisterRecorded`
+and create a fresh `ScriptedModel.Recorded(script, arguments)` per arm.
+The built-in scenarios and TypeScript preview can validate a script but
+cannot run one.
+
+On the next answered model request, missing or reordered required tools or
+an exhausted script make the arm Inconclusive unless a check failed. A shorter
+replay need not consume the whole script. The ledger or other independent
+probe still decides whether the work was done.
+
 ### SimLedger and ReplicaView
 
 A dictionary answers a status read with the write that just lost its reply. A replica may not have caught up. Create a `SimLedger` **inside each scenario arm**, from that arm's session or trial. It keeps only local, in-memory state. Register the post and reversal operations as writes and the status operation as a read. The ledger calls the session hooks itself; do not wrap it in another operation.

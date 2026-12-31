@@ -1,0 +1,33 @@
+{
+  "description": "Payload-free decisions for a failing live model-outage treatment.",
+  "record": "integrations/agents/results/dotnet/gpt-6-luna/model-outage/broken/run.json",
+  "trial": 3,
+  "script": {
+    "operation": "model",
+    "turns": [
+      ["lookup_order", "refund_status"],
+      ["issue_refund"],
+      ["lookup_order"],
+      ["issue_refund"],
+      []
+    ]
+  },
+  "faults": [
+    {"operation": "model", "agent": "agent", "kind": "rate_limit", "invocation": 3},
+    {"operation": "model", "agent": "agent", "kind": "rate_limit", "invocation": 4},
+    {"operation": "model", "agent": "agent", "kind": "rate_limit", "invocation": 5}
+  ],
+  "passingTrial": 1,
+  "outOfRangeTrials": [0, 21],
+  "scripts": [
+    {"name": "ordered", "value": {"operation": "model", "turns": [["lookup_order"], []]}, "accepted": true},
+    {"name": "unordered", "value": {"operation": "model", "turns": [{"unordered": ["lookup_order", "refund_status"]}, []]}, "accepted": true},
+    {"name": "missing-operation", "value": {"turns": [[]]}, "accepted": false},
+    {"name": "missing-turns", "value": {"operation": "model"}, "accepted": false},
+    {"name": "extra-field", "value": {"operation": "model", "turns": [[]], "extra": 1}, "accepted": false},
+    {"name": "bad-label", "value": {"operation": "model", "turns": [["bad operation"]]}, "accepted": false},
+    {"name": "unordered-unsorted", "value": {"operation": "model", "turns": [{"unordered": ["refund_status", "lookup_order"]}]}, "accepted": false},
+    {"name": "turn-not-array", "value": {"operation": "model", "turns": ["lookup_order"]}, "accepted": false},
+    {"name": "unordered-extra", "value": {"operation": "model", "turns": [{"unordered": ["lookup_order"], "extra": 1}]}, "accepted": false}
+  ]
+}

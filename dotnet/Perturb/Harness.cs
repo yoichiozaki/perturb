@@ -732,9 +732,14 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
     private async Task<HarnessResult> ReproduceCoreAsync(Experiment? definition, string? path, string prompt,
         string variant, bool historical, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        var bytes = definition is null ? await ReadAsync(path!, cancellationToken).ConfigureAwait(false) : null;
+        // Capability discovery builds the agent and its clients. Do not start it for an unsupported script.
+        if (definition?.Script is not null || bytes is not null
+            && JsonElement.Parse(bytes) is { ValueKind: JsonValueKind.Object } root && root.TryGetProperty("script", out _))
+            throw new FormatException("The harness cannot replay a recorded script.");
         var found = await CapabilitiesAsync(cancellationToken).ConfigureAwait(false);
-        var plan = definition ?? Experiment.Parse(await ReadAsync(path!, cancellationToken).ConfigureAwait(false),
-            interventions.Keys.ToHashSet(StringComparer.Ordinal));
+        var plan = definition ?? Experiment.Parse(bytes!, interventions.Keys.ToHashSet(StringComparer.Ordinal));
         if (plan.Target != Name)
             throw new ArgumentException($"The definition tests '{plan.Target}', not this harness ('{Name}').");
         if (!historical && Drift(plan.Checks) is { } drift)

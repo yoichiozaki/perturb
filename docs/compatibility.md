@@ -14,6 +14,12 @@ Each runtime states the same release: the version of the newest released heading
 
 ## Contract versions
 
+Distilled scripts are opt-in `v3alpha1` definitions. Older readers reject
+`script` and the `diverged` issue; upgrade all writers and readers before
+sharing a distilled definition or its records. Existing definitions and
+records without a script keep their meaning. The TypeScript preview validates
+scripts but does not yet provide a recorded-model adapter.
+
 The wire format has its own version, separate from the package version:
 
 | Contract | Packages that write it | Readers |

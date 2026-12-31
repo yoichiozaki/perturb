@@ -6,6 +6,7 @@ import asyncio
 import os
 import platform
 import time
+from collections import Counter
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field, replace
@@ -36,6 +37,7 @@ from .model import (
     Fault,
     Outcome,
     Phase,
+    RecordedScript,
     Registered,
     check_manifest,
     integer,
@@ -2148,6 +2150,46 @@ def _exhausted(plan: Experiment, events: tuple[Event, ...]) -> tuple[str, ...]:
     )
 
 
+def _model_turns(events: tuple[Event, ...], operation: str) -> list[tuple[Event, ...]]:
+    """The tools of each answered model request, ending at the next request.
+    A failed request does not advance a recorded script. For v1 the reader
+    supplies injection ownership and only delays and deferrals are known to
+    continue the request."""
+    ended = {
+        e.call
+        for e in events
+        if e.kind == "inject"
+        and (e.stop or (e.stop is None and e.name not in ("delay", "defer")))
+    }
+    requests = [e.seq for e in events if e.kind == "call" and e.name == operation]
+    turns = []
+    for i, request in enumerate(requests):
+        end = requests[i + 1] - 1 if i + 1 < len(requests) else len(events)
+        following = events[request:end]
+        if request not in ended and not any(
+            e.kind == "note" and e.name == "provider_error" for e in following
+        ):
+            turns.append(tuple(e for e in following if e.kind == "call"))
+    return turns
+
+
+def _diverged(script: RecordedScript, events: tuple[Event, ...]) -> bool:
+    turns = _model_turns(events, script.operation)
+    if len(turns) > len(script.turns):
+        return True
+    # Only a subsequent request demands the preceding tools. Stopping before
+    # the next request (for example to hand off) is a valid recovery.
+    for index, tools in enumerate(turns[:-1]):
+        expected = script.turns[index]
+        actual = (e.name for e in tools)
+        if expected.unordered:
+            if not Counter(expected.tools) <= Counter(actual):
+                return True
+        elif not all(name in actual for name in expected.tools):
+            return True
+    return False
+
+
 def evaluate(
     plan: Experiment,
     events: tuple[Event, ...],
@@ -2205,6 +2247,9 @@ def evaluate(
                 issues.append(f"miss-{n}")
             elif n not in applied:
                 issues.append(f"unexposed-{n}")
+    if plan.script is not None and _diverged(plan.script, events):
+        issues.append("diverged")
+        verdicts.append(None)
     if False in verdicts:
         return "Failed", tuple(issues)
     if None in verdicts:
@@ -2269,7 +2314,11 @@ async def run(
     evaluators: Mapping[str, Evaluator] | None = None,
     interventions: Mapping[str, Intervention] | None = None,
     manifest: Mapping[str, str] | None = None,
+    recorded: RecordedScript | None = None,
 ) -> Run:
+    """Run a scenario once per arm. A host that replays a script offline must
+    bind ``recorded`` to the script used to construct its recorded model.
+    Ordinary hosts refuse scripted plans before any arm runs."""
     return await _run(
         plan,
         scenario,
@@ -2280,6 +2329,7 @@ async def run(
         evaluators=evaluators,
         interventions=interventions,
         manifest=manifest,
+        recorded=recorded,
     )
 
 
@@ -2294,12 +2344,17 @@ async def _run(
     evaluators: Mapping[str, Evaluator] | None = None,
     interventions: Mapping[str, Intervention] | None = None,
     manifest: Mapping[str, str] | None = None,
+    recorded: RecordedScript | None = None,
     facts: list[Mapping[int, _Facts]] | None = None,
     controls: bool = False,
 ) -> Run:
     """``run``; with ``facts``, also appends the facts of each row's calls, and
     with ``controls``, runs only the control arms, as an exploration's baseline
     does (#54)."""
+    if plan.script != recorded:
+        raise ValueError(
+            "The host must bind the definition's recorded script to an offline model"
+        )
     if evaluators is not None and not isinstance(evaluators, Mapping):
         raise TypeError(
             "Pass evaluators as a mapping from the names used by the "

@@ -23,7 +23,18 @@ var options = Arguments.Parse(args);
 var registry = new ScenarioRegistry();
 registry.Register("agent-refund", RefundScenario.Operations, variant => new RefundScenario(variant));
 var runner = new Runner(registry, FaultHttpHandler.Faults);
-var experiment = runner.Parse(File.ReadAllText(options.Experiment));
+Experiment experiment;
+try
+{
+    experiment = runner.Parse(File.ReadAllText(options.Experiment));
+    if (experiment.Script is not null)
+        throw new FormatException("This Semantic Kernel host cannot replay a recorded script.");
+}
+catch (FormatException error)
+{
+    Console.Error.WriteLine($"RefundSemanticKernel: {error.Message}");
+    return 2;
+}
 if (options.Explore)
 {
     var exploration = await runner.ExploreAsync(experiment, options.Variant, options.Depth, options.Budget);

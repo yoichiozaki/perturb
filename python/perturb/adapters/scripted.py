@@ -16,6 +16,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..model import RecordedScript
+
 
 @dataclass(frozen=True)
 class Turn:
@@ -90,8 +92,12 @@ class ScriptedModel:
         self._stored: dict[str, list[dict[str, Any]]] = {}
         self.requests = 0
 
+    async def _request_body(self, request: Any) -> Mapping[str, Any]:
+        body: Mapping[str, Any] = json.loads(await request.aread())
+        return body
+
     async def handle_async_request(self, request: Any) -> Any:
-        body = json.loads(await request.aread())
+        body = await self._request_body(request)
         self.requests += 1
         path = str(request.url.path)
         if path.endswith("/chat/completions"):
@@ -152,14 +158,18 @@ class ScriptedModel:
             results=results,
             tools=tuple(t["function"]["name"] for t in body.get("tools") or []),
         )
-        step = self._step(turn)
+        return self._chat_answer(self._step(turn), len(results))
+
+    def _chat_answer(
+        self, step: tuple[ToolCall, ...] | str, offset: int
+    ) -> dict[str, Any]:
         if isinstance(step, str):
             message: dict[str, object] = {"role": "assistant", "content": step}
             finish = "stop"
         else:
             calls = [
                 {
-                    "id": f"call_{len(results) + 1 + n}",
+                    "id": f"call_{offset + 1 + n}",
                     "type": "function",
                     "function": {
                         "name": call.name,
@@ -217,7 +227,13 @@ class ScriptedModel:
         step = self._step(turn)
         if body.get("tool_choice") == "none" and not isinstance(step, str):
             step = ""
-        number = len(self._stored) + 1
+        answer = self._responses_answer(step, len(turn.results), len(self._stored) + 1)
+        self._stored[answer["id"]] = [*items, *answer["output"]]
+        return answer
+
+    def _responses_answer(
+        self, step: tuple[ToolCall, ...] | str, offset: int, number: int
+    ) -> dict[str, Any]:
         output: list[dict[str, object]]
         if isinstance(step, str):
             output = [
@@ -236,17 +252,15 @@ class ScriptedModel:
                 {
                     "type": "function_call",
                     "id": f"fc_{number}" if n == 0 else f"fc_{number}_{n + 1}",
-                    "call_id": f"call_{len(turn.results) + 1 + n}",
+                    "call_id": f"call_{offset + 1 + n}",
                     "name": call.name,
                     "arguments": json.dumps(dict(call.arguments)),
                     "status": "completed",
                 }
                 for n, call in enumerate(step)
             ]
-        response = f"resp_{number}"
-        self._stored[response] = [*items, *output]
         return {
-            "id": response,
+            "id": f"resp_{number}",
             "object": "response",
             "created_at": 0,
             "status": "completed",
@@ -263,3 +277,44 @@ class ScriptedModel:
                 "total_tokens": 60,
             },
         }
+
+
+class RecordedModel(ScriptedModel):
+    """One offline transport per arm. Only the tool name reaches ``arguments``;
+    no prompt, tool output or conversation is kept. After the last answer,
+    return synthetic text so the engine can judge divergence from the trace."""
+
+    def __init__(
+        self,
+        script: RecordedScript,
+        arguments: Callable[[str], Mapping[str, object]],
+    ) -> None:
+        if not isinstance(script, RecordedScript) or not callable(arguments):
+            raise TypeError("Pass a RecordedScript and a synthetic argument builder")
+        turns = iter(script.turns)
+
+        def answer(_: Turn) -> tuple[ToolCall, ...] | str:
+            turn = next(turns, None)
+            if turn is None or not turn.tools:
+                return "Done."
+            return tuple(ToolCall(name, arguments(name)) for name in turn.tools)
+
+        super().__init__(answer)
+        self._offset = 0
+
+    async def _request_body(self, request: Any) -> Mapping[str, Any]:
+        # A recorded decision does not need the prompt or the conversation.
+        return {}
+
+    def _next(self) -> tuple[tuple[ToolCall, ...] | str, int]:
+        step = self._step(Turn("", "", (), ()))
+        offset = self._offset
+        if not isinstance(step, str):
+            self._offset += len(step)
+        return step, offset
+
+    def _completion(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        return self._chat_answer(*self._next())
+
+    def _response(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        return self._responses_answer(*self._next(), self.requests)

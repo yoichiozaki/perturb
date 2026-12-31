@@ -590,8 +590,8 @@ const result = await run(
 
 ## The command line
 
-The package installs a `perturb` command with nine of the Python and C#
-commands. It runs the definitions in [`experiments/`](../experiments) against
+The package installs a `perturb` command. It runs the definitions in
+[`experiments/`](../experiments) against
 the same built-in simulations and writes the same files, byte for byte apart
 from the manifest that names the runtime:
 
@@ -633,6 +633,26 @@ records by seed and trial, and writes `pool.json` and `comparison.json`;
 A definition that declares `sampling` refuses them: its independent trials
 are judged by its own tolerance. Python's command line writes the same
 `comparison.json` and `pool.json` bytes.
+
+### Distill a recorded failure
+
+```powershell
+node typescript/dist/src/cli.js distill integrations/agents/results/dotnet/gpt-6-luna/model-outage/broken/run.json --trial 3 --out distilled.json
+```
+
+`distill(path, trial, operation = "model")` verifies the record and returns
+an `Experiment`; the command writes a new file. Use `--model OP` for another
+model operation. The one-trial `v3alpha1` definition keeps the redacted
+design, exact fault sites and tool names, not the conversation or manifest.
+The selected treatment must be Failed or Inconclusive, with a decision, an
+answered model request and every fault exercised.
+
+TypeScript can distill and verify these records, but `run` and `explore`
+refuse a definition with a `script` until the recorded model adapter is
+available. Use a Python or .NET recorded model to run it offline. When a
+subsequent request reveals missing tools or goes beyond the script, `replay`
+requires `diverged`: Inconclusive unless a check failed. Stopping early is
+allowed.
 
 ## Semantic cases
 
@@ -686,7 +706,7 @@ over JSON-RPC (`perturb-agents/a2a`);
 exploration and its boundary; pools, comparisons and their paired test; the
 `perturb.dev/v2` semantic envelope, its records and its search; the
 `semantic`, `init`, `validate`, `run`, `replay`, `report`, `compare`, `pool`,
-`explore`, `verify-search` and `compare-search` commands.
+`explore`, `verify-search`, `compare-search` and `distill` commands.
 
 The [roadmap](../ROADMAP.md#typescript--a-third-native-engine) lists what each
 slice added.

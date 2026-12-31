@@ -364,6 +364,8 @@ async def main() -> int:
     args = parser.parse_args()
     set_tracing_disabled(True)
     plan = Experiment.load(args.experiment, custom=frozenset(INTERVENTIONS))
+    if plan.script is not None:
+        parser.error("The OpenAI Agents host cannot run a recorded script")
     if args.explore:
         found = await explore(
             plan,

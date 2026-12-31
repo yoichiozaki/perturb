@@ -102,7 +102,7 @@ Outcomes:
 - **R-OUT-2.** `within` counts the trace records after its mark, not counting notes.
 - **R-OUT-3.** `max` passes when its metric is at most its limit, `min` when it is at least its limit.
 - **R-OUT-4.** A check of a missing metric is `missing-N` and makes the arm Inconclusive unless a check failed.
-- **R-OUT-5.** Issues list `check-N` and `missing-N` in check order, then, in a treatment, `miss-N` or `unexposed-N` in rule order; the outcome is Failed, else Inconclusive, else Not Exercised, else Passed.
+- **R-OUT-5.** Issues list `check-N` and `missing-N` in check order, then, in a treatment, `miss-N` or `unexposed-N` in rule order. A script divergence adds `diverged` after these issues. The outcome is Failed for a failed check, else Inconclusive for missing evidence or divergence, else Not Exercised for a missed or unexposed rule, else Passed.
 - **R-OUT-6.** An injected signal that the scenario does not handle ends the arm Failed with `["unhandled"]` and no metrics. So does an aggregate (a Python exception group, a .NET `AggregateException`, a JavaScript `AggregateError`) whose leaves all are signals of this arm. A signal this arm did not raise, or an aggregate that also holds another exception, is a host defect.
 - **R-OUT-7.** A host defect latches: even when the scenario catches it, the arm ends Infrastructure Error with `["infrastructure"]`. An abort ends the arm Aborted with `["aborted"]` and takes precedence over a defect. Both end the run. An operation, mark or note whose agent or name is not a label, and anything a session offers called after its arm ended, are host defects: such a call never reaches the record, so a framework that swallowed its error would let the arm pass. A cancellation that the scenario raises itself, rather than the caller's, is a host defect; and when the scenario fails and its work is also unjoined, the row keeps the scenario's own exception.
 - **R-OUT-8.** A trial runs its control first and its treatment only after a Passed control.
@@ -406,6 +406,37 @@ An adapter runs each tool call that a framework runs at once for one model answe
 - **Cancellation.** A call cancelled before its batch started leaves it, and a batch that no call waits in is dropped. A member cancelled after the start finishes its place in the gather, so the others go on. In TypeScript, which cannot cancel a promise, `member` takes an optional `{ signal }`: an aborted signal takes a call that still waits out of its batch with the signal's reason.
 
 The built-in target `parallel` (`stock` read, `hold` write) and [`experiments/parallel/hold.json`](../experiments/parallel/hold.json) are the acceptance test. The model asks in one answer to hold the last unit for two orders, and the framework runs both calls; each reads the stock and then posts a hold. With `defer` on the first hold, the second call reads the unit too: the broken ledger posts both holds (`permits` fails at the second hold and `max short 0` fails, exit 1), and the fixed ledger refuses the deferred hold and passes (exit 0). A depth-1 search finds only `defer on hold #1` in the broken ledger and passes the fixed one; when the framework runs the calls one after another, each has a count of 1, no `defer` is offered, and the broken ledger passes. [`conformance/parallel.json`](../conformance/parallel.json) holds 17 runs of a scripted tool loop that the three runtimes write byte for byte: calls in the model's order and started in reverse, a deferral of the first and of the last call, a failed first call, two steps per call, a call that never arrives, one call, a deferral of a call alone, a count of one, calls one after another, two answers, a turn used again, an answer inside a gather member, an index twice, counts that differ and an index past the count.
+
+### Distilled model decisions
+
+A `v3alpha1` definition may state `script` as an object with `operation` and
+`turns`. The operation and each name in the turns must be registered
+operations. There are at most 256 turns, each with at most 16 names. An array
+names the calls of an ordered turn; `{"unordered": [...]}` names an unordered
+turn in sorted order. An empty array is a final text turn. Earlier definition
+versions refuse `script`.
+
+The `distill` command verifies a `v1` or `v3alpha1` record before selecting its
+treatment trial. It refuses a passing trial, an absent trial, a trial with
+`miss-N` or `unexposed-N`, or one without a decision. It writes one
+`v3alpha1` trial with only the faults that applied, at their exact operation,
+agent and invocation, preserving `ms` or `value` when applicable. It refuses
+more than 16 faults. The model operation defaults to `model`; `--model`
+selects another registered operation.
+
+Each decision is a call of the model operation that no injection ended and
+that no `provider_error` note follows. Its tools are calls before the next
+model call. A turn whose calls carry `gather` is unordered; otherwise their
+recorded order is retained. The script stores operation names, not prompts,
+arguments, replies, endpoints or model-generated text. The recorded model
+uses synthetic arguments supplied by the host.
+
+When a recorded model is asked for another turn, the calls since its previous
+turn must contain that turn's tools in order, or as a set for an unordered
+turn; a further scripted turn must exist. Otherwise the arm records
+`diverged` and is Inconclusive unless a check failed. A run need not consume
+every scripted turn. Readers recompute divergence from the events and refuse
+an inconsistent outcome or issue.
 
 ## Versions and migration
 

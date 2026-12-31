@@ -44,7 +44,7 @@ public interface IScenario : IAsyncDisposable
 public sealed partial class ScenarioRegistry
 {
     internal sealed record Target(FrozenDictionary<string, OperationKind> Operations, Func<string, IScenario> Create,
-        bool BuiltIn = false);
+        bool BuiltIn = false, Func<string, RecordedScript?, IScenario>? Recorded = null);
     private readonly Dictionary<string, Target> targets = [];
 
     public static ScenarioRegistry BuiltIns()
@@ -66,6 +66,19 @@ public sealed partial class ScenarioRegistry
     }
 
     static partial void RegisterAdditional(ScenarioRegistry registry);
+
+    /// <summary>
+    /// Register a host that can replay model decisions offline. Each fresh arm receives its variant and the
+    /// definition's script, or null for an ordinary run. A host registered with <see cref="Register"/> instead
+    /// refuses scripts before constructing a scenario.
+    /// </summary>
+    public void RegisterRecorded(string target, IReadOnlyDictionary<string, OperationKind> operations,
+        Func<string, RecordedScript?, IScenario> factory)
+    {
+        ArgumentNullException.ThrowIfNull(factory);
+        Register(target, operations, variant => factory(variant, null));
+        targets[target] = targets[target] with { Recorded = factory };
+    }
 
     public void Register(string target, IReadOnlyDictionary<string, OperationKind> operations, Func<string, IScenario> factory)
     {
@@ -97,6 +110,10 @@ public sealed partial class ScenarioRegistry
             foreach (var member in domain.Operations)
                 if (!target.Operations.ContainsKey(member))
                     throw new FormatException($"Domain '{domain.Name}' names '{member}'; register that operation before running.");
+        if (experiment.Script is { } script)
+            foreach (string operation in script.Turns.SelectMany(t => t.Tools).Prepend(script.Operation))
+                if (!target.Operations.ContainsKey(operation))
+                    throw new FormatException($"The script names '{operation}'; register that operation before running.");
         int n = 0;
         foreach (var fault in experiment.Faults)
         {

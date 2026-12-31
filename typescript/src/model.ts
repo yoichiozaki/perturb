@@ -1187,6 +1187,33 @@ function profileCase(
   return new ProfileCase(name, value);
 }
 
+/** Tool decisions only; an empty array requests a final text answer. */
+export type RecordedTurn = readonly string[] | { readonly unordered: readonly string[] };
+
+export interface RecordedScript {
+  readonly operation: string;
+  readonly turns: readonly RecordedTurn[];
+}
+
+function recordedScript(value: unknown): RecordedScript {
+  const obj = fields(value, "operation turns");
+  const raw = obj["turns"];
+  if (!Array.isArray(raw) || raw.length > 256) refuse("A script has at most 256 recorded turns");
+  const turns = Array.from(raw, (turn): RecordedTurn => {
+    if (Array.isArray(turn)) {
+      if (turn.length > 16) refuse("A recorded turn has at most 16 tools");
+      return Array.from(turn, label);
+    }
+    const group = fields(turn, "unordered");
+    const unordered = Array.from(items(group["unordered"], 16), label);
+    if (unordered.some((name, i) => i > 0 && name < unordered[i - 1]!)) {
+      refuse("List unordered tools in ordinal order");
+    }
+    return { unordered };
+  });
+  return { operation: label(obj["operation"]), turns };
+}
+
 export interface ValidateOptions {
   /** The registered custom fault kinds. */
   readonly custom?: ReadonlySet<string>;
@@ -1225,6 +1252,7 @@ export class Experiment {
      * the case its one fault delivers (v3alpha1, ADR 0028).
      */
     readonly profile: ProfileCase | null = null,
+    readonly script: RecordedScript | null = null,
   ) {}
 
   /** Whether runs keep a virtual clock in their records (ADR 0030). */
@@ -1246,12 +1274,14 @@ export class Experiment {
       "apiVersion name target hypothesis trials seed faults checks",
       legacy
         ? "max_calls"
-        : "max_calls deadline_ms facts profile sampling tolerance confidence domains",
+        : "max_calls deadline_ms facts profile sampling tolerance confidence domains script",
     );
     const version = obj["apiVersion"];
     if (version !== VERSION && version !== LEGACY && version !== V3) {
       refuse(`Use apiVersion ${VERSION}`);
     }
+    if (version !== V3 && has(obj, "script")) refuse(`A recorded script needs apiVersion ${V3}`);
+    const script = has(obj, "script") ? recordedScript(obj["script"]) : null;
     const hypothesis = obj["hypothesis"];
     if (
       typeof hypothesis !== "string" ||
@@ -1363,6 +1393,7 @@ export class Experiment {
       facts,
       declared,
       profile,
+      script,
     );
   }
 
@@ -1405,6 +1436,7 @@ export class Experiment {
       this.facts,
       this.domains,
       this.profile,
+      this.script,
     );
   }
 
@@ -1449,10 +1481,10 @@ export class Experiment {
     if (this.sampling !== null) doc["sampling"] = this.sampling;
     if (this.tolerance !== null) doc["tolerance"] = this.tolerance;
     if (this.confidence !== null) doc["confidence"] = this.confidence;
-    // The domains come last.
     if (this.domains.length > 0) {
       doc["domains"] = Object.fromEntries(this.domains.map((d) => [d.name, [...d.operations]]));
     }
+    if (this.script !== null) doc["script"] = recordedScript(this.script);
     return doc;
   }
 
@@ -1513,6 +1545,12 @@ export class Experiment {
         if (!operations.has(member)) {
           refuse(`Domain '${d.name}' names '${member}'; register that operation before running`);
         }
+      }
+    }
+    if (this.script !== null) {
+      const tools = this.script.turns.flatMap((turn) => "unordered" in turn ? turn.unordered : turn);
+      for (const name of [this.script.operation, ...tools]) {
+        if (!operations.has(name)) refuse(`Script names '${name}'; register that operation before running`);
       }
     }
     this.faults.forEach((f, index) => {
