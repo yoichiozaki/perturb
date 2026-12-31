@@ -231,6 +231,8 @@ The guarded policy, which only tells the model to check the change's status befo
 
 [`reference/retrieval`](reference/retrieval) is a retrieval assistant whose fallback route only one of four lanes takes, in Python, C# and TypeScript. When the archive it falls back to still holds last year's revision of the policy, which states the same cap, the naive assistant answers from it and fails the check that every answer cites the revision in force, and the verified one, which asks the registry first, passes. A check of the cap alone passes both, and a search over all four lanes never reaches the archive; a search of the fallback lane finds the stale answer.
 
+[`reference/delegation`](reference/delegation) is a buyer that delegates a purchase approval over A2A to an approvals agent, which debits a ledger served over MCP, in Python, C# and TypeScript with each language's official SDKs. When the approvals agent's task reads as canceled, or as waiting for input, after it debited, the naive buyer starts a fresh task and pays twice, and the verified one, which reads the ledger in a new MCP session first, pays once. A task that failed before it reached the agent passes both.
+
 To run a harness from the command line and in CI, a program of your own hands it to `perturb.host.main` or `PerturbHost.RunAsync`, which add `explore`, `accept`, `gate` and `reproduce`; the [gate action](.github/actions/gate/action.yml) fails a pull request on a new finding. `perturb init --agent plain` writes a toy agent and such a program to start from ([guide](docs/guide/attach.md#a-command-line-for-the-harness)).
 
 ## Put your own agent under test

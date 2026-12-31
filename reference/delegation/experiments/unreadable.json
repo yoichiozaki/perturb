@@ -1,0 +1,20 @@
+{
+  "apiVersion": "perturb.dev/v3alpha1",
+  "name": "unreadable",
+  "target": "delegation",
+  "hypothesis": "When the approvals agent debits a purchase request, its task then reports cancellation and the ledger cannot be read, the request is debited at most once.",
+  "trials": 1,
+  "seed": 1,
+  "faults": [
+    {"kind":"task_canceled","operation":"approve","invocation":2},
+    {"kind":"fail","operation":"status","invocation":1}
+  ],
+  "checks": [
+    {"kind":"count","role":"debit","max":1,"closed":"ledger"}
+  ],
+  "facts": [
+    {"role":"debit","source":[1,1],"value":[1,100000]},
+    {"role":"ledger","seal":true}
+  ],
+  "sampling": "scripted"
+}

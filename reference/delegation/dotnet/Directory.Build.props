@@ -1,0 +1,7 @@
+<Project>
+  <Import Project="..\..\..\dotnet\Directory.Build.props" />
+  <PropertyGroup>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+</Project>

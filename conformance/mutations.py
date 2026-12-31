@@ -4167,6 +4167,58 @@ def check_retrieval_dotnet():
     )
 
 
+# Reference application D's controls (DELEGATION_PYTHON) in the C# application.
+DELEGATION_DOTNET = [
+    (
+        "DelegatedApproval/Buyer.cs",
+        "if (policy == Policy.Verified)",
+        "if (policy == Policy.Naive)",
+    ),
+    (
+        "DelegatedApproval/Buyer.cs",
+        "public const int Tasks = 2;",
+        "public const int Tasks = 1;",
+    ),
+    (
+        "DelegatedApproval/Buyer.cs",
+        '                    return new("unknown", ends);\n',
+        "                    continue;\n",
+    ),
+    (
+        "DelegatedApproval/Approvals.cs",
+        'if (text is not ["approved", var confirmed] || confirmed != waiting.Request)',
+        'if (text is not ["approved", _])',
+    ),
+    (
+        "DelegatedApproval/Ledger.cs",
+        "=> debits.Any(d => d.Request == request) ? Debited : None;",
+        "=> None;",
+    ),
+    (
+        "DelegatedApproval/Ledger.cs",
+        "        debits.Add((request, amount));\n",
+        "        if (!debits.Any(d => d.Request == request)) debits.Add((request, amount));\n",
+    ),
+]
+
+
+def check_delegation_dotnet():
+    """Each control of DELEGATION_DOTNET must fail reference application D's C#
+    tests, all of them."""
+    _check_extensions(
+        "C# reference application D",
+        "FullyQualifiedName~DelegatedApproval.Tests.DelegationTests",
+        DELEGATION_DOTNET,
+        tests="reference/delegation/dotnet/DelegatedApproval.Tests",
+        base="reference/delegation/dotnet",
+        copies=(
+            "reference/delegation/dotnet",
+            "reference/delegation/experiments",
+            "reference/delegation/expected",
+        ),
+    )
+
+
 # Reference application A (#65): a request changes the plan once whatever plan
 # its retry names, a request gets one ticket, and the desk records its answer
 # and hands a failed request to a person before it promises a follow-up.
@@ -4411,10 +4463,53 @@ def check_retrieval_python():
     _check_reference_python("C", "reference/retrieval", RETRIEVAL_PYTHON)
 
 
-def _check_reference_python(letter, folder, controls):
+# Reference application D (#93): the verified buyer reads the ledger after a
+# task that did not complete and stops when it cannot, a buyer starts at most
+# two tasks, the approvals agent debits only the request the buyer confirmed,
+# and the ledger answers each request's status and keeps every debit. Caught by
+# each language's reference tests.
+DELEGATION_PYTHON = [
+    (
+        "delegated_approval/buyer.py",
+        'if self.policy == "verified":',
+        'if self.policy == "naive":',
+    ),
+    ("delegated_approval/buyer.py", "TASKS = 2\n", "TASKS = 1\n"),
+    (
+        "delegated_approval/buyer.py",
+        '                    return Outcome("unknown", tuple(ends))\n',
+        "                    continue\n",
+    ),
+    (
+        "delegated_approval/approvals.py",
+        'if text != ["approved", request]:',
+        'if text[0] != "approved":',
+    ),
+    (
+        "delegated_approval/ledger.py",
+        "return DEBITED if any(r == request for r, _ in self.debits) else NONE",
+        "return NONE",
+    ),
+    (
+        "delegated_approval/ledger.py",
+        "        self.debits.append((request, amount))\n",
+        "        if all(r != request for r, _ in self.debits):\n"
+        "            self.debits.append((request, amount))\n",
+    ),
+]
+
+
+def check_delegation_python(python):
+    """Each control of DELEGATION_PYTHON must fail reference application D's
+    Python tests, run by ``python``, an interpreter with the agents' locked
+    stack, on a scratch copy of the application."""
+    _check_reference_python("D", "reference/delegation", DELEGATION_PYTHON, python)
+
+
+def _check_reference_python(letter, folder, controls, python=sys.executable):
     """Each control, a path under the application's ``python`` folder with the
-    text to replace, must fail the reference application's Python tests, on a
-    scratch copy of it."""
+    text to replace, must fail the reference application's Python tests, run by
+    ``python``, on a scratch copy of it."""
 
     def caught(result):
         return result.returncode == 1 and b" failed" in result.stdout
@@ -4437,7 +4532,7 @@ def _check_reference_python(letter, folder, controls):
             def verify(*options):
                 return subprocess.run(
                     [
-                        sys.executable,
+                        python,
                         "-B",
                         "-m",
                         "pytest",
@@ -4545,6 +4640,45 @@ def check_retrieval_typescript():
     _check_reference_typescript("C", "retrieval", RETRIEVAL_TYPESCRIPT)
 
 
+# The same controls in the TypeScript application D. The package compiles with
+# noUnusedParameters, so the ledger's status keeps reading its request.
+DELEGATION_TYPESCRIPT = [
+    (
+        "src/buyer.ts",
+        'if (this.policy === "verified") {',
+        'if (this.policy === "naive") {',
+    ),
+    ("src/buyer.ts", "export const TASKS = 2;", "export const TASKS = 1;"),
+    (
+        "src/buyer.ts",
+        '          return new Outcome("unknown", ends);\n',
+        "          continue;\n",
+    ),
+    (
+        "src/approvals.ts",
+        'if (text.length !== 2 || text[0] !== "approved" || text[1] !== request) {',
+        'if (text[0] !== "approved") {',
+    ),
+    (
+        "src/ledger.ts",
+        "return this.debits.some(([r]) => r === request) ? DEBITED : NONE;",
+        "return this.debits.some(([r]) => r === request) && false ? DEBITED : NONE;",
+    ),
+    (
+        "src/ledger.ts",
+        "    this.debits.push([request, amount]);\n",
+        "    if (!this.debits.some(([r]) => r === request)) this.debits.push([request, amount]);\n",
+    ),
+]
+
+
+def check_delegation_typescript():
+    """Each control of DELEGATION_TYPESCRIPT must type-check and fail reference
+    application D's TypeScript tests, whose SDKs npm ci installs from the
+    application's own lock file."""
+    _check_reference_typescript("D", "delegation", DELEGATION_TYPESCRIPT)
+
+
 def _check_reference_typescript(letter, name, controls):
     """Each control, a path under the application's ``typescript`` folder with
     the text to replace, must type-check and fail the tests of the reference
@@ -4591,8 +4725,18 @@ def _check_reference_typescript(letter, name, controls):
                 shutil.copytree(
                     ROOT / "reference" / name / part,
                     root / "reference" / name / part,
+                    ignore=shutil.ignore_patterns("node_modules"),
                 )
             app = root / "reference" / name / "typescript"
+            # An application with SDKs of its own pins them in its lock file.
+            if (app / "package-lock.json").exists():
+                installed = subprocess.run(
+                    [npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+                    cwd=app,
+                    capture_output=True,
+                    timeout=600,
+                )
+                assert installed.returncode == 0, (installed.stdout, installed.stderr)
             env = {**os.environ}
             env.pop("PERTURB_REFERENCE_OUT", None)
 
@@ -7692,6 +7836,7 @@ def check_dotnet():
     _mutate("C#", cases, worker)
     check_approval_dotnet()
     check_retrieval_dotnet()
+    check_delegation_dotnet()
 
 
 # Wrong rules in the TypeScript engine, its reader, built-in targets, reports
@@ -12185,6 +12330,7 @@ def check_typescript():
     _mutate("TypeScript", TYPESCRIPT, worker)
     check_approval_typescript()
     check_retrieval_typescript()
+    check_delegation_typescript()
 
 
 def check_shared():
