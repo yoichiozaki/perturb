@@ -14,6 +14,7 @@ Seed and trial alone also do not identify the task on which a fix was measured.
 - A versioned plan fixes the definition digest, system and dataset revisions,
   independent sampling, tolerance, confidence, stopping rule, exclusion policy
   and ordered task/replicate/seed/trial cells. Identifiers are aliases.
+  Cell identity is `(task, replicate, trial)`; the seed still binds evidence.
   Dataset `id` and `version` are each at most 63 characters so `id@version`
   fits the manifest's 128-character value limit.
 - Each group produced by `plan-campaign` uses a successive seed. The digest
@@ -22,7 +23,7 @@ Seed and trial alone also do not identify the task on which a fix was measured.
   preserves missing, duplicate, mismatched, unexposed and excluded work as
   explicit non-passes. It applies the existing assurance rule only after
   accounting for the declared population. A failed arm remains a failure.
-- The result lists outcomes in plan order and names the plan by digest. Neither
+- The result lists outcomes and evaluability flags in plan order and names the plan by digest. Neither
   planning nor verification invokes a remote service or stores private task
   payloads.
 - `compare-campaign` requires the same campaign name and complete

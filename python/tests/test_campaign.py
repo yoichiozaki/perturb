@@ -48,12 +48,12 @@ def _plan(monkeypatch, tmp_path, design, *tasks, replicates=1):
     return code, path
 
 
-def _run(design, variant, task="retail", manifest=None, **kwargs):
+def _run(design, variant, task="retail", manifest=None, scenario=None, **kwargs):
     workload, ops = builtin(design.target, variant)
     return asyncio.run(
         run(
             design,
-            workload,
+            scenario or workload,
             target=design.target,
             operations=ops,
             variant=variant,
@@ -143,6 +143,63 @@ def test_plan_order_and_overflow(monkeypatch, tmp_path):
     overflow = replace(design, seed=999998)
     assert _plan(monkeypatch, tmp_path, overflow, "z", "1", replicates=2)[0] == 2
     assert not path.exists()
+
+
+def test_duplicate_tasks_cannot_inflate_a_campaign(monkeypatch, tmp_path):
+    design = Experiment.load(OUTAGE)
+    code, path = _plan(monkeypatch, tmp_path, design, "retail", "retail")
+    assert code == 2
+    assert not path.exists()
+
+
+def test_comparison_preserves_unevaluated_passed_cells(monkeypatch, tmp_path):
+    design = replace(Experiment.load(OUTAGE), trials=1)
+    code, path = _plan(monkeypatch, tmp_path, design, "retail")
+    assert code == 0
+    assert _verify(monkeypatch, path, _run(design, "fixed")) == 3
+    before = tmp_path / "before.json"
+    before.write_bytes((tmp_path / "output/campaign.json").read_bytes())
+    assert (
+        _verify(
+            monkeypatch, path, _run(design, "fixed", manifest={"revision": "wrong"})
+        )
+        == 3
+    )
+    after = tmp_path / "output/campaign.json"
+    assert json.loads(after.read_bytes())["cells"][0]["evaluated"] is False
+    assert (
+        _cli(
+            monkeypatch, "compare-campaign", before, after, "--out", tmp_path / "change"
+        )
+        == 3
+    )
+    paired = json.loads((tmp_path / "change/comparison.json").read_bytes())["paired"]
+    assert paired["pairs"] == 0
+    assert paired["verdict"] == "insufficient"
+
+
+def test_failed_before_injection_is_not_paired(monkeypatch, tmp_path):
+    async def missed(session):
+        session.mark("replied")
+        return {"refunds": 0 if session.treatment else 1}
+
+    design = replace(Experiment.load(OUTAGE), trials=1)
+    code, path = _plan(monkeypatch, tmp_path, design, "retail")
+    assert code == 0
+    result = _run(design, "fixed", scenario=missed)
+    assert result.results[1].issues == ("check-1", "miss-1")
+    assert _verify(monkeypatch, path, result) == 1
+    after = tmp_path / "output/campaign.json"
+    cell = json.loads(after.read_bytes())["cells"][0]
+    assert cell["outcome"] == "Failed" and cell["evaluated"] is False
+    assert (
+        _cli(
+            monkeypatch, "compare-campaign", after, after, "--out", tmp_path / "change"
+        )
+        == 1
+    )
+    paired = json.loads((tmp_path / "change/comparison.json").read_bytes())["paired"]
+    assert paired["pairs"] == 0 and paired["verdict"] == "insufficient"
 
 
 def test_a_convenient_subset_cannot_pass(monkeypatch, tmp_path):
@@ -238,7 +295,9 @@ def test_repeated_draws_and_plan_order(monkeypatch, tmp_path):
     assert _verify(monkeypatch, path, _run(design, "fixed"), other) == 3
     summary = _summary(tmp_path)
     assert summary["reasons"] == ["repeated_seed"]
-    assert summary["cells"] == [{**cell, "outcome": "Passed"} for cell in plan["cells"]]
+    assert summary["cells"] == [
+        {**cell, "outcome": "Passed", "evaluated": True} for cell in plan["cells"]
+    ]
 
 
 def test_a_duplicate_cannot_hide_a_failure(monkeypatch, tmp_path):

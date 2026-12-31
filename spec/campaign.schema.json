@@ -30,6 +30,7 @@
     "exclusions": {"const": "none"},
     "cells": {
       "type": "array",
+      "description": "Cell identities (task, replicate, trial) must be unique, even when seeds differ; readers enforce this additional constraint.",
       "minItems": 1,
       "maxItems": 100000,
       "uniqueItems": true,

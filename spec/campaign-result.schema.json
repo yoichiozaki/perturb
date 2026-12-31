@@ -15,14 +15,18 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["task", "replicate", "seed", "trial", "outcome"],
+        "required": ["task", "replicate", "seed", "trial", "outcome", "evaluated"],
         "properties": {
           "task": {"$ref": "campaign.schema.json#/$defs/alias"},
           "replicate": {"type": "integer", "minimum": 1, "maximum": 1000},
           "seed": {"$ref": "experiment.schema.json#/$defs/number"},
           "trial": {"type": "integer", "minimum": 1, "maximum": 100},
-          "outcome": {"enum": ["Passed", "Failed", "Aborted", "Infrastructure Error", "Not Exercised", "Inconclusive", "absent", "duplicated"]}
-        }
+          "outcome": {"enum": ["Passed", "Failed", "Aborted", "Infrastructure Error", "Not Exercised", "Inconclusive", "absent", "duplicated"]},
+          "evaluated": {"type": "boolean"}
+        },
+        "allOf": [
+          {"if": {"properties": {"evaluated": {"const": true}}}, "then": {"properties": {"outcome": {"enum": ["Passed", "Failed"]}}}}
+        ]
       }
     },
     "counts": {
@@ -57,7 +61,8 @@
     "reasons": {
       "type": "array",
       "uniqueItems": true,
-      "items": {"enum": ["absent", "duplicated", "revision", "system", "dataset", "definition", "control", "exposure", "excluded", "task", "failure", "attrition", "no_tolerance", "repeated_seed", "too_few", "uniform"]}
+      "maxItems": 32,
+      "items": {"enum": ["absent", "duplicated", "revision", "system", "dataset", "definition", "control", "exposure", "excluded", "task", "failure", "attrition", "repeated_seed", "too_few"]}
     }
   }
 }

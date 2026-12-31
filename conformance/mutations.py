@@ -2676,8 +2676,12 @@ def check():
         ("_campaign.py", "[A-Za-z0-9._-]{0,63}", "[A-Za-z0-9 ._-]{0,63}"),
         ("_campaign.py", '._-]{0,63}", value', '._-]{0,63}", value.rstrip()'),
         ("_campaign.py", "1 <= len(raw) <= 100000", "len(raw) <= 100000"),
-        ("_campaign.py", "if cell in cells:", "if False:"),
-        ("_campaign.py", 'fields["seed"], 0, 1000000', 'fields["seed"], 0, 1000001'),
+        ("_campaign.py", "if identity in identities:", "if False:"),
+        (
+            "_campaign.py",
+            'integer(fields["seed"], 0, 1000000),',
+            'integer(fields["seed"], 0, 1000001),',
+        ),
         ("_campaign.py", "design.seed + index * replicates", "design.seed + index"),
         # A draw is not a task. Bind each record to the planned work, not
         # just to the other records the caller chose to supply.
@@ -2697,7 +2701,11 @@ def check():
         ("_campaign.py", "_definition(run.design) != plan.definition", "False"),
         ("_campaign.py", '"excluded" in run.manifest or ', ""),
         ("_campaign.py", "if run.api_version != V3:", "if False:"),
-        ("_campaign.py", "output.samefile(source)", "False"),
+        (
+            "_campaign.py",
+            '    output = directory / "campaign.json"\n    if not output.exists():',
+            '    output = directory / "campaign.json"\n    if True:',
+        ),
         ("_campaign.py", "if len(observed) != len(plan.cells):", "if False:"),
         ("_campaign.py", "if digest in receipts:", "if False:"),
         ("_campaign.py", "if cell in observed:", "if False:"),
@@ -7528,18 +7536,24 @@ def check_dotnet():
         ("Campaign.cs", '|| Exclusions != "none"', ""),
         ("Campaign.cs", "[A-Za-z0-9._-]{0,63}", "[A-Za-z0-9 ._-]{0,63}"),
         ("Campaign.cs", r"._-]{0,63}\z", "._-]{0,63}$"),
-        ("Campaign.cs", "Cells.Count is < 1 or > MaxCells", "Cells.Count > MaxCells"),
         (
             "Campaign.cs",
-            "HashSet<Cell> keys = [];",
-            "if (Cells.Distinct().Count() != Cells.Count) return "
-            "(this with { Cells = Cells.Distinct().ToArray() }).Validate();\n"
-            "        HashSet<Cell> keys = [];",
+            '|| Stopping != "fixed" || Exclusions != "none" || Cells.Count is < 1 or > MaxCells',
+            '|| Stopping != "fixed" || Exclusions != "none" || Cells.Count > MaxCells',
         ),
         (
             "Campaign.cs",
-            "cell.Seed is < 0 or > 1_000_000",
-            "cell.Seed is < 0 or > 1_000_001",
+            "HashSet<(string Task, int Replicate, int Trial)> keys = [];",
+            "if (Cells.Select(c => (c.Task, c.Replicate, c.Trial)).Distinct().Count() != Cells.Count) return "
+            "(this with { Cells = Cells.DistinctBy(c => (c.Task, c.Replicate, c.Trial)).ToArray() }).Validate();\n"
+            "        HashSet<(string Task, int Replicate, int Trial)> keys = [];",
+        ),
+        (
+            "Campaign.cs",
+            "cell.Seed is < 0 or > 1_000_000 || cell.Trial is < 1 or > 100\n"
+            "                || !keys.Add((cell.Task, cell.Replicate, cell.Trial))",
+            "cell.Seed is < 0 or > 1_000_001 || cell.Trial is < 1 or > 100\n"
+            "                || !keys.Add((cell.Task, cell.Replicate, cell.Trial))",
         ),
         ("Campaign.cs", "replicate++, seed++", "replicate++"),
         (
@@ -10487,8 +10501,8 @@ TYPESCRIPT = [
     ),
     (
         "cli.ts",
-        'command === "compare" || command === "compare-search" ? ["before", "path"]',
-        'command === "compare" || command === "compare-search" ? ["path"]',
+        'command === "compare" || command === "compare-search" || command === "compare-campaign" ? ["before", "path"]',
+        'command === "compare" || command === "compare-search" || command === "compare-campaign" ? ["path"]',
     ),
     (
         "cli.ts",
@@ -12050,7 +12064,7 @@ TYPESCRIPT = [
     (
         "reader.ts",
         "const key = JSON.stringify([task, replicate, trial]);",
-        'const key = JSON.stringify([integer(cell["seed"], 0, 1000000), replicate, trial]);',
+        'void task; const key = JSON.stringify([integer(cell["seed"], 0, 1000000), replicate, trial]);',
     ),
     (
         "reader.ts",
@@ -12064,8 +12078,8 @@ TYPESCRIPT = [
     ),
     (
         "report.ts",
-        "input.dev === output.dev && input.ino === output.ino",
-        "input.dev === output.dev && input.ino === output.ino && false",
+        "  if (output === undefined) return;\n  let digest: string | undefined;",
+        "  if (output === undefined || inputs.length >= 0) return;\n  let digest: string | undefined;",
     ),
     ("report.ts", 'if (output !== "campaign" && ', "if (false && "),
     ("report.ts", '    ["changes.xml", "changes.xml", "any"],\n', ""),

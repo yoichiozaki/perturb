@@ -921,7 +921,7 @@ export function readCampaign(document: unknown) {
       seed: integer(fieldsOfCell["seed"], 0, 1000000),
       trial: integer(fieldsOfCell["trial"], 1, 100),
     };
-    const key = cellKey(cell);
+    const key = JSON.stringify([cell.task, cell.replicate, cell.trial]);
     if (seen.has(key)) refuse("Duplicate campaign cell");
     seen.add(key);
     cells.push(cell);
@@ -944,6 +944,7 @@ export function planCampaign(
     refuse("A campaign needs independent sampling and a tolerance");
   }
   integer(replicates, 1, 1000);
+  if (new Set(tasks).size !== tasks.length) refuse("Campaign tasks must be unique");
   const groups = tasks.length * replicates;
   integer(groups * design.trials, 1, MAX_CELLS);
   integer(design.seed + groups - 1, 0, 1000000);
@@ -984,22 +985,25 @@ export function readCampaignResult(document: unknown) {
   const keys = new Set<string>();
   const outcomes = new Map<string, boolean>();
   for (const raw of cells) {
-    const cell = fields(raw, "task replicate seed trial outcome");
+    const cell = fields(raw, "task replicate seed trial outcome evaluated");
     const task = alias(cell["task"]);
     const replicate = integer(cell["replicate"], 1, 1000);
     integer(cell["seed"], 0, 1000000);
     const trial = integer(cell["trial"], 1, 100);
     const outcome = cell["outcome"];
     if (
+      typeof outcome !== "string" ||
       !["Passed", "Failed", "Aborted", "Infrastructure Error", "Not Exercised", "Inconclusive", "absent", "duplicated"]
-        .includes(String(outcome))
+        .includes(outcome) ||
+      typeof cell["evaluated"] !== "boolean" ||
+      (cell["evaluated"] && outcome !== "Passed" && outcome !== "Failed")
     ) {
       refuse("Invalid campaign cell outcome");
     }
     const key = JSON.stringify([task, replicate, trial]);
     if (keys.has(key)) refuse("Duplicate campaign comparison cell");
     keys.add(key);
-    if (outcome === "Passed" || outcome === "Failed") outcomes.set(key, outcome === "Failed");
+    if (cell["evaluated"]) outcomes.set(key, outcome === "Failed");
   }
   const counts = fields(result["counts"], "planned evaluated failed");
   if (
@@ -1029,7 +1033,8 @@ export function readCampaignResult(document: unknown) {
     assuranceResult["verdict"] !== verdict ||
     !(
       assuranceResult["reason"] === null ||
-      ["failure", "attrition", "repeated_seed", "too_few"].includes(String(assuranceResult["reason"]))
+      (typeof assuranceResult["reason"] === "string" &&
+        ["failure", "attrition", "repeated_seed", "too_few"].includes(assuranceResult["reason"]))
     ) ||
     (verdict === "passed" ? assuranceResult["reason"] !== null : assuranceResult["reason"] === null) ||
     (verdict === "violation" && assuranceResult["reason"] !== "failure") ||
@@ -1045,7 +1050,7 @@ export function readCampaignResult(document: unknown) {
   if (
     !Array.isArray(reasons) ||
     reasons.length > 32 ||
-    reasons.some((reason) => !allowedReasons.includes(String(reason))) ||
+    reasons.some((reason) => typeof reason !== "string" || !allowedReasons.includes(reason)) ||
     new Set(reasons).size !== reasons.length
   ) {
     refuse("Invalid campaign reasons");
@@ -1058,7 +1063,7 @@ export function readCampaignResult(document: unknown) {
     outcomes.size,
     failed,
     null,
-    verdict,
+    assuranceResult["reason"] === "too_few" || assuranceResult["reason"] === "repeated_seed" ? "passed" : verdict,
     reasons.includes("repeated_seed"),
   );
   if (!same(assuranceResult, expectedAssurance)) {
@@ -1172,7 +1177,9 @@ export function verifyCampaign(path: string, records: readonly string[]) {
     apiVersion: "perturb.dev/campaign-result/v1alpha1",
     name: plan.name,
     plan: digest(plan),
-    cells: plan.cells.map((cell) => ({ ...cell, outcome: observed.get(cellKey(cell)) ?? "absent" })),
+    cells: plan.cells.map((cell) => ({
+      ...cell, outcome: observed.get(cellKey(cell)) ?? "absent", evaluated: evaluated.has(cellKey(cell)),
+    })),
     counts,
     assurance: value,
     verdict: value.verdict,

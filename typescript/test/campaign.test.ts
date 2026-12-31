@@ -186,7 +186,7 @@ test("cell order is independent of submission order and coincident seed residues
   const result = verifyCampaign(save({ ...cohort, cells }), [
     await record(), await record(outage.withSeed(10001), { task: "other" }),
   ]);
-  assert.deepEqual(result.cells, cells.map((cell) => ({ ...cell, outcome: "Passed" })));
+  assert.deepEqual(result.cells, cells.map((cell) => ({ ...cell, outcome: "Passed", evaluated: true })));
   assert.deepEqual(result.reasons, ["repeated_seed"]);
 });
 

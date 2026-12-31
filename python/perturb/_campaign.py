@@ -109,6 +109,7 @@ def _parse(document: object) -> _Campaign:
     if not isinstance(raw, list) or not 1 <= len(raw) <= 100000:
         raise ValueError("Declare 1 to 100000 campaign cells")
     cells: dict[_Cell, None] = {}
+    identities: set[tuple[str, int, int]] = set()
     for item in raw:
         fields = _fields(item, "task replicate seed trial")
         cell = _Cell(
@@ -117,8 +118,10 @@ def _parse(document: object) -> _Campaign:
             integer(fields["seed"], 0, 1000000),
             integer(fields["trial"], 1, 100),
         )
-        if cell in cells:
+        identity = (cell.task, cell.replicate, cell.trial)
+        if identity in identities:
             raise ValueError("Duplicated campaign cell")
+        identities.add(identity)
         cells[cell] = None
     return _Campaign(
         manifest,
@@ -140,6 +143,8 @@ def plan_campaign(
     path: Path,
 ) -> None:
     integer(replicates, 1, 1000)
+    if len(set(tasks)) != len(tasks):
+        raise ValueError("Campaign tasks must be unique")
     if len(tasks) * replicates * design.trials > 100000:
         raise ValueError("Declare at most 100000 cells")
     plan: dict[str, object] = {
@@ -312,7 +317,11 @@ def verify_campaign(
         "name": plan.manifest["campaign"],
         "plan": _digest(document),
         "cells": [
-            {**cell._asdict(), "outcome": observed.get(cell, "absent")}
+            {
+                **cell._asdict(),
+                "outcome": observed.get(cell, "absent"),
+                "evaluated": cell in evaluated,
+            }
             for cell in plan.cells
         ],
         "counts": {
@@ -358,13 +367,13 @@ def _campaign_result(
     keys: set[object] = set()
     evaluated = failed = 0
     for item in cells:
-        fields = _fields(item, "task replicate seed trial outcome")
+        fields = _fields(item, "task replicate seed trial outcome evaluated")
         task = _alias(fields["task"])
         replicate = integer(fields["replicate"], 1, 1000)
         integer(fields["seed"], 0, 1000000)
         trial = integer(fields["trial"], 1, 100)
         outcome = fields["outcome"]
-        if outcome not in (
+        if not isinstance(outcome, str) or outcome not in (
             "Passed",
             "Failed",
             "Aborted",
@@ -375,11 +384,16 @@ def _campaign_result(
             "duplicated",
         ):
             raise ValueError("Invalid campaign cell outcome")
+        eligible = fields["evaluated"]
+        if not isinstance(eligible, bool) or (
+            eligible and outcome not in ("Passed", "Failed")
+        ):
+            raise ValueError("Invalid campaign cell evaluability")
         key = (task, replicate, trial)
         if key in keys:
             raise ValueError("Duplicate campaign comparison cell")
         keys.add(key)
-        if outcome in ("Passed", "Failed"):
+        if eligible:
             table[key] = outcome == "Failed"
             evaluated += 1
             failed += outcome == "Failed"
@@ -426,7 +440,7 @@ def _campaign_result(
         evaluated,
         failed,
         None,
-        verdict,
+        "passed" if assurance["reason"] in ("too_few", "repeated_seed") else verdict,
         repeated="repeated_seed" in reasons,
     )
     if assurance != expected_assurance:

@@ -13,7 +13,7 @@ internal sealed partial record Campaign(string ApiVersion, string Name, string D
     internal sealed record SystemId(string Id, string Revision);
     internal sealed record DatasetId(string Id, string Version);
     internal sealed record Cell(string Task, int Replicate, int Seed, int Trial);
-    internal sealed record ObservedCell(string Task, int Replicate, int Seed, int Trial, string Outcome);
+    internal sealed record ObservedCell(string Task, int Replicate, int Seed, int Trial, string Outcome, bool Evaluated);
     internal sealed record Counts(int Planned, int Evaluated, int Failed);
     internal sealed record Report(string ApiVersion, string Name, string Plan, IReadOnlyList<ObservedCell> Cells,
         Counts Counts, Assurance Assurance, string Verdict, IReadOnlyList<string> Reasons)
@@ -23,10 +23,14 @@ internal sealed partial record Campaign(string ApiVersion, string Name, string D
     internal sealed record ComparisonSide(
         [property: System.Text.Json.Serialization.JsonPropertyName("plan")] string Plan,
         [property: System.Text.Json.Serialization.JsonPropertyName("verdict")] string Verdict);
-    internal sealed record Change(string ApiVersion, string Name, ComparisonSide Before, ComparisonSide After,
-        Paired Paired)
+    internal sealed record Change(
+        [property: System.Text.Json.Serialization.JsonPropertyName("apiVersion")] string ApiVersion,
+        [property: System.Text.Json.Serialization.JsonPropertyName("name")] string Name,
+        [property: System.Text.Json.Serialization.JsonPropertyName("before")] ComparisonSide Before,
+        [property: System.Text.Json.Serialization.JsonPropertyName("after")] ComparisonSide After,
+        [property: System.Text.Json.Serialization.JsonPropertyName("paired")] Paired Paired)
     {
-        internal string ToJson() => JsonSerializer.Serialize(this, Run.Json.Contract<Change>());
+        internal string ToJson() => JsonSerializer.Serialize(this, Statistics.Json.Contract<Change>());
     }
 
     private const string Version = "perturb.dev/campaign/v1alpha1";
@@ -41,6 +45,8 @@ internal sealed partial record Campaign(string ApiVersion, string Name, string D
         if (experiment.Sampling != "independent" || experiment.Tolerance is not int bound
             || experiment.Confidence is not int confidence)
             throw new FormatException("A campaign requires independent sampling with a tolerance.");
+        if (tasks.Distinct(StringComparer.Ordinal).Count() != tasks.Count)
+            throw new FormatException("Campaign tasks must be unique.");
         if (replicates is < 1 or > 1000 || tasks.Count < 1 || tasks.Count > MaxCells / experiment.Trials / replicates)
             throw new FormatException("Plan 1 to 1000 replicates and at most 100000 cells.");
         List<Cell> cells = [];
@@ -70,8 +76,9 @@ internal sealed partial record Campaign(string ApiVersion, string Name, string D
         if (data.Length > ByteLimit) throw new FormatException("Campaign result is too large.");
         var result = JsonSerializer.Deserialize(data, Run.Json.Contract<Report>())
             ?? throw new FormatException("Expected a campaign result.");
+        Experiment.ValidateLabel(result.Name);
         if (result.Counts is null || result.Assurance is null || result.Cells is null || result.Reasons is null
-            || result.ApiVersion != ResultVersion || !Alias().IsMatch(result.Name)
+            || result.ApiVersion != ResultVersion
             || !Fingerprint().IsMatch(result.Plan) || result.Verdict is not ("passed" or "violation" or "incomplete")
             || result.Assurance.Verdict != result.Verdict || result.Cells.Count is < 1 or > MaxCells
             || result.Counts.Planned != result.Cells.Count)
@@ -90,9 +97,10 @@ internal sealed partial record Campaign(string ApiVersion, string Name, string D
                 || cell.Seed is < 0 or > 1_000_000 || cell.Trial is < 1 or > 100
                 || cell.Outcome is not ("Passed" or "Failed" or "Aborted" or "Infrastructure Error"
                     or "Not Exercised" or "Inconclusive" or "absent" or "duplicated")
+                || (cell.Evaluated && cell.Outcome is not ("Passed" or "Failed"))
                 || !keys.Add(ComparisonKey(cell)))
                 throw new FormatException("Invalid campaign comparison cell.");
-            if (cell.Outcome is "Passed" or "Failed")
+            if (cell.Evaluated)
                 outcomes[ComparisonKey(cell)] = cell.Outcome == "Failed";
         }
         if (result.Counts.Evaluated != outcomes.Count
@@ -100,7 +108,9 @@ internal sealed partial record Campaign(string ApiVersion, string Name, string D
             throw new FormatException("Campaign result counts do not match its cells.");
         if (result.Assurance.Bound is not int bound || result.Assurance.Confidence is not int confidence
             || Assurance.Evaluate(bound, confidence, result.Counts.Planned, result.Counts.Evaluated,
-                result.Counts.Failed, null, result.Verdict, result.Reasons.Contains("repeated_seed"))
+                result.Counts.Failed, null,
+                result.Assurance.Reason is "too_few" or "repeated_seed" ? "passed" : result.Verdict,
+                result.Reasons.Contains("repeated_seed"))
                 != result.Assurance)
             throw new FormatException("Campaign assurance does not match its cells.");
         return result;
@@ -113,9 +123,9 @@ internal sealed partial record Campaign(string ApiVersion, string Name, string D
         var rightKeys = after.Cells.Select(ComparisonKey).ToHashSet(StringComparer.Ordinal);
         if (!leftKeys.SetEquals(rightKeys))
             throw new FormatException("Campaign results must contain the same task, replicate and trial cells.");
-        var left = before.Cells.Where(c => c.Outcome is "Passed" or "Failed")
+        var left = before.Cells.Where(c => c.Evaluated)
             .ToDictionary(ComparisonKey, c => c.Outcome == "Failed", StringComparer.Ordinal);
-        var right = after.Cells.Where(c => c.Outcome is "Passed" or "Failed")
+        var right = after.Cells.Where(c => c.Evaluated)
             .ToDictionary(ComparisonKey, c => c.Outcome == "Failed", StringComparer.Ordinal);
         bool attrition = left.Count < before.Cells.Count || right.Count < after.Cells.Count;
         var paired = Paired.ComputeTables(left, right, "newcombe", attrition);
@@ -141,11 +151,12 @@ internal sealed partial record Campaign(string ApiVersion, string Name, string D
             || Sampling != "independent" || Tolerance is < 10 or > 9999 || Confidence is < 5000 or > 9999
             || Stopping != "fixed" || Exclusions != "none" || Cells.Count is < 1 or > MaxCells)
             throw new FormatException("Invalid campaign plan.");
-        HashSet<Cell> keys = [];
+        HashSet<(string Task, int Replicate, int Trial)> keys = [];
         foreach (var cell in Cells)
         {
             if (cell is null || !Alias().IsMatch(cell.Task) || cell.Replicate is < 1 or > 1000
-                || cell.Seed is < 0 or > 1_000_000 || cell.Trial is < 1 or > 100 || !keys.Add(cell))
+                || cell.Seed is < 0 or > 1_000_000 || cell.Trial is < 1 or > 100
+                || !keys.Add((cell.Task, cell.Replicate, cell.Trial)))
                 throw new FormatException("Invalid campaign cell.");
         }
         return this;
@@ -244,7 +255,7 @@ internal sealed partial record Campaign(string ApiVersion, string Name, string D
                 evaluatedCount++;
                 if (outcome == "Failed") failed++;
             }
-            observations.Add(new(cell.Task, cell.Replicate, cell.Seed, cell.Trial, outcome));
+            observations.Add(new(cell.Task, cell.Replicate, cell.Seed, cell.Trial, outcome, evaluated && !mixed));
         }
         var assurance = Assurance.Evaluate(Tolerance, Confidence, Cells.Count, evaluatedCount, failed, null,
             violation ? "violation" : reasons.Count == 0 ? "passed" : "incomplete", repeated);

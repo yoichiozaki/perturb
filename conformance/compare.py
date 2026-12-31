@@ -510,11 +510,36 @@ def verify_campaign_plan():
     for case in vectors["valid"]:
         validator.validate(case["plan"])
     for case in vectors["invalid"]:
-        assert not validator.is_valid(case["plan"]), case["name"]
+        # JSON Schema's uniqueItems compares whole cells, not projected identities.
+        if case["name"] != "same-identity-different-seed":
+            assert not validator.is_valid(case["plan"]), case["name"]
     with TemporaryDirectory() as directory:
         plans = []
         for name, cli in THREE:
             path = Path(directory) / f"{name}.json"
+            invoke(
+                cli,
+                "plan-campaign",
+                "experiments/outage/outage.json",
+                "--task",
+                "task",
+                "--task",
+                "task",
+                "--replicates",
+                "1",
+                "--system",
+                "system",
+                "--revision",
+                "v1",
+                "--dataset",
+                "dataset",
+                "--version",
+                "v1",
+                "--out",
+                path,
+                expected=2,
+            )
+            assert not path.exists()
             invoke(
                 cli,
                 "plan-campaign",
@@ -630,6 +655,12 @@ def verify_campaigns():
             doc["manifest"][field] = value
             altered[field] = root / f"wrong-{field}.json"
             altered[field].write_text(json.dumps(doc), encoding="utf-8")
+        broken_drift = json.loads(records[59, "broken"].read_bytes())
+        broken_drift["manifest"]["revision"] = "other"
+        altered["broken_revision"] = root / "wrong-broken-revision.json"
+        altered["broken_revision"].write_text(
+            json.dumps(broken_drift), encoding="utf-8"
+        )
         stop = root / "stop"
         stop.touch()
         interrupted = root / "interrupted"
@@ -658,6 +689,7 @@ def verify_campaigns():
             ("duplicate", 59, [records[59, "fixed"]] * 2, 3, "duplicated"),
             ("task", 59, [altered["task"]], 3, "task"),
             ("revision", 59, [altered["revision"]], 3, "revision"),
+            ("broken-revision", 59, [altered["broken_revision"]], 1, "revision"),
             ("control", 59, [interrupted / "run.json"], 3, "control"),
         ):
             outputs = []
@@ -674,6 +706,13 @@ def verify_campaigns():
                 )
                 result = json.loads((output / "campaign.json").read_bytes())
                 validator.validate(result)
+                if name in ("revision", "broken-revision"):
+                    assert not any(cell["evaluated"] for cell in result["cells"])
+                    assert any(
+                        cell["outcome"]
+                        == ("Failed" if name == "broken-revision" else "Passed")
+                        for cell in result["cells"]
+                    )
                 assert (
                     (reason in result["reasons"]) if reason else not result["reasons"]
                 )
@@ -683,6 +722,20 @@ def verify_campaigns():
                     assert not any(line.startswith("Reasons: ") for line in lines)
                 outputs.append(result)
             assert outputs[0] == outputs[1] == outputs[2], outputs
+        for language, cli in THREE:
+            for kind in ("revision", "broken-revision"):
+                output = root / f"compare-{kind}-{language}"
+                invoke(
+                    cli,
+                    "compare-campaign",
+                    root / "campaign-fixed-python/campaign.json",
+                    root / f"campaign-{kind}-python/campaign.json",
+                    "--out",
+                    output,
+                    expected=1 if kind == "broken-revision" else 3,
+                )
+                paired = json.loads((output / "comparison.json").read_bytes())["paired"]
+                assert paired["pairs"] == 0 and paired["verdict"] == "insufficient"
         for language, cli in THREE:
             for kind in ("plan", "record", "plan-copy", "record-copy"):
                 directory = root / f"collision-{language}-{kind}"
@@ -813,6 +866,7 @@ def verify_campaign_comparison():
                     "seed": seed_start + index // 2,
                     "trial": trial,
                     "outcome": outcome,
+                    "evaluated": True,
                 }
                 for index, ((task, replicate, trial), outcome) in enumerate(
                     zip(cells, outcomes, strict=True)
@@ -869,6 +923,41 @@ def verify_campaign_comparison():
             paired["difference"],
             paired["mcnemar_p"],
         ) == (4, 0, 2, 0, 2, -0.5, 0.5), paired
+
+        before_path.write_text(json.dumps(after), encoding="utf-8")
+        for name, cli in THREE:
+            output = root / f"equal-{name}"
+            invoke(cli, "compare-campaign", before_path, after_path, "--out", output)
+            text = (output / "comparison.json").read_text(encoding="utf-8")
+            assert re.search(r'"difference"\s*:\s*0\.0', text), (name, text)
+            assert re.search(r'"mcnemar_p"\s*:\s*1\.0', text), (name, text)
+        same_files(
+            *(root / f"equal-{name}" for name, _ in THREE), names=("comparison.json",)
+        )
+
+        for case, mutate in (
+            ("name", lambda doc: doc.update(name="1campaign")),
+            ("outcome", lambda doc: doc["cells"][0].update(outcome=["Passed"])),
+            ("reason", lambda doc: doc.update(reasons=[["attrition"]])),
+            ("evaluated", lambda doc: doc["cells"][0].update(evaluated="true")),
+            ("unsupported-reason", lambda doc: doc.update(reasons=["uniform"])),
+            ("no-tolerance", lambda doc: doc.update(reasons=["no_tolerance"])),
+        ):
+            malformed = deepcopy(after)
+            mutate(malformed)
+            assert not result_validator.is_valid(malformed), case
+            invalid = root / f"invalid-{case}.json"
+            invalid.write_text(json.dumps(malformed), encoding="utf-8")
+            for name, cli in THREE:
+                invoke(
+                    cli,
+                    "compare-campaign",
+                    before_path,
+                    invalid,
+                    "--out",
+                    root / f"invalid-{case}-{name}",
+                    expected=2,
+                )
 
         mismatched = deepcopy(after)
         mismatched["cells"][0]["task"] = "different"
