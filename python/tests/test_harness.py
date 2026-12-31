@@ -4,7 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from perturb import Fault, FaultContext, Injected, Port, Tool, attach
+from perturb import Fault, FaultContext, HarnessError, Injected, Port, Tool, attach
 from perturb.adapters.tools import wire_tools
 from perturb.exploration import VariedCall
 from perturb.harness import Search, slug
@@ -950,6 +950,13 @@ def _charging(environment, agent=Clerk):
     return harness
 
 
+def test_parallel_harness_refuses_an_environment_already_seen_during_discovery():
+    reused = Shop()
+    harness = _charging(lambda: reused)
+    with pytest.raises(HarnessError, match="environment factory returned"):
+        asyncio.run(harness.explore("o-1", parallel=2))
+
+
 SHARED: dict[str, list[str]] = {}
 
 
@@ -977,6 +984,13 @@ def test_a_fresh_wrapper_with_a_weak_reference_passes():
         _charging(SlotShop, WeakClerk).run("o-1", faults=[Fault("charge", "fail")])
     )
     assert result.verdict == "passed"
+
+
+def test_harness_resume_requires_one_selected_case():
+    harness = _cased()
+    harness.case("other", "Charge order o-2")
+    with pytest.raises(ValueError, match="exactly one harness case"):
+        asyncio.run(harness.explore(resume="not-read.json"))
 
 
 class Gatherer:

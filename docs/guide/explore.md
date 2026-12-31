@@ -6,6 +6,21 @@ A definition tests the faults you planned. Exploration tests the faults at every
 perturb explore experiments\explore\refund.json --variant broken --depth 2 --budget 256 --out found
 ```
 
+For a longer v3 search, run independent candidates concurrently and continue a
+verified cut with a larger candidate budget:
+
+```powershell
+perturb explore experiments\budget\search-down.json --depth 3 --budget 20 --parallel 8 --out cut
+perturb explore experiments\budget\search-down.json --depth 3 --budget 256 --parallel 8 --resume cut\explore.json --out continued
+```
+
+`--parallel` accepts 1 through 64 and defaults to 1. Results commit in proposal
+order regardless of completion order. `--resume` verifies the earlier record and
+requires the same design, registrations, target, variant, depth and `alone`
+settings; it rejects v1 records and a budget below the recorded candidate count.
+Neither option is written to the record. A harness running in parallel needs a
+fresh environment object for every arm.
+
 ```python
 from pathlib import Path
 

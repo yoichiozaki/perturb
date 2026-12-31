@@ -878,6 +878,24 @@ public sealed class HarnessTests
     }
 
     [Fact]
+    public async Task ParallelSearchRefusesAReusedEnvironmentBeforeRunningCandidates()
+    {
+        var reused = new Shop();
+        var harness = Harness.Attach<Shop, Clerk>(
+            (env, wiring) => new Clerk(Toolbox(env, wiring), retries: false), () => reused, Send,
+            new HarnessOptions<Shop> { Reads = ["lookup"], Commits = Probe });
+        harness.Invariant(Charged, env => env.Charges.Count, atMost: 1);
+        await harness.CapabilitiesAsync();
+        int requests = Volatile.Read(ref sent);
+
+        var error = await Assert.ThrowsAsync<HarnessException>(() =>
+            harness.ExploreAsync("o-1", parallel: 2));
+
+        Assert.Contains("Parallel search requires a fresh environment instance", error.Message);
+        Assert.Equal(requests, Volatile.Read(ref sent));
+    }
+
+    [Fact]
     public async Task AFindingForAnotherAgentOrGoalIsRefused()
     {
         var found = await Build().ExploreAsync("o-1");

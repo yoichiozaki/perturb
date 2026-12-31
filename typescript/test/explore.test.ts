@@ -35,6 +35,7 @@ import {
 } from "../src/index.js";
 import type { JsonObject } from "../src/model.js";
 import { Exploration as ExplorationClass, SEARCH_LIMIT, type Candidate } from "../src/exploration.js";
+import { Search, Site, effects } from "../src/exploration.js";
 import { readExplorationDocument } from "../src/reader.js";
 import { compareSearches, pythonJson } from "../src/report.js";
 import { ROOT } from "./support.js";
@@ -45,6 +46,8 @@ const ORDERS = Experiment.load(join(ROOT, "experiments/explore/cart.json"));
 interface Settings {
   readonly depth?: number;
   readonly budget?: number;
+  readonly parallel?: number;
+  readonly resume?: string;
   readonly alone?: readonly string[];
   readonly trials?: number;
   readonly interventions?: Readonly<Record<string, Intervention>>;
@@ -58,6 +61,8 @@ function search(plan: Experiment, variant: string, settings: Settings = {}): Pro
     variant,
     ...(settings.depth !== undefined ? { depth: settings.depth } : {}),
     ...(settings.budget !== undefined ? { budget: settings.budget } : {}),
+    ...(settings.parallel !== undefined ? { parallel: settings.parallel } : {}),
+    ...(settings.resume !== undefined ? { resume: settings.resume } : {}),
     ...(settings.alone !== undefined ? { alone: settings.alone } : {}),
   });
 }
@@ -608,6 +613,197 @@ test("the budget bounds the runs and leaves the search incomplete", async () => 
   assert.deepStrictEqual([found.verdict, found.complete, exitCode(found)], ["violation", false, 1]);
 });
 
+test("parallel executions overlap, finish in reverse, and commit in proposal order", async () => {
+  const plan = definition([{ operation: "get", kind: "fail", invocation: 10 }], [
+    { kind: "max", metric: "lost", limit: 0 },
+  ]);
+  let active = 0;
+  let maximum = 0;
+  let finishSecond!: () => void;
+  const secondFinished = new Promise<void>((resolve) => {
+    finishSecond = resolve;
+  });
+  const finishes: string[] = [];
+  const scenario: Scenario = async (s) => {
+    let lost = 0;
+    try {
+      await s.call("get", value);
+    } catch (error) {
+      if (!(error instanceof Injected)) throw error;
+      lost = 1;
+      active += 1;
+      maximum = Math.max(maximum, active);
+      if (error.kind === "fail") {
+        await secondFinished;
+        await new Promise<void>((resolve) => setTimeout(resolve, 15));
+        finishes.push("fail");
+      } else if (error.kind === "timeout") {
+        finishes.push("timeout");
+        finishSecond();
+      } else {
+        finishes.push(error.kind);
+      }
+      active -= 1;
+    }
+    return { lost };
+  };
+  const found = await explore(plan, scenario, {
+    target: "probe",
+    operations: { get: "call" },
+    parallel: 2,
+  });
+  assert.ok(maximum > 1, `overlap was ${maximum}`);
+  assert.deepStrictEqual(finishes.slice(0, 2), ["timeout", "fail"]);
+  assert.deepStrictEqual(
+    found.candidates.slice(0, 2).map((candidate) => candidate.faults[0]?.kind),
+    ["fail", "timeout"],
+  );
+});
+
+test("parallel cancellation awaits every in-flight candidate", async () => {
+  const plan = definition([{ operation: "get", kind: "fail", invocation: 10 }], [
+    { kind: "max", metric: "lost", limit: 0 },
+  ]);
+  const controller = new AbortController();
+  let started = 0;
+  let signalStarted!: () => void;
+  const bothStarted = new Promise<void>((resolve) => {
+    signalStarted = resolve;
+  });
+  let finished = 0;
+  const scenario: Scenario = async (s) => {
+    try {
+      await s.call("get", value);
+      return { lost: 0 };
+    } catch (error) {
+      if (!(error instanceof Injected)) throw error;
+      started += 1;
+      if (started === 2) signalStarted();
+      await new Promise<void>((resolve) => {
+        controller.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      finished += 1;
+      return { lost: 1 };
+    }
+  };
+  const cancelled = explore(plan, scenario, {
+    target: "probe",
+    operations: { get: "call" },
+    parallel: 2,
+    signal: controller.signal,
+  });
+  await bothStarted;
+  const reason = new Error("operator stopped");
+  controller.abort(reason);
+  await assert.rejects(cancelled, (error: unknown) => error === reason);
+  assert.equal(finished, 2);
+});
+
+test("a frontier added after the proposal cursor reaches an empty queue is searched", async () => {
+  const plan = definition([{ operation: "first", kind: "fail", invocation: 10 }], [
+    { kind: "max", metric: "lost", limit: 0 },
+  ]);
+  const found = await explore(
+    plan,
+    async (s) => {
+      let failedFirst = false;
+      try {
+        await s.call("first", value);
+      } catch (error) {
+        if (!(error instanceof Injected)) throw error;
+        failedFirst = true;
+      }
+      if (failedFirst) await s.call("later", value);
+      return { lost: 0 };
+    },
+    { target: "probe", operations: { first: "call", later: "call" }, parallel: 4, depth: 2 },
+  );
+  assert.ok(found.candidates.some((candidate) => candidate.faults.length === 2));
+  assert.equal(found.complete, true);
+});
+
+test("a cut search resumes from verified frontiers without re-running saved candidates", async () => {
+  const fixture = JSON.parse(readFileSync(join(ROOT, "conformance/parallel-search.json"), "utf8")) as {
+    plan: string;
+    variant: string;
+    depth: number;
+    cutBudget: number;
+    budget: number;
+    serial: number;
+    parallel: number;
+    candidates: number;
+  };
+  const plan = Experiment.load(join(ROOT, fixture.plan));
+  const [base, operations] = builtin(plan.target, fixture.variant);
+  let calls = 0;
+  const scenario: Scenario = async (s) => {
+    calls += 1;
+    return base(s);
+  };
+  const settings = {
+    target: plan.target,
+    operations,
+    variant: fixture.variant,
+    depth: fixture.depth,
+  };
+  const serial = await explore(plan, scenario, {
+    ...settings,
+    budget: fixture.budget,
+    parallel: fixture.serial,
+  });
+  const cut = await explore(plan, scenario, {
+    ...settings,
+    budget: fixture.cutBudget,
+    parallel: fixture.serial,
+  });
+  assert.deepStrictEqual([cut.candidates.length, cut.complete], [fixture.cutBudget, false]);
+  const beforeResume = calls;
+  const directory = temporary();
+  try {
+    const path = join(directory, "cut.json");
+    writeFileSync(path, pythonJson(cut.document(), "compact"));
+    const resumed = await explore(plan, scenario, {
+      ...settings,
+      budget: fixture.budget,
+      parallel: fixture.parallel,
+      resume: path,
+      manifest: { source: "continued" },
+    });
+    assert.equal(calls - beforeResume, 2 * plan.trials * (fixture.candidates - fixture.cutBudget));
+    assert.equal(pythonJson(resumed.document(), "compact"), pythonJson(serial.document(), "compact"));
+    assert.equal(resumed.candidates.length, fixture.candidates);
+
+    const completePath = join(directory, "complete.json");
+    writeFileSync(completePath, pythonJson(serial.document(), "compact"));
+    const beforeCompleteResume = calls;
+    const unchanged = await explore(plan, scenario, { ...settings, budget: fixture.budget, resume: completePath });
+    assert.equal(calls, beforeCompleteResume);
+    assert.equal(pythonJson(unchanged.document(), "compact"), pythonJson(serial.document(), "compact"));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("Search discards an in-flight superset only when its earlier finding commits", () => {
+  const plan = definition([{ operation: "get", kind: "fail", invocation: 10 }], [
+    { kind: "max", metric: "lost", limit: 0 },
+  ]);
+  const search = new Search(effects(plan, [], null));
+  const site = new Site("get", "agent", 1, "call", false);
+  const prefix = new Fault("get", "timeout", "agent", null, 1);
+  search.add([], [site]);
+  search.add([prefix], [site]);
+  const first = search.next() as Fault[];
+  const finding = search.next() as Fault[];
+  assert.equal(finding[0]?.kind, "timeout");
+  const superset = search.next() as Fault[];
+  assert.deepStrictEqual(superset.map((fault) => fault.kind), ["timeout", "fail"]);
+  search.commit(first, "passed");
+  search.commit(finding, "violation");
+  assert.equal(search.discardIfSuperset(superset), true);
+  assert.equal(search.superset, 1);
+});
+
 test("a failing control ends the search before any fault", async () => {
   const found = await probe(async () => ({ count: 2 }), [{ operation: "get", kind: "fail" }], [
     { kind: "max", metric: "count", limit: 1 },
@@ -780,11 +976,22 @@ test("a control that fails during the search is not a finding", async () => {
   assert.deepStrictEqual([found.verdict, found.findings], ["incomplete", []]);
 });
 
-for (const bad of [{ depth: 0 }, { depth: 17 }, { budget: 0 }, { budget: 10001 }, { depth: 1.5 }]) {
-  test(`depth and budget are bounded (${JSON.stringify(bad)})`, async () => {
+for (const bad of [
+  { depth: 0 },
+  { depth: 17 },
+  { budget: 0 },
+  { budget: 10001 },
+  { parallel: 0 },
+  { parallel: 65 },
+  { depth: 1.5 },
+]) {
+  test(`search settings are bounded (${JSON.stringify(bad)})`, async () => {
     await assert.rejects(search(SAFETY, "fixed", bad), (error: unknown) => {
       assert.ok(error instanceof ValidationError);
-      assert.match(error.message, /^(depth must be from 1 to 16|budget must be from 1 to 10000)$/);
+      assert.match(
+        error.message,
+        /^(depth must be from 1 to 16|budget must be from 1 to 10000|parallel must be from 1 to 64)$/,
+      );
       return true;
     });
   });

@@ -11,6 +11,7 @@ where it is stable and the calls it makes only sometimes are listed instead.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -51,6 +52,7 @@ CandidateVerdict = Literal["passed", "violation", "incomplete", "ineffective"]
 
 MAX_DEPTH = 16
 MAX_BUDGET = 10000
+MAX_PARALLEL = 64
 # The most a reader reads of a record: a perturb.dev/v3alpha1 record or
 # explore.json may take all of it, a v1 or v1alpha1 record 96 MiB (#74). A
 # v3alpha1 search stops before a candidate would take its compact
@@ -883,8 +885,12 @@ class _Search:
         self._alone = alone
         self._combined: set[frozenset[Fault]] = set()
         self._frontiers: deque[tuple[tuple[Fault, ...], Sequence[_Site]]] = deque()
-        self._proposals = self._propose()
+        self._proposals: Iterator[tuple[tuple[Fault, ...], frozenset[Fault]]] | None = (
+            None
+        )
+        self._exhausted = False
         self._seen: set[frozenset[Fault]] = set()
+        self._reserved: set[frozenset[Fault]] = set()
         self._found: list[frozenset[Fault]] = []
         self._fitting: set[frozenset[Fault]] = set()
         self._incompatible: set[frozenset[Fault]] = set()
@@ -895,6 +901,11 @@ class _Search:
 
     def add(self, prefix: tuple[Fault, ...], sites: Sequence[_Site]) -> None:
         self._frontiers.append((prefix, sites))
+        # A generator that observed an empty deque is exhausted permanently.
+        # A later passing in-flight result can add another frontier.
+        if self._exhausted:
+            self._proposals = None
+            self._exhausted = False
 
     def _propose(
         self,
@@ -933,22 +944,45 @@ class _Search:
 
     def next(self) -> tuple[Fault, ...] | None:
         """The next fault set to run, or None when no frontier has one."""
-        for proposal, covered in self._proposals:
+        while True:
+            if self._exhausted:
+                return None
+            if self._proposals is None:
+                self._proposals = self._propose()
+            try:
+                proposal, covered = next(self._proposals)
+            except StopIteration:
+                self._proposals = None
+                self._exhausted = True
+                return None
             key = frozenset(proposal)
             self._fitting.add(key)
-            if key in self._seen:
+            if key in self._seen or key in self._reserved:
                 continue
             if any(f <= covered for f in self._found):
                 self._superset.add(key)
+                self._seen.add(key)
                 continue
             self._covers.setdefault(key, covered)
+            self._reserved.add(key)
             return proposal
-        return None
 
     def ran(self, faults: tuple[Fault, ...], verdict: CandidateVerdict) -> None:
-        self._seen.add(frozenset(faults))
+        key = frozenset(faults)
+        self._reserved.discard(key)
+        self._seen.add(key)
         if verdict == "violation":
-            self._found.append(frozenset(faults))
+            self._found.append(key)
+
+    def discard(self, faults: tuple[Fault, ...]) -> bool:
+        """Discard a prefetched result superseded by an earlier finding."""
+        key = frozenset(faults)
+        if not any(f <= self._covers.get(key, key) for f in self._found):
+            return False
+        self._reserved.discard(key)
+        self._seen.add(key)
+        self._superset.add(key)
+        return True
 
     def drain(self, proposal: tuple[Fault, ...]) -> int:
         """The distinct fault sets still pending when the search ends with
@@ -979,7 +1013,88 @@ def _bounded(name: str, value: int, maximum: int) -> int:
         raise ValueError(f"{name} must be from 1 to {maximum}") from None
 
 
-async def explore(
+def validate_resume(
+    plan: Experiment,
+    *,
+    target: str,
+    variant: str,
+    registered: Registered | None,
+    depth: int,
+    budget: int,
+    alone: tuple[str, ...],
+    resume: Exploration,
+) -> None:
+    """Refuse a cut that cannot be continued without changing its meaning."""
+    if resume.boundary is None:
+        raise ValueError("Resume requires a verified v3 exploration boundary")
+    if resume.design.target != target:
+        raise ValueError("Resume target differs from the saved exploration")
+    if resume.variant != variant:
+        raise ValueError("Resume variant differs from the saved exploration")
+    if _ordered(replace(plan, hypothesis="redacted").definition()) != _ordered(
+        replace(resume.design, hypothesis="redacted").definition()
+    ):
+        raise ValueError("Resume design differs from the saved exploration")
+    if resume.registered != registered:
+        raise ValueError("Resume registrations differ from the saved exploration")
+    if depth != resume.depth:
+        raise ValueError("Resume depth differs from the saved exploration")
+    if budget < len(resume.candidates):
+        raise ValueError("Resume budget cannot be below the saved candidate count")
+    if tuple(alone) != resume.boundary.alone:
+        raise ValueError("Resume alone settings differ from the saved exploration")
+
+
+def _site_from_call(call: SearchedCall) -> _Site:
+    return _Site(
+        call.operation,
+        call.agent,
+        call.invocation,
+        call.capability,
+        call.committed,
+        call.concurrent,
+        frozenset(call.offers),
+        call.ordinal,
+        call.phase,
+    )
+
+
+def _restore_search(
+    exploration: Exploration,
+    effects: Sequence[_Effect],
+    alone: frozenset[str],
+) -> _Search:
+    """Replay the verified proposal prefix without running any saved candidate."""
+    assert exploration.boundary is not None
+    search = _Search(effects, alone)
+    calls: dict[int, list[SearchedCall]] = {}
+    for call in exploration.boundary.calls:
+        calls.setdefault(call.after, []).append(call)
+
+    def add_frontier(after: int, prefix: tuple[Fault, ...]) -> None:
+        sites = [_site_from_call(c) for c in calls.get(after, ())]
+        if sites:
+            search.add(prefix, sites)
+
+    if exploration.control == "passed":
+        add_frontier(0, ())
+    for number, candidate in enumerate(exploration.candidates, 1):
+        proposal = search.next()
+        if proposal != candidate.faults:
+            raise ValueError(
+                f"Saved candidate {number} is not the next proposal in its search"
+            )
+        search.ran(candidate.faults, candidate.verdict)
+        if (
+            candidate.verdict == "passed"
+            and len(candidate.faults) < exploration.depth
+            and not any(_lone(f, exploration.design, alone) for f in candidate.faults)
+        ):
+            add_frontier(number, candidate.faults)
+    return search
+
+
+async def _explore(
     plan: Experiment,
     scenario: Scenario,
     *,
@@ -988,6 +1103,8 @@ async def explore(
     variant: str = "custom",
     depth: int = 2,
     budget: int = 256,
+    parallel: int = 1,
+    _resume: Exploration | None = None,
     stop: Callable[[], bool] = lambda: False,
     evaluators: Mapping[str, Evaluator] | None = None,
     interventions: Mapping[str, Intervention] | None = None,
@@ -1023,10 +1140,17 @@ async def explore(
     ``alone``, such as a model an adapter observes, is tried only by itself:
     no candidate adds it to another fault and none that holds it is extended,
     so one search tries the model's faults alone and combines the tools'.
+    ``parallel`` runs 1 to 64 proposals concurrently and commits them in proposal
+    order. ``_resume`` must be a reader-verified exploration of the same design; its
+    candidates and frontiers are reused, not rerun.
     ``progress``, if given, is called with the number of candidates recorded
     after each one, as a command line reports how far a search got.
     """
-    provenance = {**_environment(), **check_manifest(manifest or {})}
+    provenance = (
+        dict(_resume.manifest)
+        if _resume is not None
+        else {**_environment(), **check_manifest(manifest or {})}
+    )
     if manifest and plan.api_version != V3:
         raise ValueError(f"Only a {V3} exploration records a manifest")
     lone = frozenset(label(name) for name in alone)
@@ -1041,6 +1165,7 @@ async def explore(
         )
     depth = _bounded("depth", depth, MAX_DEPTH)
     budget = _bounded("budget", budget, MAX_BUDGET)
+    parallel = _bounded("parallel", parallel, MAX_PARALLEL)
     if plan.sampling == "independent":
         raise ValueError(_SAMPLED)
     if plan.profile is not None:
@@ -1050,6 +1175,24 @@ async def explore(
             f"A search registers at most {MAX_KINDS} custom kinds, the most its "
             "record lists"
         )
+    kinds = tuple(sorted(interventions or {}))
+    stated = (
+        registrations(operations, interventions) if plan.api_version == V3 else None
+    )
+    resume = _resume
+    if resume is not None:
+        validate_resume(
+            plan,
+            target=target,
+            variant=variant,
+            registered=stated,
+            depth=depth,
+            budget=budget,
+            alone=tuple(sorted(lone)),
+            resume=resume,
+        )
+        if resume.complete:
+            return resume
 
     async def execute(
         design: Experiment, controls: bool = False
@@ -1072,26 +1215,36 @@ async def explore(
 
     # The definition's own treatments are not candidates, and one that ended
     # its run would keep the later controls from running (#54).
-    _, baseline, controls = await execute(plan, controls=True)
-    outcomes = {row.outcome for row, _ in controls}
-    control: Verdict = (
-        "violation"
-        if "Failed" in outcomes
-        else "passed"
-        if len(controls) == plan.trials and outcomes == {"Passed"}
-        else "incomplete"
-    )
-    kinds = tuple(sorted(interventions or {}))
-    stated = (
-        registrations(operations, interventions) if plan.api_version == V3 else None
-    )
+    if resume is None:
+        _, baseline, controls = await execute(plan, controls=True)
+        outcomes = {row.outcome for row, _ in controls}
+        control: Verdict = (
+            "violation"
+            if "Failed" in outcomes
+            else "passed"
+            if len(controls) == plan.trials and outcomes == {"Passed"}
+            else "incomplete"
+        )
+    else:
+        assert resume.boundary is not None
+        baseline = resume.baseline or resume.boundary.baseline
+        controls = [(row, {}) for row in baseline if row.arm == "control"]
+        control = resume.control
     # The phases of the registered kinds, which a perturb.dev/v3alpha1 search
     # uses to put a second effect on a call that its last one continued.
     phases = stated.kinds if stated is not None else None
-    search = _Search(_effects(plan, kinds, phases), lone)
-    varied: list[VariedCall] = []
-    calls: list[SearchedCall] = []
-    extended: list[Extension] = []
+    search = (
+        _Search(_effects(plan, kinds, phases), lone)
+        if resume is None
+        else _restore_search(resume, _effects(plan, kinds, phases), lone)
+    )
+    varied: list[VariedCall] = [] if resume is None else list(resume.varied)
+    calls: list[SearchedCall] = (
+        [] if resume is None else list(resume.boundary.calls)  # type: ignore[union-attr]
+    )
+    extended: list[Extension] = (
+        [] if resume is None else list(resume.boundary.extended)  # type: ignore[union-attr]
+    )
     v3, facts = plan.api_version == V3, bool(plan.facts)
 
     def frontier(
@@ -1135,13 +1288,13 @@ async def explore(
             search.add(prefix, every)
 
     blockers = _blockers(plan)
-    candidates: list[Candidate] = []
+    candidates: list[Candidate] = [] if resume is None else list(resume.candidates)
     complete = control == "passed"
     # The compact explore.json the search has recorded so far, with its counts
     # at their widest: a v3alpha1 search stops before a candidate would take it
     # past what a reader reads (#62).
-    used = 0
-    if v3:
+    used = _size(resume.document()) - 1 + _DIGITS if v3 and resume is not None else 0
+    if v3 and resume is None:
         empty = _boundary_of(
             baseline, (), (), (), _Search(()), 0, 0, 0, alone=tuple(sorted(lone))
         )
@@ -1159,82 +1312,129 @@ async def explore(
             manifest=provenance,
         )
         used = _size(skeleton.document()) - 1 + _DIGITS
-    if complete:
+    if complete and resume is None:
         every, found, others = frontier(0, controls)
         used += parts(found, others)
         extend((), every, found, others)
-    pending, sized = 0, False
-    while (faults := search.next()) is not None:
-        if len(candidates) >= budget or _killed() or stop():
+    budget_pending, stopped_pending, size_pending = 0, 0, 0
+    sized = False
+    while True:
+        if stop() or _killed():
+            if (faults := search.next()) is not None:
+                stopped_pending = search.drain(faults)
             complete = False
-            pending = search.drain(faults)
             break
-        outcome, rows, arms = await execute(replace(plan, faults=faults))
-        treatments = _treatments(rows, len(faults), blockers)
-        verdict: CandidateVerdict = (
-            "violation"
-            if treatments.failed
-            else "passed"
-            if outcome == "passed"
-            else "ineffective"
-            if _ineffective(rows, plan.trials)
-            else "incomplete"
-        )
-        issues = tuple(
-            dict.fromkeys(
-                i for row in rows if row.outcome != "Passed" for i in row.issues
-            )
-        )
-        candidate = Candidate(
-            faults,
-            verdict,
-            issues,
-            _evidence(verdict, rows, len(faults), blockers),
-            treatments,
-            _exposures(rows, len(faults)) if v3 else (),
-            _exposed(rows, len(faults)) if v3 else 0,
-        )
-        number = len(candidates) + 1
-        grows = (
-            verdict == "passed"
-            and len(faults) < depth
-            and not any(_lone(f, plan, lone) for f in faults)
-        )
-        every, found, others = (
-            frontier(number, [arm for arm in arms if arm[0].arm == "treatment"])
-            if grows
-            else ([], [], [])
-        )
-        later = (
-            Extension(number, tuple(row for row in rows if row.trial > 1))
-            if grows and v3 and plan.trials > 1
-            else None
-        )
-        if v3:
-            added = (
-                _size(_candidate(candidate, True, facts))
-                + (_size(number) if verdict == "violation" else 0)
-                + parts(found, others)
-                + (_size(_extension(later, facts)) if later else 0)
-            )
-            if used + added > RECORD_LIMIT:
-                # The candidate ran but is not recorded: it is the first of
-                # the sets the search leaves pending.
-                complete, sized = False, True
-                pending = search.drain(faults)
+        if len(candidates) >= budget:
+            if (faults := search.next()) is not None:
+                budget_pending = search.drain(faults)
+                if stop() or _killed():
+                    stopped_pending, budget_pending = budget_pending, 0
+                complete = False
+            break
+
+        batch: list[tuple[Fault, ...]] = []
+        while len(batch) < min(parallel, budget - len(candidates)):
+            if stop() or _killed():
                 break
-            used += added
-        candidates.append(candidate)
-        search.ran(faults, verdict)
-        if grows:
-            extend(faults, every, found, others)
-            if later is not None:
-                extended.append(later)
-        if progress is not None:
-            progress(len(candidates))
+            if (proposal := search.next()) is None:
+                break
+            batch.append(proposal)
+        if not batch:
+            if stop() or _killed():
+                if (faults := search.next()) is not None:
+                    stopped_pending = search.drain(faults)
+                complete = False
+            break
+
+        async def run_candidate(
+            faults: tuple[Fault, ...],
+        ) -> tuple[Verdict, tuple[Trial, ...], list[_Arm]]:
+            return await execute(replace(plan, faults=faults))
+
+        if parallel == 1:
+            outcomes = [await run_candidate(batch[0])]
+        else:
+            tasks = [asyncio.create_task(run_candidate(faults)) for faults in batch]
+            try:
+                outcomes = await asyncio.gather(*tasks)
+            except BaseException:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+
+        for batch_index, (faults, (outcome, rows, arms)) in enumerate(
+            zip(batch, outcomes, strict=True)
+        ):
+            if search.discard(faults):
+                continue
+            treatments = _treatments(rows, len(faults), blockers)
+            verdict: CandidateVerdict = (
+                "violation"
+                if treatments.failed
+                else "passed"
+                if outcome == "passed"
+                else "ineffective"
+                if _ineffective(rows, plan.trials)
+                else "incomplete"
+            )
+            issues = tuple(
+                dict.fromkeys(
+                    i for row in rows if row.outcome != "Passed" for i in row.issues
+                )
+            )
+            candidate = Candidate(
+                faults,
+                verdict,
+                issues,
+                _evidence(verdict, rows, len(faults), blockers),
+                treatments,
+                _exposures(rows, len(faults)) if v3 else (),
+                _exposed(rows, len(faults)) if v3 else 0,
+            )
+            number = len(candidates) + 1
+            grows = (
+                verdict == "passed"
+                and len(faults) < depth
+                and not any(_lone(f, plan, lone) for f in faults)
+            )
+            every, found, others = (
+                frontier(number, [arm for arm in arms if arm[0].arm == "treatment"])
+                if grows
+                else ([], [], [])
+            )
+            later = (
+                Extension(number, tuple(row for row in rows if row.trial > 1))
+                if grows and v3 and plan.trials > 1
+                else None
+            )
+            if v3:
+                added = (
+                    _size(_candidate(candidate, True, facts))
+                    + (_size(number) if verdict == "violation" else 0)
+                    + parts(found, others)
+                    + (_size(_extension(later, facts)) if later else 0)
+                )
+                if used + added > RECORD_LIMIT:
+                    size_pending = search.drain(faults) + len(batch) - batch_index - 1
+                    complete, sized = False, True
+                    break
+                used += added
+            candidates.append(candidate)
+            search.ran(faults, verdict)
+            if grows:
+                extend(faults, every, found, others)
+                if later is not None:
+                    extended.append(later)
+            if progress is not None:
+                progress(len(candidates))
+        if sized:
+            break
+        if stop() or _killed():
+            continue
     boundary = None
     if v3:
-        over = len(candidates) >= budget
         boundary = _boundary_of(
             baseline,
             tuple(extended),
@@ -1242,9 +1442,9 @@ async def explore(
             tuple(candidates),
             search,
             len(varied),
-            pending if over else 0,
-            0 if over or sized else pending,
-            pending if sized else 0,
+            budget_pending,
+            stopped_pending,
+            size_pending,
             alone=tuple(sorted(lone)),
         )
     return Exploration(
@@ -1261,6 +1461,9 @@ async def explore(
         stated,
         provenance if v3 else {},
     )
+
+
+explore = _explore
 
 
 def _boundary_of(

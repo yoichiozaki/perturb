@@ -43,12 +43,20 @@ from .engine import (
     Trial,
     Verdict,
     _cause,
+    registrations,
 )
 from .engine import run as _run
-from .exploration import MAX_BUDGET, MAX_DEPTH, Exploration, _bounded
-from .exploration import explore as _explore
+from .exploration import (
+    MAX_BUDGET,
+    MAX_DEPTH,
+    MAX_PARALLEL,
+    Exploration,
+    _bounded,
+    _explore,
+    validate_resume,
+)
 from .model import V3, Capability, Check, Experiment, Fault, check_manifest, label
-from .reporting import claim, report, report_exploration
+from .reporting import claim, read_exploration, report, report_exploration
 
 E = TypeVar("E")
 A = TypeVar("A")
@@ -1129,6 +1137,8 @@ class Harness(Generic[E, A]):
         *,
         budget: int = 256,
         depth: int = 2,
+        parallel: int = 1,
+        resume: str | Path | None = None,
         trials: int | None = None,
         variant: str = "custom",
         cases: Iterable[str] | None = None,
@@ -1167,6 +1177,10 @@ class Harness(Generic[E, A]):
             )
         depth = _bounded("depth", depth, MAX_DEPTH)
         budget = _bounded("budget", budget, MAX_BUDGET)
+        parallel = _bounded("parallel", parallel, MAX_PARALLEL)
+        if parallel > 1:
+            async with self._open() as environment:
+                self._fresh(environment, "env")
         variant = label(variant)
         labels = dict(check_manifest({**self.manifest, **(manifest or {})}))
         if prompt is None and not self.cases:
@@ -1185,6 +1199,12 @@ class Harness(Generic[E, A]):
                     f"The harness states no case {unknown[0]!r}; its cases are "
                     f"{', '.join(self.cases)}"
                 )
+        if (
+            resume is not None
+            and prompt is None
+            and len(chosen if chosen is not None else self.cases) != 1
+        ):
+            raise ValueError("Resume requires exactly one harness case")
         if minutes is not None and not (
             isinstance(minutes, int | float)
             and not isinstance(minutes, bool)
@@ -1207,6 +1227,18 @@ class Harness(Generic[E, A]):
 
         async def search(name: str, request: str, case: str | None) -> Search:
             plan = self._plan(faults, trials, name)
+            saved = None if resume is None else read_exploration(Path(resume))
+            if saved is not None:
+                validate_resume(
+                    plan,
+                    target=self.name,
+                    variant=variant,
+                    registered=registrations(operations, self._interventions or None),
+                    depth=depth,
+                    budget=budget,
+                    alone=tuple(sorted(capabilities.seams)),
+                    resume=saved,
+                )
             found = await _explore(
                 plan,
                 self._scenario(request),
@@ -1215,6 +1247,8 @@ class Harness(Generic[E, A]):
                 variant=variant,
                 depth=depth,
                 budget=budget,
+                parallel=parallel,
+                _resume=saved,
                 stop=stopped,
                 evaluators=self._evaluators(plan),
                 interventions=self._interventions or None,

@@ -49,6 +49,9 @@ namespace Perturb.Cli
         /// <summary>The scaffold <c>init --agent</c> writes.</summary>
         public string? Agent { get; init; }
 
+        /// <summary>The cut exploration <c>explore --resume</c> continues.</summary>
+        public string? Resume { get; init; }
+
         public int? Integer(string name) => Integers.TryGetValue(name, out int value) ? value : null;
     }
 
@@ -76,7 +79,8 @@ namespace Perturb.Cli
             ["compare-search"] = ["--out"],
             ["pool"] = ["--before", "--out", "--bound", "--confidence"],
             ["run"] = ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out"],
-            ["explore"] = ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest", "--alone"],
+            ["explore"] = ["--variant", "--depth", "--budget", "--parallel", "--resume", "--out", "--stop-file",
+                "--manifest", "--alone"],
             ["semantic run"] = ["--variant", "--out", "--stop-file"],
             ["semantic explore"] = ["--variant", "--out", "--stop-file", "--budget"],
             ["semantic verify"] = [],
@@ -92,8 +96,8 @@ namespace Perturb.Cli
         // The scaffolds the .NET command line writes.
         internal static readonly string[] Agents = ["plain", "extensions-ai"];
 
-        private static readonly string[] IntegerOptions = ["--seed", "--depth", "--budget", "--bound", "--confidence",
-            "--minutes"];
+        private static readonly string[] IntegerOptions = ["--seed", "--depth", "--budget", "--parallel", "--bound",
+            "--confidence", "--minutes"];
 
         // A negative number, which argparse reads as a value rather than an option (Python 3.11 to 3.13).
         [GeneratedRegex(@"\A(?:-[0-9]+|-[0-9]*\.[0-9]+)\z", RegexOptions.CultureInvariant)]
@@ -247,6 +251,7 @@ namespace Perturb.Cli
                 Cases = cases,
                 Baseline = values.GetValueOrDefault("--baseline"),
                 Agent = values.GetValueOrDefault("--agent"),
+                Resume = values.GetValueOrDefault("--resume"),
             };
         }
 

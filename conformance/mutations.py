@@ -205,6 +205,7 @@ ORACLE = "|".join(
         "HostTests",
         "BudgetTests",
         "ReconciledTests",
+        "ExploreTests",
         "ParallelTests",
         "UnchangedTests",
     )
@@ -9450,8 +9451,8 @@ TYPESCRIPT = [
     ("mcp.ts", "      if (session !== null) this.lost.add(session);\n", ""),
     (
         "mcp.ts",
-        "carrying(calling, () => this.dispatch(",
-        "carrying(new Calling(name), () => this.dispatch(",
+        "carrying(calling, () =>\n        this.dispatch(",
+        "carrying(new Calling(name), () =>\n        this.dispatch(",
     ),
     (
         "mcp.ts",
@@ -11844,6 +11845,47 @@ TYPESCRIPT = [
         "targets.ts",
         '    if (result.status === "rejected") throw result.reason;\n  }\n  return done.map(',
         "    void result;\n  }\n  return done.map(",
+    ),
+    # Parallel and resumed searches (#85 Part A): commit order stays tied to
+    # proposal order, limits and resume identity are enforced, and a superset
+    # is discarded only after its earlier candidate commits.
+    (
+        "exploration.ts",
+        "const results = await Promise.allSettled(pendingResults);\n"
+        "    if (failed) {\n"
+        "      if (settings.signal?.aborted) throw settings.signal.reason;\n"
+        "      throw failure;\n"
+        "    }\n"
+        "    for (let index = 0; index < batch.length; index += 1) {",
+        "const completionOrder: number[] = [];\n"
+        "    const results = await Promise.allSettled(\n"
+        "      pendingResults.map((pending, index) =>\n"
+        "        pending.then((result) => {\n"
+        "          completionOrder.push(index);\n"
+        "          return result;\n"
+        "        }),\n"
+        "      ),\n"
+        "    );\n"
+        "    if (failed) {\n"
+        "      if (settings.signal?.aborted) throw settings.signal.reason;\n"
+        "      throw failure;\n"
+        "    }\n"
+        "    for (const index of completionOrder) {",
+    ),
+    (
+        "exploration.ts",
+        'const parallel = bounded("parallel", options.parallel ?? 1, MAX_PARALLEL);',
+        'const parallel = bounded("parallel", options.parallel ?? 1, MAX_PARALLEL + 1);',
+    ),
+    (
+        "exploration.ts",
+        "if (variant !== resume.variant) {",
+        "if (variant !== resume.variant && false) {",
+    ),
+    (
+        "exploration.ts",
+        "if (search.discardIfSuperset(faults)) continue;",
+        "if (false) continue;",
     ),
 ]
 

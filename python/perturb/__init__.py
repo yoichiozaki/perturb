@@ -1,3 +1,4 @@
+from .api import explore
 from .engine import (
     Clock,
     Event,
@@ -27,7 +28,6 @@ from .exploration import (
     SearchedCall,
     Treatments,
     VariedCall,
-    explore,
 )
 from .harness import Harness, HarnessError, Search, Tool, Wiring, attach
 from .model import (

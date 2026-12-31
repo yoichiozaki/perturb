@@ -564,7 +564,7 @@ public sealed partial class Runner
         private readonly IReadOnlySet<string> alone;
         private readonly HashSet<string> combined = new(StringComparer.Ordinal);
         private readonly Queue<(Fault[] Prefix, IReadOnlyList<Site> Sites)> frontiers = new();
-        private readonly IEnumerator<(Fault[] Proposal, HashSet<Fault> Covered)> proposals;
+        private IEnumerator<(Fault[] Proposal, HashSet<Fault> Covered)>? current;
         private readonly HashSet<string> seen = new(StringComparer.Ordinal);
         private readonly List<HashSet<Fault>> found = [];
         private readonly HashSet<string> fitting = new(StringComparer.Ordinal);
@@ -577,43 +577,51 @@ public sealed partial class Runner
         {
             this.effects = effects;
             this.alone = alone ?? new HashSet<string>(StringComparer.Ordinal);
-            proposals = Propose().GetEnumerator();
         }
 
         public void Add(Fault[] prefix, IReadOnlyList<Site> sites) => frontiers.Enqueue((prefix, sites));
 
-        private IEnumerable<(Fault[] Proposal, HashSet<Fault> Covered)> Propose()
+        private IEnumerable<(Fault[] Proposal, HashSet<Fault> Covered)> Propose(
+            (Fault[] Prefix, IReadOnlyList<Site> Sites) frontier)
         {
-            while (frontiers.TryDequeue(out var frontier))
-            {
-                var covered = covers.GetValueOrDefault(Key(frontier.Prefix)) ?? new HashSet<Fault>(frontier.Prefix);
-                foreach (var site in frontier.Sites)
-                    foreach (var effect in effects)
+            var covered = covers.GetValueOrDefault(Key(frontier.Prefix)) ?? new HashSet<Fault>(frontier.Prefix);
+            foreach (var site in frontier.Sites)
+                foreach (var effect in effects)
+                {
+                    // A call that holds a continuing effect takes only an effect of a later phase (ADR 0066); the
+                    // phases are declared in their order.
+                    if (!effect.Matches(site) || (site.Phase is { } held && effect.Phase <= held)) continue;
+                    var fault = effect.At(site);
+                    Fault[] proposal = [.. frontier.Prefix, fault];
+                    if (!effect.Fits(site)) incompatible.Add(Key(proposal));
+                    else if (frontier.Prefix.Length > 0 && effect.Lone(site, alone)) combined.Add(Key(proposal));
+                    else
                     {
-                        // A call that holds a continuing effect takes only an effect of a later phase (ADR 0066); the
-                        // phases are declared in their order.
-                        if (!effect.Matches(site) || (site.Phase is { } held && effect.Phase <= held)) continue;
-                        var fault = effect.At(site);
-                        Fault[] proposal = [.. frontier.Prefix, fault];
-                        if (!effect.Fits(site)) incompatible.Add(Key(proposal));
-                        else if (frontier.Prefix.Length > 0 && effect.Lone(site, alone)) combined.Add(Key(proposal));
-                        else
-                        {
-                            HashSet<Fault> all = [.. covered, fault];
-                            if (effect.Lasts)
-                                all.Add(new Fault(site.Operation, effect.Kind, site.Agent, Invocation: site.Invocation));
-                            yield return (proposal, all);
-                        }
+                        HashSet<Fault> all = [.. covered, fault];
+                        if (effect.Lasts)
+                            all.Add(new Fault(site.Operation, effect.Kind, site.Agent, Invocation: site.Invocation));
+                        yield return (proposal, all);
                     }
-            }
+                }
         }
 
         /// <summary>The next fault set to run, or null when no frontier has one.</summary>
         public Fault[]? Next()
         {
-            while (proposals.MoveNext())
+            while (true)
             {
-                var (proposal, covered) = proposals.Current;
+                if (current is null)
+                {
+                    if (!frontiers.TryDequeue(out var frontier)) return null;
+                    current = Propose(frontier).GetEnumerator();
+                }
+                if (!current.MoveNext())
+                {
+                    current.Dispose();
+                    current = null;
+                    continue;
+                }
+                var (proposal, covered) = current.Current;
                 string key = Key(proposal);
                 fitting.Add(key);
                 if (seen.Contains(key)) continue;
@@ -623,9 +631,9 @@ public sealed partial class Runner
                     continue;
                 }
                 covers.TryAdd(key, covered);
+                seen.Add(key);
                 return proposal;
             }
-            return null;
         }
 
         public void Ran(Fault[] faults, string verdict)
@@ -634,11 +642,23 @@ public sealed partial class Runner
             if (verdict == "violation") found.Add([.. faults]);
         }
 
+        /// <summary>Whether a reserved proposal became a superset of a finding committed while it ran.</summary>
+        public bool BecameSuperset(Fault[] faults)
+        {
+            string key = Key(faults);
+            var covered = covers.GetValueOrDefault(key) ?? new HashSet<Fault>(faults);
+            if (!found.Any(f => f.IsSubsetOf(covered))) return false;
+            superset.Add(key);
+            return true;
+        }
+
         /// <summary>The distinct fault sets still pending when the search ends with <paramref name="proposal"/> in
         /// hand: it and every later proposal the discovered frontiers make.</summary>
-        public int Drain(Fault[] proposal)
+        public int Drain(Fault[] proposal, IEnumerable<Fault[]>? buffered = null)
         {
             var pending = new HashSet<string>(StringComparer.Ordinal) { Key(proposal) };
+            if (buffered is not null)
+                foreach (var later in buffered) pending.Add(Key(later));
             while (Next() is { } later) pending.Add(Key(later));
             return pending.Count;
         }
@@ -677,16 +697,20 @@ public sealed partial class Runner
     /// <param name="progress">
     /// Called with the number of candidates recorded after each one, as a command line reports how far a search got.
     /// </param>
+    /// <param name="parallel">The maximum proposals to run at once, from 1 to 64. It does not change the record.</param>
+    /// <param name="resume">A previously verified, cut v3 exploration to continue without rerunning its candidates.</param>
     public async Task<Exploration> ExploreAsync(Experiment experiment, string variant = "fixed", int depth = 2,
         int budget = 256, CancellationToken cancellationToken = default,
         IReadOnlyDictionary<string, string>? manifest = null, IEnumerable<string>? alone = null,
-        Action<int>? progress = null)
+        Action<int>? progress = null, int parallel = 1, Exploration? resume = null)
     {
-        var provenance = Provenance(manifest);
+        IReadOnlyDictionary<string, string> provenance = Provenance(manifest);
         if (depth is < 1 or > Exploration.MaxDepth)
             throw new ArgumentOutOfRangeException(nameof(depth), $"depth must be from 1 to {Exploration.MaxDepth}.");
         if (budget is < 1 or > Exploration.MaxBudget)
             throw new ArgumentOutOfRangeException(nameof(budget), $"budget must be from 1 to {Exploration.MaxBudget}.");
+        if (parallel is < 1 or > 64)
+            throw new ArgumentOutOfRangeException(nameof(parallel), "parallel must be from 1 to 64.");
         ArgumentNullException.ThrowIfNull(experiment);
         if (experiment.Sampling == "independent") throw new ArgumentException(Exploration.Sampled, nameof(experiment));
         if (experiment.Profile is not null) throw new ArgumentException(Exploration.Profiled, nameof(experiment));
@@ -706,25 +730,50 @@ public sealed partial class Runner
             throw new ArgumentException($"Operation '{unknown}' is tried alone but not registered.", nameof(alone));
         var single = lone.ToHashSet(StringComparer.Ordinal);
         var custom = handlers.Keys.ToHashSet(StringComparer.Ordinal);
-        // The definition's own treatments are not candidates, and one that ended its run would keep the later
-        // controls from running (#54).
-        var (_, controls) = await RunArmsAsync(experiment, controls: true).ConfigureAwait(false);
-        string control = controls.Any(a => a.Row.Outcome == "Failed") ? "violation"
-            : controls.Length == experiment.Trials && controls.All(a => a.Row.Outcome == "Passed") ? "passed"
-            : "incomplete";
-        string[] kinds = [.. handlers.Keys.Order(StringComparer.Ordinal)];
         bool v3 = experiment.ApiVersion == Experiment.V3;
+        if (resume is not null)
+        {
+            if (!v3) throw new ArgumentException($"Only a {Experiment.V3} exploration can be resumed.", nameof(resume));
+            resume = Exploration.Parse(Encoding.UTF8.GetBytes(resume.ToJson()));
+            if (!JsonElement.DeepEquals(experiment.Definition(redact: true), resume.Design.Definition(redact: true)))
+                throw new ArgumentException("The resume design differs from the requested design.", nameof(resume));
+            if (resume.Design.Target != experiment.Target)
+                throw new ArgumentException("The resume target differs from the requested target.", nameof(resume));
+            if (resume.Variant != variant)
+                throw new ArgumentException("The resume variant differs from the requested variant.", nameof(resume));
+            if (resume.Depth != depth)
+                throw new ArgumentException("The resume depth differs from the requested depth.", nameof(resume));
+            if (resume.Boundary is not { } savedBoundary
+                || !savedBoundary.Alone.SequenceEqual(lone, StringComparer.Ordinal))
+                throw new ArgumentException("The resume alone set differs from the requested alone set.", nameof(resume));
+            if (budget < resume.Candidates.Count)
+                throw new ArgumentException("The resume budget is below the saved candidate count.", nameof(budget));
+        }
+        string[] kinds = [.. handlers.Keys.Order(StringComparer.Ordinal)];
         var stated = v3 ? Registered.Of(target.Operations, handlers) : null;
+        if (resume is not null && !stated!.Equals(resume.Registered))
+            throw new ArgumentException("The resume registrations differ from the current registrations.", nameof(resume));
+        if (resume is { Complete: true } || resume is { Control: not "passed" })
+            return resume;
+        if (resume is not null) provenance = resume.Manifest;
         // The phases of the registered kinds, which a v3alpha1 search uses to put a second effect on a call that its
         // last one continued.
         var phases = stated?.Kinds;
+        // The definition's own treatments are not candidates, and one that ended its run would keep the later
+        // controls from running (#54). A verified resume already carries those controls.
+        var controls = resume is null
+            ? (await RunArmsAsync(experiment, controls: true).ConfigureAwait(false)).Arms
+            : [.. resume.Baseline.Select(row => new Arm(row, new Dictionary<int, CallFacts>()))];
+        string control = resume?.Control ?? (controls.Any(a => a.Row.Outcome == "Failed") ? "violation"
+            : controls.Length == experiment.Trials && controls.All(a => a.Row.Outcome == "Passed") ? "passed"
+            : "incomplete");
         var search = new Search(Effects(experiment, kinds, phases), single);
         var blockers = Blockers(experiment);
-        List<Candidate> candidates = [];
-        List<VariedCall> varied = [];
-        List<SearchedCall> calls = [];
-        List<Extension> extended = [];
-        var rows = controls.Select(a => a.Row).ToArray().AsReadOnly();
+        List<Candidate> candidates = resume is null ? [] : [.. resume.Candidates];
+        List<VariedCall> varied = resume is null ? [] : [.. resume.Varied];
+        List<SearchedCall> calls = resume?.Boundary is { } prior ? [.. prior.Calls] : [];
+        List<Extension> extended = resume?.Boundary is { } priorBoundary ? [.. priorBoundary.Extended] : [];
+        var rows = resume?.Baseline ?? controls.Select(a => a.Row).ToArray().AsReadOnly();
         bool complete = control == "passed";
         // The compact explore.json the search has recorded so far, with its counts at their widest: a v3alpha1 search
         // stops before a candidate would take it past what a reader reads (#62).
@@ -739,70 +788,125 @@ public sealed partial class Runner
             };
             used = PythonJson.Write(skeleton.ToJson(indented: false), PythonJson.Layout.Compact).Length + Digits;
         }
-        if (complete)
+        if (resume is null && complete)
         {
             var (every, found, others) = Frontier(0, controls);
             used += Parts(found, others);
             Extend([], every, found, others);
         }
+        else if (resume is not null)
+        {
+            AddSavedFrontier(0, []);
+            for (int index = 0; index < candidates.Count; index++)
+            {
+                var candidate = candidates[index];
+                var proposal = search.Next();
+                if (proposal is null || !proposal.SequenceEqual(candidate.Faults))
+                    throw new ArgumentException("The resume candidates do not replay in proposal order.", nameof(resume));
+                search.Ran(proposal, candidate.Verdict);
+                int after = index + 1;
+                if (Extends(candidate))
+                    AddSavedFrontier(after, candidate.Faults.ToArray());
+            }
+            used += Parts(calls.ToArray(), varied.ToArray());
+            for (int index = 0; index < candidates.Count; index++)
+            {
+                var candidate = candidates[index];
+                used += Exploration.SizeOf(w => Exploration.WriteCandidate(w, candidate, true));
+                if (candidate.Verdict == "violation")
+                    used += Exploration.SizeOf(w => w.WriteNumberValue(index + 1));
+            }
+            foreach (var item in extended)
+                used += Exploration.SizeOf(w => Exploration.WriteExtension(w, item));
+        }
         int pending = 0;
         bool sized = false;
-        while (search.Next() is { } faults)
+        while (search.Next() is { } first)
         {
             if (candidates.Count >= budget || Environment.GetEnvironmentVariable("PERTURB_STOP") == "1"
                 || stop?.Invoke() == true)
             {
                 complete = false;
-                pending = search.Drain(faults);
+                pending = search.Drain(first);
                 break;
             }
-            var design = experiment.Derive(faults, custom);
-            var (result, arms) = await RunArmsAsync(design).ConfigureAwait(false);
-            var treated = result.Results.Where(r => r.Arm == "treatment").ToArray();
-            var treatments = new Treatments(treated.Count(r => r.Outcome == "Passed"),
-                treated.Count(r => FailedTreatment(r, faults.Length, blockers)), treated.Count(r => Missed(r, faults.Length)));
-            string verdict = treatments.Failed > 0 ? "violation" : result.Verdict == "passed" ? "passed"
-                : Ineffective(result.Results, experiment.Trials) ? "ineffective" : "incomplete";
-            List<string> issues = [];
-            foreach (var issue in result.Results.Where(r => r.Outcome != "Passed").SelectMany(r => r.Issues))
-                if (!issues.Contains(issue)) issues.Add(issue);
-            var candidate = new Candidate(Array.AsReadOnly(faults), verdict, issues.AsReadOnly(),
-                Evidence(verdict, result.Results, faults.Length, blockers), treatments)
+            int capacity = Math.Min(parallel, budget - candidates.Count);
+            List<Fault[]> batch = [first];
+            while (batch.Count < capacity && search.Next() is { } lookahead)
+                batch.Add(lookahead);
+            (Fault[] Faults, Candidate Candidate, Run Result, Arm[] Arms)[] completed;
+            if (parallel == 1)
             {
-                Exposures = v3 ? Exposures(treated, faults.Length) : [],
-                Exposed = v3 ? Exposed(treated, faults.Length) : 0,
-            };
-            int number = candidates.Count + 1;
-            bool grows = verdict == "passed" && faults.Length < depth && !faults.Any(f => Lone(f, experiment, single));
-            var (every, found, others) = grows ? Frontier(number, [.. arms.Where(a => a.Row.Arm == "treatment")])
-                : ([], [], []);
-            var later = grows && v3 && experiment.Trials > 1
-                ? new Extension(number, result.Results.Where(r => r.Trial > 1).ToArray().AsReadOnly())
-                : null;
-            if (v3)
+                completed = [await RunCandidateAsync(first, cancellationToken).ConfigureAwait(false)];
+            }
+            else
             {
-                long added = Exploration.SizeOf(w => Exploration.WriteCandidate(w, candidate, true))
-                    + (verdict == "violation" ? Exploration.SizeOf(w => w.WriteNumberValue(number)) : 0)
-                    + Parts(found, others)
-                    + (later is { } x ? Exploration.SizeOf(w => Exploration.WriteExtension(w, x)) : 0);
-                if (used + added > limit)
+                using var batchCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                var tasks = batch.Select(faults => Task.Run(
+                    () => RunCandidateAsync(faults, batchCancellation.Token), batchCancellation.Token)).ToArray();
+                foreach (var task in tasks)
+                    _ = task.ContinueWith(_ =>
+                    {
+                        try { batchCancellation.Cancel(); }
+                        catch (AggregateException) { }
+                    }, CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default);
+                try
                 {
-                    // The candidate ran but is not recorded: it is the first of the sets the search leaves pending.
-                    complete = false;
-                    sized = true;
-                    pending = search.Drain(faults);
-                    break;
+                    completed = await Task.WhenAll(tasks).ConfigureAwait(false);
                 }
-                used += added;
+                catch
+                {
+                    try { batchCancellation.Cancel(); }
+                    catch (AggregateException) { }
+                    try { await Task.WhenAll(tasks).ConfigureAwait(false); }
+                    catch (Exception) { }
+                    throw;
+                }
             }
-            candidates.Add(candidate);
-            search.Ran(faults, verdict);
-            if (grows)
+            bool sizeEnded = false;
+            for (int index = 0; index < completed.Length; index++)
             {
-                Extend(faults, every, found, others);
-                if (later is not null) extended.Add(later);
+                var work = completed[index];
+                if (search.BecameSuperset(work.Faults)) continue;
+                var candidate = work.Candidate;
+                int number = candidates.Count + 1;
+                bool grows = candidate.Verdict == "passed" && work.Faults.Length < depth
+                    && !work.Faults.Any(f => Lone(f, experiment, single));
+                var (every, found, others) = grows
+                    ? Frontier(number, [.. work.Arms.Where(a => a.Row.Arm == "treatment")])
+                    : ([], [], []);
+                var later = grows && v3 && experiment.Trials > 1
+                    ? new Extension(number, work.Result.Results.Where(r => r.Trial > 1).ToArray().AsReadOnly())
+                    : null;
+                if (v3)
+                {
+                    long added = Exploration.SizeOf(w => Exploration.WriteCandidate(w, candidate, true))
+                        + (candidate.Verdict == "violation" ? Exploration.SizeOf(w => w.WriteNumberValue(number)) : 0)
+                        + Parts(found, others)
+                        + (later is { } x ? Exploration.SizeOf(w => Exploration.WriteExtension(w, x)) : 0);
+                    if (used + added > limit)
+                    {
+                        // A candidate ran but is not recorded: it and the buffered proposals remain pending.
+                        complete = false;
+                        sized = true;
+                        pending = search.Drain(work.Faults, batch.Skip(index + 1));
+                        sizeEnded = true;
+                        break;
+                    }
+                    used += added;
+                }
+                candidates.Add(candidate);
+                search.Ran(work.Faults, candidate.Verdict);
+                if (grows)
+                {
+                    Extend(work.Faults, every, found, others);
+                    if (later is not null) extended.Add(later);
+                }
+                progress?.Invoke(candidates.Count);
             }
-            progress?.Invoke(candidates.Count);
+            if (sizeEnded) break;
         }
         bool over = candidates.Count >= budget;
         return new Exploration(experiment, variant, depth, budget, control, candidates.AsReadOnly(), complete,
@@ -817,12 +921,40 @@ public sealed partial class Runner
             Manifest = v3 ? provenance : FrozenDictionary<string, string>.Empty,
         };
 
-        async Task<(Run Result, Arm[] Arms)> RunArmsAsync(Experiment design, bool controls = false)
+        async Task<(Run Result, Arm[] Arms)> RunArmsAsync(Experiment design, bool controls = false,
+            CancellationToken? token = null)
         {
             List<IReadOnlyDictionary<int, CallFacts>> facts = [];
-            var result = await RunCoreAsync(design, variant, null, facts, cancellationToken, controls)
+            var result = await RunCoreAsync(design, variant, null, facts, token ?? cancellationToken, controls)
                 .ConfigureAwait(false);
             return (result, [.. result.Results.Zip(facts, (row, calls) => new Arm(row, calls))]);
+        }
+
+        async Task<(Fault[] Faults, Candidate Candidate, Run Result, Arm[] Arms)> RunCandidateAsync(
+            Fault[] faults, CancellationToken token)
+        {
+            var design = experiment.Derive(faults, custom);
+            var (result, arms) = await RunArmsAsync(design, token: token).ConfigureAwait(false);
+            if (parallel > 1
+                && result.Results.FirstOrDefault(r => r.Outcome == "Infrastructure Error" && r.Error is not null)?.Error
+                    is { } error)
+                throw error;
+            var treated = result.Results.Where(r => r.Arm == "treatment").ToArray();
+            var treatments = new Treatments(treated.Count(r => r.Outcome == "Passed"),
+                treated.Count(r => FailedTreatment(r, faults.Length, blockers)),
+                treated.Count(r => Missed(r, faults.Length)));
+            string verdict = treatments.Failed > 0 ? "violation" : result.Verdict == "passed" ? "passed"
+                : Ineffective(result.Results, experiment.Trials) ? "ineffective" : "incomplete";
+            List<string> issues = [];
+            foreach (var issue in result.Results.Where(r => r.Outcome != "Passed").SelectMany(r => r.Issues))
+                if (!issues.Contains(issue)) issues.Add(issue);
+            var candidate = new Candidate(Array.AsReadOnly(faults), verdict, issues.AsReadOnly(),
+                Evidence(verdict, result.Results, faults.Length, blockers), treatments)
+            {
+                Exposures = v3 ? Exposures(treated, faults.Length) : [],
+                Exposed = v3 ? Exposed(treated, faults.Length) : 0,
+            };
+            return (faults, candidate, result, arms);
         }
 
         (List<Site> Every, SearchedCall[] Found, VariedCall[] Others) Frontier(int after, IReadOnlyList<Arm> arms)
@@ -844,6 +976,17 @@ public sealed partial class Runner
             varied.AddRange(others);
             calls.AddRange(found);
             if (every.Count > 0) search.Add(prefix, every);
+        }
+
+        bool Extends(Candidate candidate) => candidate.Verdict == "passed" && candidate.Faults.Count < depth
+            && !candidate.Faults.Any(f => Lone(f, experiment, single));
+
+        void AddSavedFrontier(int after, Fault[] prefix)
+        {
+            var sites = resume!.Boundary!.Calls.Where(c => c.After == after)
+                .Select(c => new Site(c.Operation, c.Agent, c.Invocation, c.Capability, c.Committed, c.Concurrent,
+                    c.Offers.ToHashSet(StringComparer.Ordinal), c.Ordinal, c.Phase)).ToArray();
+            if (sites.Length > 0) search.Add(prefix, sites);
         }
     }
 

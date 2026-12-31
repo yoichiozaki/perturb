@@ -1,0 +1,12 @@
+{
+  "plan": "experiments/budget/search-down.json",
+  "v1Plan": "experiments/explore/refund.json",
+  "variant": "fixed",
+  "depth": 3,
+  "cutBudget": 20,
+  "budget": 256,
+  "serial": 1,
+  "parallel": 8,
+  "candidates": 21,
+  "invalidParallel": ["0", "65", "-1", "1.5", "true"]
+}

@@ -12,8 +12,16 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any, TypeVar
 
-from .engine import Intervention, _assurance, _assurance_text, _required, phase_of, run
-from .exploration import Exploration, _exact, explore
+from .api import explore
+from .engine import (
+    Intervention,
+    _assurance,
+    _assurance_text,
+    _required,
+    phase_of,
+    run,
+)
+from .exploration import Exploration, _exact
 from .model import (
     LEGACY,
     SDK_VERSION,
@@ -318,6 +326,21 @@ def main() -> int:
         help="run at most N candidates (1 to 10000)",
     )
     exploring.add_argument(
+        "--parallel",
+        action=_Once,
+        type=_strict_int,
+        default=1,
+        metavar="N",
+        help="run proposals concurrently (1 to 64), committing in proposal order",
+    )
+    exploring.add_argument(
+        "--resume",
+        action=_Once,
+        type=Path,
+        metavar="PATH",
+        help="continue a reader-verified, incomplete explore.json",
+    )
+    exploring.add_argument(
         "--out", action=_Once, type=Path, default=Path("perturb-explore")
     )
     exploring.add_argument(
@@ -365,8 +388,8 @@ def main() -> int:
         if args.command == "semantic":
             return _semantic(args)
         if args.command == "explore":
-            manifest = check_manifest(dict(_pair(item) for item in args.manifest))
             claim(args.out, "exploration")
+            manifest = check_manifest(dict(_pair(item) for item in args.manifest))
             plan, hosted = _definition(args.path)
             workload, ops = builtin(plan.target, args.variant)
             found = _cooperatively(
@@ -378,6 +401,8 @@ def main() -> int:
                     variant=args.variant,
                     depth=args.depth,
                     budget=args.budget,
+                    parallel=args.parallel,
+                    resume=args.resume,
                     stop=stop,
                     interventions=hosted,
                     manifest=manifest,

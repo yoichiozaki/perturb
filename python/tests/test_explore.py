@@ -15,7 +15,7 @@ from perturb import (
     explore,
     run,
 )
-from perturb.reporting import exit_code, report_exploration
+from perturb.reporting import exit_code, read_exploration, report_exploration
 from perturb.scenarios import builtin
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,6 +23,7 @@ SAFETY = Experiment.load(ROOT / "experiments/explore/refund.json")
 ORDERS = Experiment.load(ROOT / "experiments/explore/cart.json")
 # The exploration of the varying agent below; the .NET tests compare theirs to it.
 VARIED = ROOT / "conformance/explore-varied.json"
+PARALLEL_SEARCH = ROOT / "conformance/parallel-search.json"
 
 
 def test_changed_requires_observation_even_for_a_failed_treatment():
@@ -753,3 +754,251 @@ def test_exploration_lazy_frontier_bounds_work_and_documents_incomplete_prefix()
         False,
         "incomplete",
     )
+
+
+@pytest.mark.parametrize("parallel", [0, 65, -1, 1.5, True])
+def test_parallel_must_be_an_integer_from_one_to_sixty_four(parallel):
+    async def scenario(s):
+        return {"count": 0}
+
+    with pytest.raises(ValueError, match="parallel must be from 1 to 64"):
+        probe(
+            scenario,
+            (Fault("get", "fail"),),
+            (Check("max", "count", 0),),
+            parallel=parallel,
+        )
+
+
+def test_parallel_overlaps_candidates_but_commits_in_proposal_order():
+    async def scenario(s):
+        nonlocal active, overlap
+        try:
+            await s.read("get", lambda: asyncio.sleep(0, "ok"))
+        except Injected as injected:
+            active += 1
+            overlap = max(overlap, active)
+            await asyncio.sleep(0.05 if injected.kind == "fail" else 0.001)
+            completed.append(injected.kind)
+            active -= 1
+        return {"count": 0}
+
+    active, overlap = 0, 0
+    completed: list[str] = []
+    found = probe(
+        scenario,
+        (Fault("get", "fail"),),
+        (Check("max", "count", 0),),
+        depth=1,
+        parallel=2,
+    )
+    assert overlap == 2
+    assert completed == ["timeout", "fail"]
+    assert [candidate.faults[0].kind for candidate in found.candidates] == [
+        "fail",
+        "timeout",
+    ]
+
+
+def test_parallel_awaits_cancelled_siblings_after_candidate_error(monkeypatch):
+    import perturb.exploration as implementation
+
+    original = implementation._run
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def failing_run(design, *args, **kwargs):
+        if kwargs.get("controls"):
+            return await original(design, *args, **kwargs)
+        if design.faults[0].kind == "fail":
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+        await started.wait()
+        raise RuntimeError("candidate worker failed")
+
+    monkeypatch.setattr(implementation, "_run", failing_run)
+
+    async def scenario(s):
+        await s.read("get", lambda: asyncio.sleep(0, "ok"))
+        return {"count": 0}
+
+    with pytest.raises(RuntimeError, match="candidate worker failed"):
+        probe(
+            scenario,
+            (Fault("get", "fail"),),
+            (Check("max", "count", 0),),
+            depth=1,
+            parallel=2,
+        )
+    assert cancelled.is_set()
+
+
+def test_parallel_revives_a_frontier_after_the_proposal_iterator_is_exhausted():
+    async def scenario(s):
+        for _ in range(2):
+            try:
+                await s.read("get", lambda: asyncio.sleep(0, "ok"))
+            except Injected:
+                pass
+        return {"count": 0}
+
+    found = probe(
+        scenario,
+        (Fault("get", "fail"),),
+        (Check("max", "count", 0),),
+        depth=2,
+        parallel=64,
+    )
+    assert found.complete
+    assert any(len(candidate.faults) == 2 for candidate in found.candidates)
+
+
+def test_parallel_discards_a_prefetched_superset_at_commit_time():
+    async def scenario(s):
+        ledger: set[str] = set()
+
+        async def first_write():
+            ledger.add("first")
+            return Receipt(len(ledger), True)
+
+        async def second_write():
+            ledger.add(f"second-{len(ledger)}")
+            return Receipt(len(ledger), True)
+
+        try:
+            await s.write("post", first_write)
+        except Injected:
+            try:
+                await s.write("post", first_write)
+            except Injected:
+                pass
+        try:
+            await s.write("post", second_write)
+        except Injected:
+            try:
+                await s.write("post", second_write)
+            except Injected:
+                pass
+        return {"posts": len(ledger)}
+
+    plan = Experiment(
+        "commit-superset",
+        "probe",
+        "The second write is not duplicated after a lost reply.",
+        (Fault("post", "fail"),),
+        (Check("max", "posts", 2),),
+        api_version="perturb.dev/v3alpha1",
+    )
+    found = asyncio.run(
+        explore(
+            plan,
+            scenario,
+            target="probe",
+            operations={"post": "write"},
+            depth=2,
+            budget=64,
+            parallel=5,
+        )
+    )
+    assert found.verdict == "violation"
+    assert found.boundary is not None and found.boundary.superset >= 1
+    assert any(
+        c.faults == (Fault("post", "response_loss", invocation=2),)
+        for c in found.candidates
+        if c.verdict == "violation"
+    )
+    assert not any(
+        {f.kind for f in c.faults} == {"fail", "response_loss"}
+        and any(f.invocation == 1 and f.kind == "fail" for f in c.faults)
+        and any(f.invocation == 2 and f.kind == "response_loss" for f in c.faults)
+        for c in found.candidates
+    )
+
+
+def test_verified_parallel_resume_reuses_recorded_candidates_and_matches_bytes(
+    tmp_path,
+):
+    vector = json.loads(PARALLEL_SEARCH.read_text(encoding="utf-8"))
+    plan = Experiment.load(ROOT / vector["plan"])
+    workload, operations = builtin(plan.target, vector["variant"])
+    calls = [0]
+
+    def counted(scenario):
+        async def run(s):
+            calls[0] += 1
+            return await scenario(s)
+
+        return run
+
+    cut = asyncio.run(
+        explore(
+            plan,
+            counted(workload),
+            target=plan.target,
+            operations=operations,
+            variant=vector["variant"],
+            depth=vector["depth"],
+            budget=vector["cutBudget"],
+            parallel=vector["serial"],
+        )
+    )
+    assert len(cut.candidates) == vector["cutBudget"]
+    cut_path = tmp_path / "cut" / "explore.json"
+    report_exploration(cut, cut_path.parent)
+    assert len(read_exploration(cut_path).candidates) == vector["cutBudget"]
+
+    before_resume = calls[0]
+    with pytest.raises(ValueError, match="variant differs"):
+        asyncio.run(
+            explore(
+                plan,
+                counted(workload),
+                target=plan.target,
+                operations=operations,
+                variant="broken",
+                depth=vector["depth"],
+                budget=vector["budget"],
+                resume=cut_path,
+            )
+        )
+    assert calls[0] == before_resume
+
+    resumed = asyncio.run(
+        explore(
+            plan,
+            counted(workload),
+            target=plan.target,
+            operations=operations,
+            variant=vector["variant"],
+            depth=vector["depth"],
+            budget=vector["budget"],
+            parallel=vector["parallel"],
+            resume=cut_path,
+        )
+    )
+    assert len(resumed.candidates) == vector["candidates"]
+    assert calls[0] - before_resume == (
+        vector["candidates"] - vector["cutBudget"]
+    ) * 2 * plan.trials
+
+    serial = asyncio.run(
+        explore(
+            plan,
+            workload,
+            target=plan.target,
+            operations=operations,
+            variant=vector["variant"],
+            depth=vector["depth"],
+            budget=vector["budget"],
+            parallel=vector["serial"],
+        )
+    )
+    assert len(serial.candidates) == vector["candidates"]
+    report_exploration(resumed, tmp_path / "resumed")
+    report_exploration(serial, tmp_path / "serial")
+    assert (tmp_path / "resumed" / "explore.json").read_bytes() == (
+        tmp_path / "serial" / "explore.json"
+    ).read_bytes()

@@ -1,5 +1,8 @@
+using System.Collections.Concurrent;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Perturb.Cli;
 using Xunit;
 
 namespace Perturb.Tests;
@@ -35,6 +38,9 @@ public sealed class ExploreTests
     private static Experiment Plan(Check check, params Fault[] faults) =>
         Experiment.Create("probe", "probe", "Explore the probe.", faults, [check]);
 
+    private static Experiment PlanV3(Check check, params Fault[] faults) =>
+        Experiment.Create("probe", "probe", "Explore the probe.", faults, [check], apiVersion: Experiment.V3);
+
     private static IReadOnlyDictionary<string, int> Count(string metric, int value) =>
         new Dictionary<string, int> { [metric] = value };
 
@@ -42,6 +48,130 @@ public sealed class ExploreTests
         [c.Verdict, .. c.Faults.Select(f => $"{f.Kind} {f.Operation} {f.Invocation}")];
 
     private static Task<string> Ok(CancellationToken _) => Task.FromResult("ok");
+
+    [Fact]
+    public async Task ParallelCandidatesMayFinishOutOfOrderButCommitInProposalOrder()
+    {
+        var failStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completed = new ConcurrentQueue<string>();
+        var runner = Probe(async trial =>
+        {
+            try { await trial.ReadAsync("get", Ok); }
+            catch (InjectedFault fault) when (trial.Arm == "treatment")
+            {
+                if (fault.Kind == "fail")
+                {
+                    failStarted.TrySetResult();
+                    await releaseFail.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    completed.Enqueue(fault.Kind);
+                }
+                else if (fault.Kind == "timeout")
+                {
+                    await failStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    completed.Enqueue(fault.Kind);
+                    releaseFail.TrySetResult();
+                }
+                else throw;
+            }
+            return Count("count", 0);
+        });
+        var result = await runner.ExploreAsync(
+            Plan(new Check("max", "count", 0), new Fault("get", "fail")), "custom", depth: 1, budget: 2, parallel: 2);
+
+        Assert.Equal(["timeout", "fail"], completed);
+        Assert.Equal(["fail", "timeout"], result.Candidates.Select(c => c.Faults[0].Kind));
+    }
+
+    [Fact]
+    public async Task SharedParallelSearchFixtureMatchesCliSerialAndResume()
+    {
+        var vector = JsonNode.Parse(File.ReadAllText(Conformance("parallel-search.json")))!;
+        string planPath = Repository(vector["plan"]!.GetValue<string>().Split('/'));
+        string variant = vector["variant"]!.GetValue<string>();
+        string depth = vector["depth"]!.GetValue<int>().ToString(System.Globalization.CultureInfo.InvariantCulture);
+        string budget = vector["budget"]!.GetValue<int>().ToString(System.Globalization.CultureInfo.InvariantCulture);
+        string cutBudget = vector["cutBudget"]!.GetValue<int>().ToString(System.Globalization.CultureInfo.InvariantCulture);
+        string root = Path.Combine(AppContext.BaseDirectory, $"parallel-search-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            string serial = Path.Combine(root, "serial"), parallel = Path.Combine(root, "parallel");
+            string cut = Path.Combine(root, "cut"), resumed = Path.Combine(root, "resumed");
+            Assert.Equal(0, await Commands.ExecuteAsync(
+                ["explore", planPath, "--variant", variant, "--depth", depth, "--budget", budget,
+                    "--parallel", vector["serial"]!.GetValue<int>().ToString(), "--out", serial]));
+            Assert.Equal(0, await Commands.ExecuteAsync(
+                ["explore", planPath, "--variant", variant, "--depth", depth, "--budget", budget,
+                    "--parallel", vector["parallel"]!.GetValue<int>().ToString(), "--out", parallel]));
+            Assert.Equal(vector["candidates"]!.GetValue<int>(),
+                Exploration.Parse(File.ReadAllBytes(Path.Combine(serial, "explore.json"))).Candidates.Count);
+            Assert.Equal(File.ReadAllBytes(Path.Combine(serial, "explore.json")),
+                File.ReadAllBytes(Path.Combine(parallel, "explore.json")));
+
+            Assert.Equal(3, await Commands.ExecuteAsync(
+                ["explore", planPath, "--variant", variant, "--depth", depth, "--budget", cutBudget,
+                    "--parallel", vector["parallel"]!.GetValue<int>().ToString(), "--out", cut]));
+            var partial = Exploration.Parse(File.ReadAllBytes(Path.Combine(cut, "explore.json")));
+            Assert.Equal(20, partial.Candidates.Count);
+            Assert.False(partial.Complete);
+            Assert.Equal(0, await Commands.ExecuteAsync(
+                ["explore", planPath, "--variant", variant, "--depth", depth, "--parallel",
+                    vector["parallel"]!.GetValue<int>().ToString(), "--resume",
+                    Path.Combine(cut, "explore.json"), "--out", resumed]));
+            Assert.Equal(File.ReadAllBytes(Path.Combine(serial, "explore.json")),
+                File.ReadAllBytes(Path.Combine(resumed, "explore.json")));
+
+            foreach (string invalid in vector["invalidParallel"]!.AsArray().Select(v => v!.GetValue<string>()))
+            {
+                string rejected = Path.Combine(root, $"invalid-{invalid}");
+                Assert.Equal(2, await Commands.ExecuteAsync(
+                    ["explore", planPath, "--parallel", invalid, "--out", rejected]));
+                Assert.False(Directory.Exists(rejected));
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ResumeReplaysANonemptyCutWithoutRerunningSavedCandidates()
+    {
+        int executions = 0;
+        var runner = Probe(async trial =>
+        {
+            Interlocked.Increment(ref executions);
+            await trial.ReadAsync("get", Ok);
+            await trial.ReadAsync("backup", Ok);
+            return Count("count", 0);
+        });
+        var plan = PlanV3(new Check("max", "count", 0), new Fault("get", "fail"));
+        var cut = await runner.ExploreAsync(plan, "custom", depth: 1, budget: 2);
+        Assert.Equal(2, cut.Candidates.Count);
+        Assert.False(cut.Complete);
+        Assert.Equal(5, executions);
+        var saved = Exploration.Parse(Encoding.UTF8.GetBytes(cut.ToJson()));
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            runner.ExploreAsync(plan, "broken", depth: 1, budget: 4, resume: saved));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            runner.ExploreAsync(plan, "custom", depth: 2, budget: 4, resume: saved));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            runner.ExploreAsync(plan, "custom", depth: 1, budget: 1, resume: saved));
+        Assert.Equal(5, executions);
+
+        var resumed = await runner.ExploreAsync(plan, "custom", depth: 1, budget: 4, parallel: 2, resume: saved);
+        Assert.Equal(9, executions);
+        var uninterrupted = await runner.ExploreAsync(plan, "custom", depth: 1, budget: 4);
+        Assert.Equal(uninterrupted.ToJson(), resumed.ToJson());
+
+        int beforeCompleteResume = executions;
+        var complete = await runner.ExploreAsync(plan, "custom", depth: 1, budget: 4, resume: uninterrupted);
+        Assert.Equal(uninterrupted.ToJson(), complete.ToJson());
+        Assert.Equal(beforeCompleteResume, executions);
+    }
 
     [Fact]
     public async Task ChangedRequiresObservationEvenForAFailedTreatment()

@@ -602,6 +602,70 @@ describe("the perturb command line", () => {
     }
   });
 
+  test("parallel explore and verified resume write the serial candidate order", () => {
+    const vector = JSON.parse(readFileSync(join(ROOT, "conformance/parallel-search.json"), "utf8")) as {
+      plan: string;
+      variant: string;
+      depth: number;
+      cutBudget: number;
+      budget: number;
+      serial: number;
+      parallel: number;
+      candidates: number;
+      invalidParallel: string[];
+    };
+    const serial = join(SCRATCH, "parallel-serial");
+    const workers = join(SCRATCH, "parallel-workers");
+    const cut = join(SCRATCH, "parallel-cut");
+    const resumed = join(SCRATCH, "parallel-resumed");
+    const common = ["--variant", vector.variant, "--depth", String(vector.depth)];
+    assert.equal(
+      perturb("explore", vector.plan, ...common, "--budget", String(vector.budget), "--parallel", String(vector.serial), "--out", serial).code,
+      0,
+    );
+    assert.equal(
+      perturb("explore", vector.plan, ...common, "--budget", String(vector.budget), "--parallel", String(vector.parallel), "--out", workers).code,
+      0,
+    );
+    const serialBytes = readFileSync(join(serial, "explore.json"));
+    assert.deepEqual(readFileSync(join(workers, "explore.json")), serialBytes);
+    assert.equal(JSON.parse(serialBytes.toString("utf8")).candidates.length, vector.candidates);
+
+    assert.equal(
+      perturb("explore", vector.plan, ...common, "--budget", String(vector.cutBudget), "--parallel", String(vector.serial), "--out", cut).code,
+      3,
+    );
+    // The default candidate budget remains 256; resume does not inherit 20.
+    assert.equal(
+      perturb("explore", vector.plan, ...common, "--parallel", String(vector.parallel), "--resume", join(cut, "explore.json"), "--out", resumed).code,
+      0,
+    );
+    assert.deepEqual(readFileSync(join(resumed, "explore.json")), serialBytes);
+
+    const mismatch = join(SCRATCH, "parallel-mismatch");
+    assert.equal(
+      perturb("explore", vector.plan, "--variant", "broken", "--resume", join(cut, "explore.json"), "--out", mismatch).code,
+      2,
+    );
+    assert.ok(!existsSync(mismatch));
+
+    const forged = join(SCRATCH, "parallel-forged.json");
+    const document = JSON.parse(readFileSync(join(cut, "explore.json"), "utf8")) as {
+      candidates: { verdict: string }[];
+    };
+    (document.candidates[0] as { verdict: string }).verdict = "violation";
+    writeFileSync(forged, JSON.stringify(document));
+    const refused = join(SCRATCH, "parallel-forged-output");
+    assert.equal(perturb("explore", vector.plan, ...common, "--resume", forged, "--out", refused).code, 2);
+    assert.ok(!existsSync(refused));
+
+    for (const value of vector.invalidParallel) {
+      const out = join(SCRATCH, `parallel-invalid-${value}`);
+      assert.equal(perturb("explore", vector.plan, "--parallel", value, "--out", out).code, 2, value);
+      assert.ok(!existsSync(out), value);
+    }
+  });
+
   test("explore says when the size of explore.json ended the search", () => {
     // A preload lowers the size limit of this process's search, which 128 MiB
     // of record would otherwise take (#62).

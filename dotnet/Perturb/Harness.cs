@@ -776,12 +776,32 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
     /// Called with the name of the case (the harness's name for a prompt) and the number of candidates recorded after
     /// each one.
     /// </param>
+    /// <param name="parallel">The maximum proposals to run at once, from 1 to 64; parallel searches need fresh environments.</param>
+    /// <param name="resume">A path to a verified, cut v3 exploration for this prompt or the one selected case.</param>
     public async Task<Search> ExploreAsync(string? prompt = null, int budget = 256, int depth = 2, int? trials = null,
         string variant = "custom", IEnumerable<string>? cases = null, Func<bool>? stop = null, double? minutes = null,
         IReadOnlyDictionary<string, string>? manifest = null, Action<string, int>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, int parallel = 1, string? resume = null)
     {
+        if (parallel is < 1 or > 64)
+            throw new ArgumentOutOfRangeException(nameof(parallel), "parallel must be from 1 to 64.");
+        var saved = resume is null
+            ? null
+            : Exploration.Parse(await ReadAsync(resume, cancellationToken, Exploration.ByteLimit).ConfigureAwait(false));
         var found = await CapabilitiesAsync(cancellationToken).ConfigureAwait(false);
+        if (parallel > 1)
+        {
+            var identityProbe = environment();
+            try
+            {
+                Fresh(identityProbe, environments, "environment");
+            }
+            catch (HarnessException error)
+            {
+                throw new HarnessException($"Parallel search requires a fresh environment instance: {error.Message}");
+            }
+            await Close(identityProbe).ConfigureAwait(false);
+        }
         var operations = found.Operations;
         if (operations.Count == 0)
             throw new InvalidOperationException(
@@ -806,6 +826,9 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
                     throw new ArgumentException($"The harness states no case '{n}'; its cases are " +
                         $"{string.Join(", ", this.cases.Keys)}.", nameof(cases));
         }
+        if (saved is not null && prompt is null
+            && (chosen?.Distinct(StringComparer.Ordinal).Count() ?? this.cases.Count) != 1)
+            throw new ArgumentException("A resume file applies to exactly one case.", nameof(resume));
         if (minutes is { } m && !(m > 0 && m <= Harness.MaxMinutes))
             throw new ArgumentOutOfRangeException(nameof(minutes),
                 $"minutes must be above 0 and at most {Harness.MaxMinutes}.");
@@ -824,7 +847,11 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
             var plan = Plan(faults, trials, name);
             var exploration = await Runner(request, operations, interventions, plan, Stopped)
                 .ExploreAsync(plan, variant, depth, budget, cancellationToken, labels, alone,
-                    progress is null ? null : ran => progress(name, ran)).ConfigureAwait(false);
+                    progress is null ? null : ran => progress(name, ran), parallel, saved).ConfigureAwait(false);
+            if (parallel > 1 && exploration.Baseline.Concat(exploration.Candidates.SelectMany(c => c.Evidence))
+                .Select(r => r.Error).FirstOrDefault(error => error is HarnessException
+                    && error.Message.Contains("environment factory", StringComparison.Ordinal)) is HarnessException reused)
+                throw new HarnessException($"Parallel search requires a fresh environment instance: {reused.Message}");
             return new Search(Name, rules, exploration, @case, Stopped());
         }
 
@@ -903,11 +930,12 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
         return null;
     }
 
-    private static async Task<byte[]> ReadAsync(string path, CancellationToken cancellationToken)
+    private static async Task<byte[]> ReadAsync(string path, CancellationToken cancellationToken,
+        int limit = Experiment.ByteLimit)
     {
         await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096,
             FileOptions.Asynchronous);
-        var bytes = new byte[Experiment.ByteLimit + 1];
+        var bytes = new byte[limit + 1];
         int read = 0;
         while (read < bytes.Length)
         {
@@ -915,7 +943,9 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
             if (n == 0) break;
             read += n;
         }
-        if (read > Experiment.ByteLimit) throw new FormatException("Experiment exceeds 64 KiB.");
+        if (read > limit)
+            throw new FormatException(limit == Experiment.ByteLimit ? "Experiment exceeds 64 KiB."
+                : "Exploration exceeds 128 MiB.");
         return bytes[..read];
     }
 

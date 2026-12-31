@@ -1,5 +1,13 @@
 # Compatibility, migration and distribution
 
+## Parallel and resumed searches
+
+The `parallel` and `resume` run settings do not change the exploration schema.
+Existing searches remain readable; only verified v3 explorations can be resumed.
+The resume settings and registrations must match the earlier search, and its
+candidate budget may be increased. Parallel harnesses require a fresh
+environment object for each arm.
+
 ## Version policy
 
 The `perturb-agents` wheel and the `Perturb`, `Perturb.Cli` and `Perturb.Extensions.AI` NuGet packages share one version and follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). From 1.0.0:

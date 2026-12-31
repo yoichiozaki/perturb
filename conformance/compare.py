@@ -632,6 +632,231 @@ def across(folders):
     return [(cli, folders[(i + 1) % len(THREE)]) for i, (_, cli) in enumerate(THREE)]
 
 
+def verify_parallel_resume_search():
+    """A real cut resumes to the same search, independent of worker count."""
+    vector = json.loads(Path("conformance/parallel-search.json").read_bytes())
+    plan = Path(vector["plan"])
+    outputs = []
+    with TemporaryDirectory() as directory:
+        for name, cli in THREE:
+            folders = [
+                Path(directory) / name / part
+                for part in (
+                    "serial",
+                    "parallel",
+                    "cut",
+                    "resumed",
+                    "complete-resumed",
+                    "same-budget",
+                    "default-budget",
+                )
+            ]
+            (
+                serial,
+                parallel,
+                cut,
+                resumed,
+                complete_resumed,
+                same_budget,
+                default_budget,
+            ) = folders
+            for folder, options in (
+                (
+                    serial,
+                    (
+                        "--budget",
+                        str(vector["budget"]),
+                        "--parallel",
+                        str(vector["serial"]),
+                    ),
+                ),
+                (
+                    parallel,
+                    (
+                        "--budget",
+                        str(vector["budget"]),
+                        "--parallel",
+                        str(vector["parallel"]),
+                    ),
+                ),
+                (
+                    cut,
+                    (
+                        "--budget",
+                        str(vector["cutBudget"]),
+                        "--parallel",
+                        str(vector["serial"]),
+                    ),
+                ),
+                (
+                    resumed,
+                    (
+                        "--budget",
+                        str(vector["budget"]),
+                        "--parallel",
+                        str(vector["parallel"]),
+                        "--resume",
+                        cut / "explore.json",
+                    ),
+                ),
+                (
+                    complete_resumed,
+                    (
+                        "--budget",
+                        str(vector["budget"] + 1),
+                        "--parallel",
+                        str(vector["parallel"]),
+                        "--resume",
+                        serial / "explore.json",
+                    ),
+                ),
+                (
+                    same_budget,
+                    (
+                        "--budget",
+                        str(vector["cutBudget"]),
+                        "--parallel",
+                        str(vector["parallel"]),
+                        "--resume",
+                        cut / "explore.json",
+                    ),
+                ),
+                (default_budget, ("--resume", cut / "explore.json")),
+            ):
+                result = subprocess.run(
+                    [
+                        *cli,
+                        "explore",
+                        plan,
+                        "--variant",
+                        vector["variant"],
+                        "--depth",
+                        str(vector["depth"]),
+                        "--out",
+                        folder,
+                        *options,
+                    ],
+                    capture_output=True,
+                    timeout=120,
+                )
+                assert result.returncode in VERDICT, (name, folder, result.stderr)
+                document = json.loads((folder / "explore.json").read_bytes())
+                assert VERDICT[result.returncode] == document["verdict"]
+                invoke(
+                    cli,
+                    "verify-search",
+                    folder / "explore.json",
+                    expected=result.returncode,
+                )
+            partial = json.loads((cut / "explore.json").read_bytes())
+            complete = json.loads((serial / "explore.json").read_bytes())
+            assert (
+                len(partial["candidates"]) == vector["cutBudget"]
+                and not partial["complete"]
+            )
+            assert (
+                complete["complete"]
+                and len(complete["candidates"]) == vector["candidates"]
+            )
+            expected = (serial / "explore.json").read_bytes()
+            assert (parallel / "explore.json").read_bytes() == expected, name
+            assert (resumed / "explore.json").read_bytes() == expected, name
+            assert (complete_resumed / "explore.json").read_bytes() == expected, name
+            assert (default_budget / "explore.json").read_bytes() == expected, name
+            assert (same_budget / "explore.json").read_bytes() == (
+                cut / "explore.json"
+            ).read_bytes(), name
+            outputs.append(MANIFEST.sub(b"", expected))
+            assert [c["verdict"] for c in complete["candidates"][:2]] == [
+                "passed",
+                "passed",
+            ]
+            assert all(
+                any(
+                    event["kind"] == "inject" and event.get("exposure") == "applied"
+                    for row in candidate["evidence"]
+                    for event in row["events"]
+                )
+                for candidate in complete["candidates"][:2]
+            )
+            assert not complete["findings"]
+            complete["candidates"][:2] = reversed(complete["candidates"][:2])
+            reordered = Path(directory) / name / "reordered.json"
+            reordered.write_text(json.dumps(complete), encoding="utf-8")
+            for _, reader in THREE:
+                invoke(reader, "verify-search", reordered, expected=2)
+            forged = Path(directory) / name / "forged-resume"
+            invoke(
+                cli,
+                "explore",
+                plan,
+                "--variant",
+                vector["variant"],
+                "--depth",
+                str(vector["depth"]),
+                "--resume",
+                reordered,
+                "--out",
+                forged,
+                expected=2,
+            )
+            assert not (forged / "explore.json").exists(), name
+            for value in vector["invalidParallel"]:
+                refused = Path(directory) / name / f"invalid-{value}"
+                invoke(
+                    cli,
+                    "explore",
+                    plan,
+                    "--parallel",
+                    value,
+                    "--out",
+                    refused,
+                    expected=2,
+                )
+                assert not (refused / "explore.json").exists(), (name, value)
+            for label, variant, budget in (
+                ("variant", "broken", vector["budget"]),
+                ("budget", vector["variant"], vector["cutBudget"] - 1),
+            ):
+                refused = Path(directory) / name / f"mismatch-{label}"
+                invoke(
+                    cli,
+                    "explore",
+                    plan,
+                    "--variant",
+                    variant,
+                    "--depth",
+                    str(vector["depth"]),
+                    "--budget",
+                    str(budget),
+                    "--resume",
+                    cut / "explore.json",
+                    "--out",
+                    refused,
+                    expected=2,
+                )
+                assert not (refused / "explore.json").exists(), (name, label)
+            v1 = Path(directory) / name / "v1"
+            invoke(cli, "explore", vector["v1Plan"], "--out", v1)
+            assert json.loads((v1 / "explore.json").read_bytes())["apiVersion"] == (
+                "perturb.dev/v1"
+            )
+            refused = Path(directory) / name / "v1-resume"
+            invoke(
+                cli,
+                "explore",
+                vector["v1Plan"],
+                "--resume",
+                v1 / "explore.json",
+                "--out",
+                refused,
+                expected=2,
+            )
+            assert not (refused / "explore.json").exists(), name
+        assert outputs[0] == outputs[1] == outputs[2]
+    print("Parallel and resumed search: identical verified records in three CLIs")
+
+
 def verify_explorations():
     """The three CLIs explore the same candidates and write byte-identical files,
     and a finding reproduces on its own."""
@@ -3107,6 +3332,7 @@ def main():
     verify_pools()
     verify_bounds()
     verify_explorations()
+    verify_parallel_resume_search()
     verify_attempt_exploration()
     verify_search_boundary()
     verify_record_bounds()

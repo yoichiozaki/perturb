@@ -28,6 +28,10 @@ Perturb rejects a fault that the operation cannot express before any trial runs.
 - [CI and the command line](guide/ci.md): exit codes, command-line arguments, output folders and the gate action.
 - [Extend Perturb](guide/extend.md): write an adapter, add a custom fault or an evaluator, and validate an extension.
 
+Exploration accepts a worker count and a verified resume file as run settings.
+See [parallel and resumed searches](guide/explore.md) for the limits, identity
+requirement and command-line examples.
+
 ### SimLedger and ReplicaView
 
 A dictionary answers a status read with the write that just lost its reply. A replica may not have caught up. Create a `SimLedger` **inside each scenario arm**, from that arm's session or trial. It keeps only local, in-memory state. Register the post and reversal operations as writes and the status operation as a read. The ledger calls the session hooks itself; do not wrap it in another operation.

@@ -223,6 +223,79 @@ def test_a_policy_change_is_judged_by_compare_search(tmp_path: Path) -> None:
     assert not any(same[k] for k in ("new", "masked", "fixed", "unresolved"))
 
 
+def test_parallel_and_resumed_searches_preserve_reference_evidence(
+    tmp_path: Path,
+) -> None:
+    designs: list[object] = []
+    for policy in ("naive", "enforced"):
+        seen: list[Environment] = []
+        harness = support(policy, seen=seen)
+        serial = asyncio.run(harness.explore(REQUEST, variant="acceptance", parallel=1))
+        parallel = asyncio.run(
+            support(policy).explore(REQUEST, variant="acceptance", parallel=8)
+        )
+        cut = asyncio.run(
+            harness.explore(REQUEST, variant="acceptance", budget=20, parallel=1)
+        )
+        assert serial.exploration is not None
+        assert cut.exploration is not None
+        assert serial.complete
+        assert len(serial.exploration.candidates) > 20
+        assert len(cut.exploration.candidates) == 20
+        assert not cut.complete
+        assert serial.verdict == ("violation" if policy == "naive" else "passed")
+
+        serial.write(tmp_path / policy / "serial")
+        parallel.write(tmp_path / policy / "parallel")
+        cut.write(tmp_path / policy / "cut")
+        saved = tmp_path / policy / "cut" / "explore.json"
+        assert len(read_exploration(saved).candidates) == 20
+        before_resume = len(seen)
+        resumed = asyncio.run(
+            harness.explore(
+                REQUEST, variant="acceptance", budget=256, parallel=1, resume=saved
+            )
+        )
+        remaining = len(serial.exploration.candidates) - 20
+        assert (
+            len(seen) - before_resume
+            == 2 * serial.exploration.design.trials * remaining
+        )
+        resumed.write(tmp_path / policy / "resumed")
+        serial_bytes = (tmp_path / policy / "serial" / "explore.json").read_bytes()
+        assert (
+            tmp_path / policy / "parallel" / "explore.json"
+        ).read_bytes() == serial_bytes
+        assert (
+            tmp_path / policy / "resumed" / "explore.json"
+        ).read_bytes() == serial_bytes
+        designs.append(serial.exploration.document()["design"])
+
+        with pytest.raises(ValueError):
+            asyncio.run(
+                harness.explore(REQUEST, variant="different", budget=256, resume=saved)
+            )
+        assert (
+            len(seen)
+            == before_resume + 2 * serial.exploration.design.trials * remaining
+        )
+    assert designs[0] == designs[1]
+
+
+def test_search_does_not_pass_a_broken_control() -> None:
+    harness = support("enforced")
+    harness.invariant(
+        "The control must not change the plan",
+        lambda env: env.crm.changes("cust-1"),
+        at_most=0,
+    )
+    found = asyncio.run(harness.explore(REQUEST, variant="invalid-control", parallel=8))
+    assert found.control == "violation"
+    assert not found.complete
+    assert found.exploration is not None
+    assert not found.exploration.candidates
+
+
 def test_the_application_holds_its_rules_whatever_the_model_does() -> None:
     # The enforced application, driven by a model that ignores the guards in
     # its instructions: the rules live in the code, not in the prompt.
@@ -270,9 +343,22 @@ def test_a_request_changes_the_plan_once_whatever_its_retry_names() -> None:
     assert changes == ["basic->unlimited"]
     # The naive application makes both changes, ends on Plus and confirms
     # Unlimited.
+    naive_seen: list[Environment] = []
     naive = asyncio.run(
-        support("naive", fallback_model).run(REQUEST, faults=lost, variant="fallback")
+        support("naive", fallback_model, naive_seen).run(
+            REQUEST, faults=lost, variant="fallback"
+        )
     )
+    assert [
+        e.detail for e in naive_seen[-1].crm.audit if e.action == "plan_changed"
+    ] == ["basic->unlimited", "unlimited->plus"]
+    for result in (naive, found):
+        assert any(
+            event.kind == "inject" and event.exposure == "applied"
+            for row in result.run.results
+            if row.arm == "treatment"
+            for event in row.events
+        )
     assert [v.rule for _, broke in naive.violations for v in broke] == [
         ONCE,
         CONFIRMED,
