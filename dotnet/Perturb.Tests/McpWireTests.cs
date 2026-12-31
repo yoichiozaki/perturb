@@ -234,7 +234,12 @@ public sealed class McpWireTests
                 sent.Clear();
                 seen.Clear();
                 then.Clear();
-                var fixtures = @case.TryGetProperty("fixture", out var answer)
+                var fixtures = @case.TryGetProperty("unchanged", out var unchanged) && unchanged.GetBoolean()
+                    ? new Dictionary<string, Func<string, JsonElement, JsonNode?>>
+                    {
+                        ["lookup_order"] = (_, _) => throw new UnchangedException(),
+                    }
+                    : @case.TryGetProperty("fixture", out var answer)
                     ? new Dictionary<string, Func<string, JsonElement, JsonNode?>>
                     {
                         ["lookup_order"] = (_, _) => JsonNode.Parse(answer.GetRawText()),

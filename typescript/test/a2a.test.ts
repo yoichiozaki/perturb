@@ -19,7 +19,18 @@ import {
   type RequestContext,
 } from "@a2a-js/sdk/server";
 
-import { Experiment, ExperimentStopped, ValidationError, explore, phaseOf, run, type Run, type Scenario, type Session } from "../src/index.js";
+import {
+  Experiment,
+  ExperimentStopped,
+  Unchanged,
+  ValidationError,
+  explore,
+  phaseOf,
+  run,
+  type Run,
+  type Scenario,
+  type Session,
+} from "../src/index.js";
 import { INTERVENTIONS, wireFetch, type Fetch, type Fixture } from "../src/a2a.js";
 import type { JsonObject } from "../src/model.js";
 import { ROOT } from "./support.js";
@@ -282,11 +293,16 @@ for (const [n, item] of CASES.entries()) {
     const scenario: Scenario = async (session) => {
       ledger.length = 0;
       sent.length = 0;
-      const fixture: Fixture | null = Object.hasOwn(item, "fixture")
-        ? () => item["fixture"]
-        : item["echo"] === true
-          ? (_label, message) => message
-          : null;
+      const fixture: Fixture | null =
+        item["unchanged"] === true
+          ? () => {
+              throw new Unchanged();
+            }
+          : Object.hasOwn(item, "fixture")
+            ? () => item["fixture"]
+            : item["echo"] === true
+              ? (_label, message) => message
+              : null;
       const answer = Object.hasOwn(item, "answer") ? text(item["answer"] as unknown[]) : null;
       const drop = (item["drop"] as string | undefined) ?? null;
       const send = wireFetch(session, server(ledger, sent, item["remote"] ?? null, answer, drop), {

@@ -116,6 +116,16 @@ public sealed class ExperimentStoppedException : Exception
     internal ExperimentStoppedException() : base("The experiment arm was stopped.") { }
 }
 
+/// <summary>
+/// Thrown by a replacement, or the fixture it calls, when the value it would return equals what the real read returns.
+/// A perturb.dev/v3alpha1 record then states the <c>replace</c> ineffective, and the call goes on to its later rules
+/// and its read (ADR 0073); a v1 arm ends as Infrastructure Error.
+/// </summary>
+public sealed class UnchangedException : Exception
+{
+    public UnchangedException() : base("The replacement equals the real value.") { }
+}
+
 internal sealed class Schedule(Experiment experiment, int trial, bool enabled)
 {
     private readonly int[] invocations = new int[experiment.Faults.Count];
@@ -1041,11 +1051,23 @@ public sealed class Trial
                                 {
                                     return replace!(fault.Value!);
                                 }
+                                catch (UnchangedException) when (experiment.ApiVersion == Experiment.V3) { }
+                                catch (UnchangedException)
+                                {
+                                    throw Fail(new InvalidOperationException(
+                                        $"Unchanged needs apiVersion {Experiment.V3}."));
+                                }
                                 catch (Exception error)
                                 {
                                     Fail(error, authored: false);
                                     throw;
                                 }
+                                // The replacement changed nothing: the call goes on to its later rules and its read, and
+                                // its deferrals have waited (ADR 0073).
+                                Resume(injection);
+                                Exposed(injection, "ineffective");
+                                deferrals.Clear();
+                                break;
                             case "timeout" or "fail":
                                 owed = true;
                                 await HoldAsync().ConfigureAwait(false);

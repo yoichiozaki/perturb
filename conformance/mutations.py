@@ -205,6 +205,7 @@ ORACLE = "|".join(
         "BudgetTests",
         "ReconciledTests",
         "ParallelTests",
+        "UnchangedTests",
     )
 )
 
@@ -1901,9 +1902,11 @@ def check():
         ),
         (
             "engine.py",
-            "replacement(f.value)\n                        except Exception as exc:\n"
+            "                                ) from None\n"
+            "                        except Exception as exc:\n"
             "                            self._fail(exc, authored=False)",
-            "replacement(f.value)\n                        except Exception as exc:\n"
+            "                                ) from None\n"
+            "                        except Exception as exc:\n"
             "                            self._fail(exc)",
         ),
         (
@@ -2612,6 +2615,49 @@ def check():
             'return (cursor if cursor is not None else getattr(page, "nextCursor", None)), (',
             "return cursor, (",
         ),
+        # A replacement that changed nothing (ADR 0073): the replace is
+        # ineffective and does not end its call, its deferrals do not wait
+        # again, v1 refuses it, and readers hold stop to the exposure.
+        (
+            "engine.py",
+            "                        except Unchanged:\n"
+            "                            if self._plan.api_version != V3:\n"
+            "                                raise self._fail(\n"
+            '                                    ValueError(f"Unchanged needs apiVersion {V3}")\n'
+            "                                ) from None\n",
+            "",
+        ),
+        (
+            "engine.py",
+            "                            if self._plan.api_version != V3:\n"
+            "                                raise self._fail(\n"
+            '                                    ValueError(f"Unchanged needs apiVersion',
+            "                            if False:\n"
+            "                                raise self._fail(\n"
+            '                                    ValueError(f"Unchanged needs apiVersion',
+        ),
+        (
+            "engine.py",
+            'self._events[injection], stop=False, exposure="ineffective"',
+            'self._events[injection], stop=False, exposure="applied"',
+        ),
+        (
+            "engine.py",
+            'self._events[injection], stop=False, exposure="ineffective"',
+            'self._events[injection], stop=True, exposure="ineffective"',
+        ),
+        ("engine.py", "deferrals.clear()", "pass"),
+        (
+            "reporting.py",
+            '                    fault.kind == "replace"\n'
+            '                    and event.stop != (event.exposure == "applied")',
+            "                    False",
+        ),
+        (
+            "reporting.py",
+            '"replace": ("applied", "ineffective"),',
+            '"replace": ("applied",),',
+        ),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -2651,6 +2697,7 @@ def check():
             "redeliver",
             "parallel",
             "mcp",
+            "unchanged",
         )
     ]
 
@@ -6622,12 +6669,12 @@ def check_dotnet():
         ("Runner.cs", "&& HexValue().IsMatch(value));", '&& HexValue().IsMatch(""));'),
         (
             "Trial.cs",
-            "return replace!(fault.Value!);\n"
+            '$"Unchanged needs apiVersion {Experiment.V3}."));\n'
             "                                }\n"
             "                                catch (Exception error)\n"
             "                                {\n"
             "                                    Fail(error, authored: false);",
-            "return replace!(fault.Value!);\n"
+            '$"Unchanged needs apiVersion {Experiment.V3}."));\n'
             "                                }\n"
             "                                catch (Exception error)\n"
             "                                {\n"
@@ -7314,6 +7361,37 @@ def check_dotnet():
             "Adapters/ScriptedModel.cs",
             "if (step.Calls.Count == 0 && step.Answer is null)",
             "if (step.Calls.Count < 0 && step.Answer is null)",
+        ),
+        # A replacement that changed nothing (ADR 0073): the replace is
+        # ineffective and does not end its call, its deferrals do not wait
+        # again, v1 refuses it, and readers hold stop to the exposure.
+        (
+            "Trial.cs",
+            "when (experiment.ApiVersion == Experiment.V3) { }",
+            "when (experiment.ApiVersion != Experiment.V3) { }",
+        ),
+        (
+            "Trial.cs",
+            "when (experiment.ApiVersion == Experiment.V3) { }",
+            "when (experiment.ApiVersion == Experiment.V3 || experiment.Trials > 0) { }",
+        ),
+        ("Trial.cs", 'Exposed(injection, "ineffective");', ""),
+        (
+            "Trial.cs",
+            "Resume(injection);\n"
+            '                                Exposed(injection, "ineffective");',
+            'Exposed(injection, "ineffective");',
+        ),
+        ("Trial.cs", "deferrals.Clear();", ""),
+        (
+            "Run.cs",
+            '                    || (rule.Kind == "replace" && e.Stop != (e.Exposure == "applied"))\n',
+            "",
+        ),
+        (
+            "Run.cs",
+            '["replace"] = ["applied", "ineffective"],',
+            '["replace"] = ["applied"],',
         ),
     ]
 
@@ -10711,6 +10789,42 @@ TYPESCRIPT = [
         "    this.expose(attempt, rule, applied);",
         "    this.expose(attempt, rule, applied);",
     ),
+    # A replacement that changed nothing (ADR 0073): the replace is
+    # ineffective and does not end its call, its deferrals do not wait again,
+    # v1 refuses it, and readers hold stop to the exposure.
+    (
+        "engine.ts",
+        "if (!(error instanceof Unchanged)) {",
+        "if (true) {",
+    ),
+    (
+        "engine.ts",
+        "                if (this.plan.apiVersion !== V3) {\n"
+        "                  throw this.fail(new ValidationError(`Unchanged needs",
+        "                if (false) {\n"
+        "                  throw this.fail(new ValidationError(`Unchanged needs",
+    ),
+    (
+        "engine.ts",
+        '                stop: false,\n                exposure: "ineffective",',
+        '                stop: false,\n                exposure: "applied",',
+    ),
+    (
+        "engine.ts",
+        '                stop: false,\n                exposure: "ineffective",',
+        '                stop: true,\n                exposure: "ineffective",',
+    ),
+    ("engine.ts", "              deferrals.length = 0;\n", ""),
+    (
+        "reader.ts",
+        '        (fault.kind === "replace" && event.stop !== (event.exposure === "applied")) ||\n',
+        "",
+    ),
+    (
+        "reader.ts",
+        '["replace", ["applied", "ineffective"]],',
+        '["replace", ["applied"]],',
+    ),
     (
         "mcp.ts",
         "      signal: init?.signal ?? (input instanceof Request ? input.signal : null),",
@@ -11040,10 +11154,9 @@ TYPESCRIPT = [
     ),
     (
         "engine.ts",
-        "return replacement(f.value);\n              } catch (error) {\n"
-        "                this.fail(error, false);",
-        "return replacement(f.value);\n              } catch (error) {\n"
-        "                this.fail(error);",
+        "if (!(error instanceof Unchanged)) {\n"
+        "                  this.fail(error, false);",
+        "if (!(error instanceof Unchanged)) {\n                  this.fail(error);",
     ),
     (
         "engine.ts",
@@ -11673,6 +11786,7 @@ def check_typescript():
             "late",
             "concurrent",
             "redeliver",
+            "unchanged",
         ),
         "envelope.ts": ("envelope", "reconciled"),
         "exploration.ts": ("explore", "compare-search", "budgets", "late", "redeliver"),
@@ -11697,6 +11811,7 @@ def check_typescript():
             "late",
             "concurrent",
             "redeliver",
+            "unchanged",
         ),
         "report.ts": (
             "statistics",

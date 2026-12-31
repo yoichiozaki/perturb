@@ -27,6 +27,7 @@ from perturb import (
     SemanticRun,
     Session,
     Tape,
+    Unchanged,
     explore,
     phase_of,
     run,
@@ -2032,6 +2033,11 @@ def test_middleware_keeps_what_a_raising_tool_did(mode, effect):
     assert events(VERSION) == [("call", "pay")]
 
 
+def _unchanged(label, given):
+    """A fixture whose answer would equal the real one (ADR 0073)."""
+    raise Unchanged()
+
+
 WIRE_CASES = json.loads(
     (Path(__file__).parents[2] / "conformance/mcp-wire.json").read_bytes()
 )
@@ -2111,7 +2117,9 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
         ledger.clear()
         sent.clear()
         fixtures = (
-            {"lookup_order": lambda label, arguments: case["fixture"]}
+            {"lookup_order": _unchanged}
+            if case.get("unchanged")
+            else {"lookup_order": lambda label, arguments: case["fixture"]}
             if "fixture" in case
             else {"lookup_order": lambda label, arguments: arguments}
             if case.get("echo")
@@ -2782,7 +2790,9 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
         ledger.clear()
         sent.clear()
         fixtures = (
-            {"lookup_order": lambda label, message: case["fixture"]}
+            {"lookup_order": _unchanged}
+            if case.get("unchanged")
+            else {"lookup_order": lambda label, message: case["fixture"]}
             if "fixture" in case
             else {"lookup_order": lambda label, message: message}
             if case.get("echo")

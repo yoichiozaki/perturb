@@ -135,3 +135,13 @@ never tested.
   and never reports leaves its injections `unknown`, so its treatments are Not
   Exercised rather than passed.
 - `explore.json` does not count exposures yet.
+
+## Amendment: a replacement that changed nothing (#84)
+
+`replace` is no longer always `applied`. A replacement that returns what
+the real read would return raises `Unchanged` (C# `UnchangedException`);
+in a `perturb.dev/v3alpha1` arm the injection is then `ineffective` with
+`stop: false` and the call goes on to its later rules and its read
+([ADR 0073](0073-a-replacement-that-changed-nothing.md)). Readers accept a
+`replace` as `applied` or `ineffective` and refuse one whose `stop`
+differs from whether it is `applied`.

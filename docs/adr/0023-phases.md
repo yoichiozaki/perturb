@@ -97,3 +97,11 @@ only if every trial meets the masking. The definition itself is the mistake.
   phase is treated as continuing, so it can be refused with a rule that it
   would in fact stop.
 - The phase is host code's claim about its own handler, like exposure.
+
+## Amendment: a replace that changed nothing (#84)
+
+A `replace` whose replacement raises `Unchanged` does not end its call
+([ADR 0073](0073-a-replacement-that-changed-nothing.md)), so a later rule of
+the dispatch phase can act after it. Pairs that start with `replace` stay
+valid: the later rule acts only when the replacement changed nothing, so one
+effect of the phase still reaches the agent.

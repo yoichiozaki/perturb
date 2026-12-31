@@ -82,6 +82,19 @@ export class ExperimentStopped extends Error {
 }
 
 /**
+ * Thrown by a replacement, or the fixture it calls, when the value it would
+ * return equals what the real read returns. A perturb.dev/v3alpha1 record then
+ * states the replace ineffective, and the call goes on to its later rules and
+ * its read (ADR 0073); a v1 arm ends as Infrastructure Error.
+ */
+export class Unchanged extends Error {
+  override name = "Unchanged";
+  constructor() {
+    super("The replacement equals the real value");
+  }
+}
+
+/**
  * What a write did: its value for the agent, whether it changed state and the
  * error its action ended in. committed is null when the host cannot tell; only
  * perturb.dev/v3alpha1 definitions record that, as an unknown event.
@@ -2090,9 +2103,21 @@ export class Session {
               try {
                 return replacement(f.value);
               } catch (error) {
-                this.fail(error, false);
-                throw error;
+                if (!(error instanceof Unchanged)) {
+                  this.fail(error, false);
+                  throw error;
+                }
+                if (this.plan.apiVersion !== V3) {
+                  throw this.fail(new ValidationError(`Unchanged needs apiVersion ${V3}`));
+                }
               }
+              // The replacement changed nothing: the call goes on to its later
+              // rules and its read, and its deferrals have waited (ADR 0073).
+              this.events[injection] = (this.events[injection] as Event).with({
+                stop: false,
+                exposure: "ineffective",
+              });
+              deferrals.length = 0;
             } else {
               owed = true;
               await this.defer(member, held, deferrals, request);

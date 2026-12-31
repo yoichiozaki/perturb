@@ -751,6 +751,8 @@
     "Perturb.Trial.Void Observe(Perturb.Fact) fact",
     "Perturb.Trial.Void Stop()",
     "Perturb.Trial: System.Object ",
+    "Perturb.UnchangedException.Void .ctor()",
+    "Perturb.UnchangedException: System.Exception System.Runtime.Serialization.ISerializable",
     "Perturb.VariedCall.Int32 After read:True write:True",
     "Perturb.VariedCall.Int32 Invocation read:True write:True",
     "Perturb.VariedCall.Int32 Trials read:True write:True",
@@ -1142,6 +1144,7 @@
       "facts: tuple[Fact, ...] = ()",
       "decisions: tuple[Decision, ...] = ()"
     ],
+    "Unchanged": [],
     "VariedCall": [
       "after: int",
       "operation: str",
@@ -1241,6 +1244,7 @@
       "Tool",
       "Treatments",
       "Trial",
+      "Unchanged",
       "VariedCall",
       "Wiring",
       "attach",
@@ -1550,6 +1554,9 @@
     ],
     "Trial": [
       "export declare class Trial { readonly trial: number; readonly arm: Arm; readonly outcome: Outcome; readonly issues: readonly string[]; readonly metrics: Metrics; readonly events: readonly Event[]; readonly error: unknown; readonly facts: readonly Fact[]; readonly decisions: readonly Decision[]; constructor(trial: number, arm: Arm, outcome: Outcome, issues: readonly string[], metrics: Metrics, events: readonly Event[], error?: unknown, facts?: readonly Fact[], decisions?: readonly Decision[]); }"
+    ],
+    "Unchanged": [
+      "export declare class Unchanged extends Error { name: string; constructor(); }"
     ],
     "V1_RECORD_LIMIT": [
       "export declare const V1_RECORD_LIMIT: number;"

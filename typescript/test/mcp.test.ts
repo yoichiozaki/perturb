@@ -12,7 +12,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { McpError } from "@modelcontextprotocol/sdk/types.js";
 
-import { Experiment, ValidationError, run, type Run, type Scenario, type Session } from "../src/index.js";
+import { Experiment, Unchanged, ValidationError, run, type Run, type Scenario, type Session } from "../src/index.js";
 import { INTERVENTIONS, operations, wireFetch, type Fetch, type Fixture } from "../src/mcp.js";
 import type { JsonObject } from "../src/model.js";
 import { ROOT } from "./support.js";
@@ -172,11 +172,16 @@ for (const item of WIRE["cases"] as JsonObject[]) {
     const scenario: Scenario = async (session) => {
       ledger.length = 0;
       sent.length = 0;
-      const fixture: Fixture | null = Object.hasOwn(item, "fixture")
-        ? () => item["fixture"]
-        : item["echo"] === true
-          ? (_label, args) => args
-          : null;
+      const fixture: Fixture | null =
+        item["unchanged"] === true
+          ? () => {
+              throw new Unchanged();
+            }
+          : Object.hasOwn(item, "fixture")
+            ? () => item["fixture"]
+            : item["echo"] === true
+              ? (_label, args) => args
+              : null;
       const drop = (item["drop"] as string | undefined) ?? null;
       const send = wireFetch(session, server(ledger, sent, drop, item), {
         commits: {

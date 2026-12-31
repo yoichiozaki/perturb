@@ -97,7 +97,7 @@ function refuse(message: string): never {
 const EXPOSURES: ReadonlyMap<string, readonly string[]> = new Map([
   ["fail", ["applied"]],
   ["timeout", ["applied"]],
-  ["replace", ["applied"]],
+  ["replace", ["applied", "ineffective"]],
   ["response_loss", ["applied"]],
   ["delay", ["applied"]],
   ["defer", ["applied", "ineffective"]],
@@ -107,11 +107,14 @@ const EXPOSURES: ReadonlyMap<string, readonly string[]> = new Map([
 ]);
 const CUSTOM = ["applied", "ineffective", "unknown"];
 
-/** Whether a built-in effect ends the call it is injected into. */
+/**
+ * Whether a built-in effect ends the call it is injected into. A custom effect
+ * ends it when its handler returns "fail", and a replace unless its
+ * replacement changed nothing (ADR 0073).
+ */
 const ENDS: ReadonlyMap<string, boolean> = new Map([
   ["fail", true],
   ["timeout", true],
-  ["replace", true],
   ["response_loss", true],
   ["delay", false],
   ["defer", false],
@@ -531,6 +534,7 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
         source.agent !== event.agent ||
         fault.kind !== event.name ||
         (ends !== undefined && event.stop !== ends) ||
+        (fault.kind === "replace" && event.stop !== (event.exposure === "applied")) ||
         !allowed.includes(event.exposure as string) ||
         (event.stop === true &&
           event.exposure !== "applied" &&

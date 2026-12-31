@@ -391,12 +391,11 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
     }
 
     // Whether a built-in effect ends the call it is injected into. A custom effect ends it when its handler returns
-    // Fail.
+    // Fail, and a replace unless its replacement changed nothing (ADR 0073).
     private static readonly FrozenDictionary<string, bool> Ends = new Dictionary<string, bool>(StringComparer.Ordinal)
     {
         ["fail"] = true,
         ["timeout"] = true,
-        ["replace"] = true,
         ["response_loss"] = true,
         ["delay"] = false,
         ["defer"] = false,
@@ -412,7 +411,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
     {
         ["fail"] = ["applied"],
         ["timeout"] = ["applied"],
-        ["replace"] = ["applied"],
+        ["replace"] = ["applied", "ineffective"],
         ["response_loss"] = ["applied"],
         ["delay"] = ["applied"],
         ["defer"] = ["applied", "ineffective"],
@@ -734,6 +733,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                     (expected, source) = (pending.TryDequeue(out var next) ? next : null, current);
                 if (source == 0 || e.Call != source || expected != index || calls[source].Event.Agent != e.Agent
                     || rule.Kind != e.Name || (Ends.TryGetValue(rule.Kind, out bool ends) && e.Stop != ends)
+                    || (rule.Kind == "replace" && e.Stop != (e.Exposure == "applied"))
                     || !Exposures.GetValueOrDefault(rule.Kind, Custom).Contains(e.Exposure)
                     || (e.Stop == true && e.Exposure != "applied" && rule.Kind != "late"
                         && !(ended && !Exposures.ContainsKey(rule.Kind) && e.Exposure == "unknown")))

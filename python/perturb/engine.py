@@ -92,6 +92,16 @@ class Injected(Exception):
         self.kind = kind
 
 
+class Unchanged(Exception):
+    """Raised by a replacement, or the fixture it calls, when the value it would
+    return equals what the real read returns. A perturb.dev/v3alpha1 record then
+    states the ``replace`` ineffective, and the call goes on to its later rules
+    and its read (ADR 0073); a v1 arm ends as Infrastructure Error."""
+
+    def __init__(self) -> None:
+        super().__init__("The replacement equals the real value")
+
+
 class ExperimentStopped(BaseException):
     """Stops the arm. Like cancellation it bypasses ``except Exception`` handlers.
 
@@ -1695,9 +1705,21 @@ class Session:
                             return f.value
                         try:
                             return replacement(f.value)
+                        except Unchanged:
+                            if self._plan.api_version != V3:
+                                raise self._fail(
+                                    ValueError(f"Unchanged needs apiVersion {V3}")
+                                ) from None
                         except Exception as exc:
                             self._fail(exc, authored=False)
                             raise
+                        # The replacement changed nothing: the call goes on to
+                        # its later rules and its read, and its deferrals have
+                        # waited (ADR 0073).
+                        self._events[injection] = replace(
+                            self._events[injection], stop=False, exposure="ineffective"
+                        )
+                        deferrals.clear()
                     else:
                         owed = True
                         await self._defer(member, held, deferrals)

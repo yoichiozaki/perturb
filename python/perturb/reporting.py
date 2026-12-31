@@ -468,6 +468,10 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                 or source.agent != event.agent
                 or fault.kind != event.name
                 or event.stop != _ENDS.get(fault.kind, event.stop)
+                or (
+                    fault.kind == "replace"
+                    and event.stop != (event.exposure == "applied")
+                )
                 or event.exposure not in _EXPOSURES.get(fault.kind, _CUSTOM)
                 or (
                     event.stop
@@ -585,7 +589,7 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
 _EXPOSURES = {
     "fail": ("applied",),
     "timeout": ("applied",),
-    "replace": ("applied",),
+    "replace": ("applied", "ineffective"),
     "response_loss": ("applied",),
     "delay": ("applied",),
     "defer": ("applied", "ineffective"),
@@ -596,11 +600,11 @@ _EXPOSURES = {
 _CUSTOM = ("applied", "ineffective", "unknown")
 
 # Whether a built-in effect ends the call it is injected into. A custom effect
-# ends it when its handler returns "fail".
+# ends it when its handler returns "fail", and a replace unless its replacement
+# changed nothing (ADR 0073).
 _ENDS = {
     "fail": True,
     "timeout": True,
-    "replace": True,
     "response_loss": True,
     "delay": False,
     "defer": False,

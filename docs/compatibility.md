@@ -531,6 +531,15 @@ The HTTP adapters report `cut` applied when the client reads up to it, ineffecti
 - **Timing.** The report comes from the client's read or close, so a host that inspects the record between returning a cut response and reading it sees the effect unreported. A TypeScript response whose status cannot carry a body gets the error at once, and its cut is applied then.
 - **API.** `Port` gains `try_expose(attempt, rule, applied)` (C# `TryExpose`, TypeScript `tryExpose`), which reports as `expose` does unless the arm has ended, reached its deadline or is stopping, and then returns false. `expose` keeps its behavior.
 
+### A replacement that changed nothing (1.21.0)
+
+A replacement, or the fixture an adapter calls inside it, can raise `perturb.Unchanged()` (C# `UnchangedException`, TypeScript `Unchanged`) to say that its value equals what the real read returns ([ADR 0073](adr/0073-a-replacement-that-changed-nothing.md), [#84](https://github.com/yoichiozaki/perturb/issues/84)). Replacements that never raise it keep their behavior and records.
+
+- **Records.** In `perturb.dev/v3alpha1` the `replace` injection is then `ineffective` with `stop: false`, the call goes on to its later rules and its real action, and the treatment is Not Exercised with `unexposed-N` unless a later effect fails a check. A reader before 1.21.0 refuses such a record, because it held a `replace` to `applied` and `stop: true`.
+- **Readers.** A `replace` may now be `applied` or `ineffective`, and readers refuse one whose `stop` differs from whether it is `applied`. Every earlier record satisfies that.
+- **`v1`.** A `v1` or `v1alpha1` record cannot say it, so the signal ends the arm as Infrastructure Error.
+- **Wire adapters.** A read whose fixture raises it is sent: the server or remote agent runs it, and an MCP `rpc_error` on the same read can then act.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

@@ -137,6 +137,7 @@ it.
 | `await session.settle()` | `await session.settle()` | `await trial.SettleAsync()` |
 | `session.signal` | task cancellation | the `CancellationToken` each action gets |
 | `Receipt.unknown(value)` | `Receipt.unknown` | `Receipt<T>.Unknown` |
+| `throw new Unchanged()` in a replacement | `raise Unchanged()` | `throw new UnchangedException()` |
 | `phased(phase, handler)`, `phaseOf(handler)` | `phased`, `phase_of` | `FaultPhases.Phased`, `FaultPhases.Of` |
 | `readRecord(path)`, `readDocument(value)` | `perturb.reporting.read_record` | `Run.Parse` |
 | `run.verdict`, `run.assurance`, `run.assertPassed()` | `verdict`, `assurance`, `assert_passed()` | `Verdict`, `Assurance`, `AssertPassed()` |
