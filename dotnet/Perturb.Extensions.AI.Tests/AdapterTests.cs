@@ -1015,8 +1015,8 @@ public sealed class AdapterTests
         // At its deadline the arm cancels its token before it ends, and a body disposed as the token cancels reports
         // nothing and does not throw (ADR 0072). The disposal races the end of the arm, so ten arms must hold the body
         // when their deadline comes. On a loaded runner a deadline can pass before the response arrives, or the
-        // control's before it ends, so that no treatment runs; such an attempt never holds a body, does not count and
-        // another runs. Python and TypeScript end the arm before they cancel it, as the leftover body of
+        // control's before it ends, and the runner ends a run at an aborted control, so that no treatment runs; such an
+        // attempt never holds a body, does not count and another runs. Python and TypeScript end the arm before they cancel it, as the leftover body of
         // ACutIsAppliedOnlyWhenTheClientReadsUpToIt shows.
         int reached = 0;
         for (int attempt = 0; attempt < 50 && reached < 10; attempt++)
@@ -1041,7 +1041,7 @@ public sealed class AdapterTests
                     return new Dictionary<string, int> { ["done"] = 1 };
                 }));
             var plan = Experiment.Create("adapters", "adapters", "Adapters surface faults natively.",
-                [new Fault("model", "cut")], [new Check("min", "done", 1)], deadlineMs: 200,
+                [new Fault("model", "cut")], [new Check("min", "done", 1)], deadlineMs: 500,
                 customFaults: FaultHttpHandler.Faults.Keys.ToHashSet(), apiVersion: Experiment.V3);
             var run = await new Runner(registry, FaultHttpHandler.Faults).RunAsync(plan);
             if (!Volatile.Read(ref held)) continue;
