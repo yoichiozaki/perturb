@@ -373,6 +373,7 @@ namespace Perturb.Cli
         private static async Task<int> ExploreAsync(Options options, CancellationToken token, Func<bool>? stopRequested)
         {
             string directory = options.Out ?? "perturb-explore", variant = options.Variant;
+            Reports.Claim(directory, "exploration");
             int depth = options.Integer("--depth") ?? 2;
             var resume = options.Resume is { } path
                 ? Exploration.Parse(Read(path, Exploration.ByteLimit))
@@ -382,7 +383,6 @@ namespace Perturb.Cli
             string? stopFile = options.StopFile is { } given ? Path.GetFullPath(given) : null;
             var manifest = Manifest(options);
             _ = Runner.Provenance(manifest);
-            Reports.Claim(directory, "exploration");
             var (experiment, hosted, _) = Definition(options.Path);
             var runner = new Runner(ScenarioRegistry.BuiltIns(), hosted,
                 stop: () => stopRequested?.Invoke() == true || (stopFile is not null && Path.Exists(stopFile)));

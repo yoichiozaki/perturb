@@ -749,9 +749,10 @@ async function main(argv: readonly string[]): Promise<number> {
       return exitCode(summary.assurance ?? summary);
     }
     if (command === "explore") {
+      const out = args.out ?? "perturb-explore";
+      claim(out, "exploration");
       const manifest = manifestOf(args.manifest);
       const resume = args.resume === null ? undefined : readExploration(args.resume);
-      const out = args.out ?? "perturb-explore";
       const [plan, hosted] = definition(args.path);
       const [scenario, ops] = builtin(plan.target, args.variant);
       const depth = args.depth === null ? 2 : Number(args.depth);
@@ -778,7 +779,6 @@ async function main(argv: readonly string[]): Promise<number> {
         ...(args.manifest.length > 0 ? { manifest } : {}),
       };
       if (resume !== undefined) validateExplorationResume(plan, settings, resume);
-      claim(out, "exploration");
       const found = await cooperatively(
         (stop) =>
           exploreVerified(plan, scenario, {
