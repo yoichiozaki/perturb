@@ -153,6 +153,8 @@ Gen = Iterator[str]
 def validate(script: dict[str, Any]) -> None:
     """Refuse a script outside the language, so the three interpreters agree."""
     _keys(script, {"name", "operations", "steps", "metrics"}, "script")
+    if set(script) != {"name", "operations", "steps", "metrics"}:
+        raise ValueError("Unknown script fields")
     for capability in script["operations"].values():
         if capability not in ("read", "write", "call"):
             raise ValueError(f"Unknown capability {capability!r}")

@@ -21,6 +21,21 @@ class _State:
 
 
 def scenario(script: dict[str, Any]) -> Callable[[Session], Awaitable[dict[str, int]]]:
+    if set(script) != {"name", "operations", "steps", "metrics"}:
+        raise ValueError("Invalid script fields")
+    if any(
+        value not in ("read", "write", "call")
+        for value in script["operations"].values()
+    ):
+        raise ValueError("Unknown capability")
+    for spec in script["metrics"].values():
+        if not (
+            spec == {"size": "ledger"}
+            or (set(spec) == {"count"} and isinstance(spec["count"], str))
+        ):
+            raise ValueError("Unknown metric")
+    _validate_steps(script["steps"])
+
     async def body(s: Session) -> dict[str, int]:
         state = _State()
         await _block(s, state, script["steps"])
@@ -32,6 +47,52 @@ def scenario(script: dict[str, Any]) -> Callable[[Session], Awaitable[dict[str, 
         }
 
     return body
+
+
+_SHAPES = {
+    "mark": ({"mark"}, {"agent"}),
+    "note": ({"note"}, {"agent"}),
+    "read": ({"read"}, {"value", "posted", "into", "agent"}),
+    "write": ({"write", "key", "commit"}, {"agent"}),
+    "call": ({"call"}, {"agent"}),
+    "set": ({"set", "to"}, set()),
+    "count": ({"count"}, set()),
+    "if": ({"if", "is", "then"}, {"else"}),
+    "try": ({"try", "catch"}, {"kind", "all"}),
+    "gather": ({"gather"}, set()),
+}
+
+
+def _validate_steps(steps: list[dict[str, Any]]) -> None:
+    for step in steps:
+        heads = [name for name in _SHAPES if name in step]
+        if len(heads) != 1:
+            raise ValueError(f"Unknown or ambiguous step {step}")
+        kind = heads[0]
+        required, optional = _SHAPES[kind]
+        if not required <= step.keys() or step.keys() - required - optional:
+            raise ValueError(f"Invalid fields in step {step}")
+        if kind == "read" and ("value" in step) == ("posted" in step):
+            raise ValueError("A read requires exactly one of value and posted")
+        if kind == "write" and step["commit"] not in ("fresh", "never"):
+            raise ValueError("A write commits fresh or never")
+        if kind == "if":
+            _validate_steps(step["then"])
+            _validate_steps(step.get("else", []))
+        elif kind == "try":
+            _validate_steps(step["try"])
+            _validate_steps(step["catch"])
+        elif kind == "gather":
+            for body in step["gather"]:
+                if not body or not _starts(body[0]):
+                    raise ValueError("A member starts with an operation")
+                _validate_steps(body)
+
+
+def _starts(step: dict[str, Any]) -> bool:
+    if any(name in step for name in ("read", "write", "call")):
+        return True
+    return "try" in step and bool(step["try"]) and _starts(step["try"][0])
 
 
 async def _block(s: Session, state: _State, steps: list[dict[str, Any]]) -> None:

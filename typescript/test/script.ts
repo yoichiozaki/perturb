@@ -24,6 +24,22 @@ class State {
 }
 
 export function scenario(script: Script): (s: Session) => Promise<Map<string, number>> {
+  const fields = ["name", "operations", "steps", "metrics"];
+  if (Object.keys(script).length !== fields.length || fields.some((key) => !has(script as unknown as Step, key))) {
+    throw new Error("Invalid script fields");
+  }
+  if (Object.values(script.operations).some((value) => !["read", "write", "call"].includes(value))) {
+    throw new Error("Unknown capability");
+  }
+  for (const spec of Object.values(script.metrics)) {
+    if (
+      Object.keys(spec).length !== 1 ||
+      !(spec.size === "ledger" || typeof spec.count === "string")
+    ) {
+      throw new Error("Unknown metric");
+    }
+  }
+  validateSteps(script.steps);
   return async (s) => {
     const state = new State();
     await block(s, state, script.steps);
@@ -43,6 +59,58 @@ async function block(s: Session, state: State, steps: readonly Step[]): Promise<
 }
 
 const has = (step: Step, key: string): boolean => Object.prototype.hasOwnProperty.call(step, key);
+
+const shapes: Record<string, readonly [readonly string[], readonly string[]]> = {
+  mark: [["mark"], ["agent"]],
+  note: [["note"], ["agent"]],
+  read: [["read"], ["value", "posted", "into", "agent"]],
+  write: [["write", "key", "commit"], ["agent"]],
+  call: [["call"], ["agent"]],
+  set: [["set", "to"], []],
+  count: [["count"], []],
+  if: [["if", "is", "then"], ["else"]],
+  try: [["try", "catch"], ["kind", "all"]],
+  gather: [["gather"], []],
+};
+
+function validateSteps(steps: readonly Step[]): void {
+  for (const step of steps) {
+    const heads = Object.keys(shapes).filter((key) => has(step, key));
+    if (heads.length !== 1) throw new Error("Unknown or ambiguous step");
+    const kind = heads[0] as string;
+    const [required, optional] = shapes[kind] as readonly [readonly string[], readonly string[]];
+    if (
+      required.some((key) => !has(step, key)) ||
+      Object.keys(step).some((key) => !required.includes(key) && !optional.includes(key))
+    ) {
+      throw new Error("Invalid step fields");
+    }
+    if (kind === "read" && has(step, "value") === has(step, "posted")) {
+      throw new Error("A read requires exactly one of value and posted");
+    }
+    if (kind === "write" && step["commit"] !== "fresh" && step["commit"] !== "never") {
+      throw new Error("A write commits fresh or never");
+    }
+    if (kind === "if") {
+      validateSteps(step["then"] as Step[]);
+      validateSteps((step["else"] as Step[] | undefined) ?? []);
+    } else if (kind === "try") {
+      validateSteps(step["try"] as Step[]);
+      validateSteps(step["catch"] as Step[]);
+    } else if (kind === "gather") {
+      for (const body of step["gather"] as Step[][]) {
+        if (body.length === 0 || !starts(body[0] as Step)) throw new Error("A member starts with an operation");
+        validateSteps(body);
+      }
+    }
+  }
+}
+
+function starts(step: Step): boolean {
+  if (["read", "write", "call"].some((key) => has(step, key))) return true;
+  const body = step["try"] as Step[] | undefined;
+  return body !== undefined && body.length > 0 && starts(body[0] as Step);
+}
 
 async function perform(s: Session, state: State, step: Step): Promise<void> {
   const agent = { agent: (step["agent"] as string | undefined) ?? "agent" };

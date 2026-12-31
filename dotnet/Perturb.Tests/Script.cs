@@ -7,8 +7,84 @@ namespace Perturb.Tests;
 /// defines the script language; this class performs each step with the public trial API, so a record shows what the
 /// SDK did rather than what the oracle expects.
 /// </summary>
-internal sealed class Script(JsonObject script) : IScenario
+internal sealed class Script : IScenario
 {
+    private readonly JsonObject script;
+
+    public Script(JsonObject script)
+    {
+        string[] fields = ["name", "operations", "steps", "metrics"];
+        if (script.Count != fields.Length || fields.Any(key => !script.ContainsKey(key)))
+            throw new ArgumentException("Invalid script fields.");
+        _ = Operations(script);
+        foreach (var (_, value) in script["metrics"]!.AsObject())
+        {
+            var metric = value!.AsObject();
+            if (metric.Count != 1 || !((string?)metric["size"] == "ledger"
+                || metric["count"] is JsonValue count && count.TryGetValue(out string? _)))
+                throw new ArgumentException("Unknown metric.");
+        }
+        ValidateSteps(script["steps"]!.AsArray());
+        this.script = script;
+    }
+
+    private static readonly Dictionary<string, (string[] Required, string[] Optional)> Shapes = new(StringComparer.Ordinal)
+    {
+        ["mark"] = (["mark"], ["agent"]),
+        ["note"] = (["note"], ["agent"]),
+        ["read"] = (["read"], ["value", "posted", "into", "agent"]),
+        ["write"] = (["write", "key", "commit"], ["agent"]),
+        ["call"] = (["call"], ["agent"]),
+        ["set"] = (["set", "to"], []),
+        ["count"] = (["count"], []),
+        ["if"] = (["if", "is", "then"], ["else"]),
+        ["try"] = (["try", "catch"], ["kind", "all"]),
+        ["gather"] = (["gather"], []),
+    };
+
+    private static void ValidateSteps(JsonArray steps)
+    {
+        foreach (var node in steps)
+        {
+            var step = node!.AsObject();
+            var heads = Shapes.Keys.Where(step.ContainsKey).ToArray();
+            if (heads.Length != 1) throw new ArgumentException("Unknown or ambiguous step.");
+            string kind = heads[0];
+            var (required, optional) = Shapes[kind];
+            if (required.Any(key => !step.ContainsKey(key))
+                || step.Any(pair => !required.Contains(pair.Key) && !optional.Contains(pair.Key)))
+                throw new ArgumentException("Invalid step fields.");
+            if (kind == "read" && step.ContainsKey("value") == step.ContainsKey("posted"))
+                throw new ArgumentException("A read requires exactly one of value and posted.");
+            if (kind == "write" && (string?)step["commit"] is not ("fresh" or "never"))
+                throw new ArgumentException("A write commits fresh or never.");
+            if (kind == "if")
+            {
+                ValidateSteps(step["then"]!.AsArray());
+                if (step["else"] is { } otherwise) ValidateSteps(otherwise.AsArray());
+            }
+            else if (kind == "try")
+            {
+                ValidateSteps(step["try"]!.AsArray());
+                ValidateSteps(step["catch"]!.AsArray());
+            }
+            else if (kind == "gather")
+                foreach (var nodeBody in step["gather"]!.AsArray())
+                {
+                    var body = nodeBody!.AsArray();
+                    if (body.Count == 0 || !Starts(body[0]!.AsObject()))
+                        throw new ArgumentException("A member starts with an operation.");
+                    ValidateSteps(body);
+                }
+        }
+    }
+
+    private static bool Starts(JsonObject step)
+    {
+        if (step.ContainsKey("read") || step.ContainsKey("write") || step.ContainsKey("call")) return true;
+        return step["try"] is JsonArray body && body.Count > 0 && Starts(body[0]!.AsObject());
+    }
+
     private sealed class State
     {
         public HashSet<string> Ledger { get; } = new(StringComparer.Ordinal);
@@ -21,7 +97,8 @@ internal sealed class Script(JsonObject script) : IScenario
         {
             "read" => OperationKind.Read,
             "write" => OperationKind.Write,
-            _ => OperationKind.Call,
+            "call" => OperationKind.Call,
+            _ => throw new ArgumentException("Unknown capability."),
         }, StringComparer.Ordinal);
 
     public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)

@@ -51,6 +51,24 @@ const SCRIPTS = new Map<string, Script>(
     }),
 );
 
+test("script rejects invalid steps before running", () => {
+  for (const step of [
+    { unknown: "x" },
+    { mark: "x", extra: true },
+    { mark: "x", note: "y" },
+    { read: "x", value: "a", posted: "b" },
+    { write: "x", key: "k", commit: "unknown" },
+    { if: "x", is: "y", then: [], else: [{ count: "x", extra: 1 }] },
+    { try: [], catch: [{ unknown: "x" }] },
+    { gather: [[{ call: "x", extra: 1 }]] },
+  ]) {
+    assert.throws(() => scenario({ name: "test", operations: {}, steps: [step], metrics: {} }));
+  }
+  assert.throws(() =>
+    scenario({ name: "test", operations: {}, steps: [], metrics: {}, extra: true } as Script),
+  );
+});
+
 async function record(definition: Json, name: string): Promise<Json> {
   const script = SCRIPTS.get(name) as Script;
   const result = await run(Experiment.parse(definition), scenario(script), {
