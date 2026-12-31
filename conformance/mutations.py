@@ -207,6 +207,7 @@ ORACLE = "|".join(
         "ReconciledTests",
         "ParallelTests",
         "UnchangedTests",
+        "SarifTests",
     )
 )
 
@@ -584,8 +585,43 @@ def check():
         ),
         ("exploration.py", "if lone - set(operations):", "if False:"),
         ("exploration.py", "_DIGITS = 14 * 9", "_DIGITS = 13 * 9"),
-        # An exploration's junit.xml fails each finding and the failing
-        # control, and states why a search cannot vouch for what it did not
+        # SARIF beside junit.xml (ADR 0082): a failed arm is an error, the
+        # assurance a warning only where it is a gate, an unresolved finding a
+        # warning, a fixed one no result; every result names its rule's index
+        # and the path as given, and a log not asked for is removed.
+        (
+            "reporting.py",
+            '("violation", "error")\n            if row.outcome == "Failed"',
+            '("violation", "warning")\n            if row.outcome == "Failed"',
+        ),
+        (
+            "reporting.py",
+            '"warning" if gate else "note",',
+            '"note" if gate else "warning",',
+        ),
+        ("reporting.py", 'if s not in ("", ".")]', 'if s != ""]'),
+        (
+            "reporting.py",
+            '    "report.sarif",\n    "explore.sarif",\n',
+            '    "explore.sarif",\n',
+        ),
+        (
+            "reporting.py",
+            'if kind != "fixed"',
+            'if kind not in ("fixed", "unresolved")',
+        ),
+        ("reporting.py", '"ruleIndex": _SARIF_INDEX[rule],', '"ruleIndex": 0,'),
+        (
+            "reporting.py",
+            '                "finding",\n                "error",',
+            '                "finding",\n                "warning",',
+        ),
+        (
+            "cli.py",
+            "report(result, args.out, before, sarif=args.path if args.sarif else None)",
+            "report(result, args.out, before)",
+        ),
+        # An exploration's junit.xml fails each finding and the failing        # control, and states why a search cannot vouch for what it did not
         # find; changes.html embeds the comparison, and a reused folder keeps
         # no stale page or stage report (#72).
         (
@@ -2699,6 +2735,7 @@ def check():
             "parallel",
             "mcp",
             "unchanged",
+            "sarif",
         )
     ]
 
@@ -5339,8 +5376,44 @@ def check_dotnet():
             "private const int Digits = 14 * 9;",
             "private const int Digits = 13 * 9;",
         ),
-        # An exploration's junit.xml and changes.html, as in the Python cases
-        # (#72).
+        # SARIF as in the Python cases (ADR 0082).
+        (
+            "Reports.cs",
+            '? ("violation", "error", $"{after.Name}: {Explain(row, after)}")',
+            '? ("violation", "warning", $"{after.Name}: {Explain(row, after)}")',
+        ),
+        (
+            "Reports.cs",
+            'SarifLogs = ["report.sarif", "explore.sarif", "changes.sarif"];',
+            'SarifLogs = ["explore.sarif", "changes.sarif"];',
+        ),
+        (
+            "Sarif.cs",
+            'b.ToString("X2", CultureInfo.InvariantCulture)',
+            'b.ToString("x2", CultureInfo.InvariantCulture)',
+        ),
+        ("Sarif.cs", "Array.FindIndex(Rules, r => r.Id == rule)", "0"),
+        (
+            "SearchComparison.cs",
+            'Entries().Where(e => e.Kind != "fixed")',
+            'Entries().Where(e => e.Kind is not ("fixed" or "new"))',
+        ),
+        (
+            "SearchComparison.cs",
+            '.Select((c, i) => ("finding", "error",',
+            '.Select((c, i) => ("finding", "warning",',
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            "Reports.WriteExploration(exploration, directory, options.Sarif ? options.Path : null);",
+            "Reports.WriteExploration(exploration, directory, null);",
+        ),
+        (
+            "Arguments.cs",
+            'if (name is "--dry-run" or "--sarif")',
+            'if (name is "--dry-run")',
+        ),
+        # An exploration's junit.xml and changes.html, as in the Python cases        # (#72).
         (
             "Reports.cs",
             'outputs.Add(("junit.xml", SearchComparison.ExplorationJUnit(exploration)));',
@@ -6718,8 +6791,8 @@ def check_dotnet():
         ),
         (
             "Arguments.cs",
-            '"--budget", "--out", "--stop-file", "--manifest", "--alone"],',
-            '"--budget", "--out", "--manifest", "--alone"],',
+            '"--budget", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],',
+            '"--budget", "--out", "--manifest", "--alone", "--sarif"],',
         ),
         (
             "../Perturb.Cli/Program.cs",
@@ -8304,6 +8377,47 @@ TYPESCRIPT = [
         "report.ts",
         'const stalled = e.candidates.filter((c) => c.verdict === "incomplete").length;',
         "const stalled: number = 0;",
+    ),
+    # SARIF as in the Python cases (ADR 0082).
+    (
+        "report.ts",
+        'row.outcome === "Failed" ? "error" : "warning",',
+        'row.outcome === "Failed" ? "warning" : "error",',
+    ),
+    (
+        "report.ts",
+        'const SARIF_LOGS = ["report.sarif", "explore.sarif", "changes.sarif"];',
+        'const SARIF_LOGS = ["explore.sarif", "changes.sarif"];',
+    ),
+    (
+        "report.ts",
+        "new Map(SARIF_RULES.map(([rule], n) => [rule, n]))",
+        "new Map(SARIF_RULES.map(([rule], n) => [rule, n + 1]))",
+    ),
+    (
+        "report.ts",
+        '`%${byte.toString(16).toUpperCase().padStart(2, "0")}`',
+        '`%${byte.toString(16).padStart(2, "0")}`',
+    ),
+    (
+        "report.ts",
+        'if (kind !== "fixed") entries.push(',
+        'if (kind !== "fixed" && kind !== "new") entries.push(',
+    ),
+    (
+        "report.ts",
+        '["finding", "error", `${name}: finding-',
+        '["finding", "warning", `${name}: finding-',
+    ),
+    (
+        "cli.ts",
+        "reportExploration(found, out, args.sarif ? { sarif: args.path } : {});",
+        "reportExploration(found, out, {});",
+    ),
+    (
+        "cli.ts",
+        'if (name === "--dry-run" || name === "--sarif") {',
+        'if (name === "--dry-run") {',
     ),
     ("report.ts", '["changes.html", page.replace(', '["changes.htm", page.replace('),
     (
@@ -10594,8 +10708,8 @@ TYPESCRIPT = [
     ),
     (
         "report.ts",
-        '  if (change !== null) outputs.set("comparison.json", comparisonJson(change, "indented"));\n  // The',
-        "  // The",
+        '  if (change !== null) outputs.set("comparison.json", comparisonJson(change, "indented"));\n  if (options.sarif',
+        "  if (options.sarif",
     ),
     (
         "report.ts",
@@ -11305,8 +11419,8 @@ TYPESCRIPT = [
     ("cli.ts", "const BLANK = /^[ \\t\\n\\v\\f\\r]*$/;", "const BLANK = /^$/;"),
     (
         "cli.ts",
-        'explore: ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest", "--alone"],',
-        'explore: ["--variant", "--depth", "--budget", "--out", "--manifest", "--alone"],',
+        'explore: ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],',
+        'explore: ["--variant", "--depth", "--budget", "--out", "--manifest", "--alone", "--sarif"],',
     ),
     (
         "cli.ts",
@@ -11316,8 +11430,8 @@ TYPESCRIPT = [
     ("cli.ts", "?.isFile() === true;", " !== undefined;"),
     (
         "cli.ts",
-        "        args.stopFile,\n      );\n      reportExploration(found, out);",
-        "        null,\n      );\n      reportExploration(found, out);",
+        "        args.stopFile,\n      );\n      reportExploration(found, out, args.sarif ? { sarif: args.path } : {});",
+        "        null,\n      );\n      reportExploration(found, out, args.sarif ? { sarif: args.path } : {});",
     ),
     ("cli.ts", 'if (command === "--version") {', 'if (command === "--versions") {'),
     # The reader binds a deferral's witness to after its call's injections, a
@@ -12167,7 +12281,15 @@ def check_typescript():
     # rest, the command-line suite's 8 s of one core above all. A mutation they
     # miss still meets every suite, so the order costs time, never a verdict.
     first = {
-        "cli.ts": ("arguments", "cli", "claims", "reconciled", "late", "redeliver"),
+        "cli.ts": (
+            "arguments",
+            "cli",
+            "claims",
+            "reconciled",
+            "late",
+            "redeliver",
+            "sarif",
+        ),
         "engine.ts": (
             "parallel",
             "engine",
@@ -12208,6 +12330,7 @@ def check_typescript():
             "unchanged",
         ),
         "report.ts": (
+            "sarif",
             "statistics",
             "targets",
             "explore",
