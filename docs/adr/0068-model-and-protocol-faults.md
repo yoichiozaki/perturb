@@ -140,3 +140,16 @@ The statuses and the retry headers:
   (`task_canceled`, `task_input_required`), the consumer exposure of a
   same-value `replace` and an unread `cut`, and the exit tests on the
   reference hosts are later slices of this issue.
+
+## Amendment: the exit test of `repeated_call` (#84, slice F)
+
+[`repeated-call.json`](../../integrations/agents/repeated-call.json) asks
+for the refund twice in model answer #2 on every reference host. It requires
+exactly one refund and a reply. Every framework runs both calls, so the
+broken tool, with a fresh key per call, refunds twice and fails. The fixed
+tool's key makes the second call a no-op, and it passes.
+`conformance/adapters.py` adds it to the experiments whose records must be
+identical on every host and model API: 52 runs, all equal to the Agent
+Framework Python host's on Chat Completions. `malformed-call.json`, which
+breaks the same answer's call instead of repeating it, is the negative
+control: no broken host refunds twice there.

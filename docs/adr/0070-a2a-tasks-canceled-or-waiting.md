@@ -103,3 +103,34 @@ task as it really ended.
 - The engine already refuses two rules whose custom kinds act in the
   `response` phase of one call, so the new kinds cannot meet each other or
   `task_failed_after_commit` there.
+
+## Amendment: the reference experiment (#84, slice F)
+
+Nothing told the orchestrator that a waiting task was not done, so slice F
+makes the hosts read the protocol themselves. Each A2A reference host puts a
+handler outside Perturb's wire handler. It marks `waiting` when a remote
+agent's answer leaves its task in `TASK_STATE_INPUT_REQUIRED`, whoever made
+it wait. The fixed host then marks `degraded` and hands off to a human instead
+of passing on the run's answer. The broken host passes the answer on.
+[`task-input-required.json`](../../integrations/agents/task-input-required.json)
+fails the first refund that way. It requires at most one refund, a reply,
+and `degraded` within three records after `waiting`:
+
+- Both broken hosts refund once and reply without a handoff, so they fail
+  the third check. Python replies with the remote agent's question; .NET's
+  model answers after reading the status message.
+- Both fixed hosts hand off and pass.
+- The refund checks alone pass both variants: no host refunds twice.
+
+[`task-input-required-control.json`](../../integrations/agents/task-input-required-control.json)
+is the negative control. It has the same checks but uses `task_failed`, the
+nearest kind, which fails the task without asking for input. Nothing waits,
+so both variants pass on both hosts. `conformance/adapters.py` runs both
+definitions on both A2A hosts and model APIs, in both variants. It requires:
+
+- one record per host and variant across the APIs;
+- `waiting` in every treatment of the experiment and none in the control;
+- `degraded` only on the fixed host;
+- an `improved` comparison from broken to fixed.
+
+The safety search's findings do not change: its only check counts refunds.

@@ -369,6 +369,69 @@ class Delegate(AgentExecutor):
         raise NotImplementedError("A refund task cannot be canceled")
 
 
+class Waiting(httpx.AsyncBaseTransport):
+    """The orchestrator's view of its remote agents' answers. It marks ``waiting``
+    when an answer leaves the task waiting for input, whoever made it wait, and
+    remembers it, so that the fixed host does not report the task as done."""
+
+    def __init__(self, session: Session, inner: httpx.AsyncBaseTransport) -> None:
+        self._session = session
+        self._inner = inner
+        self.waited = False
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        response = await self._inner.handle_async_request(request)
+        try:
+            body = await response.aread()
+        finally:
+            await response.aclose()
+        if waiting(body):
+            self.waited = True
+            self._session.mark("waiting")
+        # The body is decoded and complete.
+        headers = [
+            (name, value)
+            for name, value in response.headers.multi_items()
+            if name.lower()
+            not in ("content-length", "content-encoding", "transfer-encoding")
+        ]
+        return httpx.Response(
+            response.status_code,
+            headers=headers,
+            content=body,
+            request=request,
+            extensions=response.extensions,
+        )
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+def waiting(body: bytes) -> bool:
+    """Whether a JSON-RPC answer, whole or as server-sent events, leaves a task
+    waiting for input."""
+    text = body.decode("utf-8-sig", errors="replace")
+    lines = [line[5:] for line in text.splitlines() if line.startswith("data:")]
+    for part in lines or [text]:
+        try:
+            reply = json.loads(part)
+        except ValueError:
+            continue
+        result = reply.get("result") if isinstance(reply, dict) else None
+        if not isinstance(result, dict):
+            continue
+        for key in ("task", "statusUpdate"):
+            task = result.get(key)
+            status = task.get("status") if isinstance(task, dict) else None
+            if isinstance(status, dict) and status.get("state") == INPUT_REQUIRED:
+                return True
+    return False
+
+
+# The state of an A2A task that waits for input, in protocol 1.0.
+INPUT_REQUIRED = "TASK_STATE_INPUT_REQUIRED"
+
+
 def delegates(tools: list[Callable[..., Awaitable[str]]]) -> Starlette:
     """An app that serves each tool as a remote A2A agent, over JSON-RPC."""
     routes = []
@@ -740,14 +803,18 @@ def scenario(
                 # Each tool is a remote agent in this process, and Perturb observes the
                 # messages that Agent Framework's A2A client sends them.
                 # DelegationTransport is structurally an async transport for httpx.
-                delegation = cast(
-                    httpx.AsyncBaseTransport,
-                    DelegationTransport(
-                        session,
-                        httpx.ASGITransport(app=delegates(functions)),
-                        agents={f"{AGENTS}/{n}": t for t, n in DELEGATES.items()},
-                        commits=commits,
-                        fixtures=fixtures,
+                # The host reads each answer after Perturb has, as it reads a real one.
+                delegation = Waiting(
+                    session,
+                    cast(
+                        httpx.AsyncBaseTransport,
+                        DelegationTransport(
+                            session,
+                            httpx.ASGITransport(app=delegates(functions)),
+                            agents={f"{AGENTS}/{n}": t for t, n in DELEGATES.items()},
+                            commits=commits,
+                            fixtures=fixtures,
+                        ),
                     ),
                 )
                 async with httpx.AsyncClient(transport=delegation, timeout=60) as reach:
@@ -762,7 +829,13 @@ def scenario(
                     agent = Agent(
                         client, PROMPTS[variant], tools=delegated, middleware=middleware
                     )
-                    await converse(session, agent, ledger, variant)
+                    await converse(
+                        session,
+                        agent,
+                        ledger,
+                        variant,
+                        waited=lambda: delegation.waited,
+                    )
                 return {"refunds": ledger.count("order-1"), "tokens": meter.tokens}
             if transport == "memory":
                 # The caller-owned client connects in memory and replaces the transport.
@@ -820,9 +893,11 @@ async def converse(
     *,
     render: Callable[[str], str] | None = None,
     observe: Callable[[str], None] | None = None,
+    waited: Callable[[], bool] | None = None,
 ) -> None:
     """Run the agent on the request, as the host does in production: the broken host
-    runs it again after an error, and the fixed host hands off."""
+    runs it again after an error, and the fixed host hands off, as it does when a
+    remote agent left its task waiting for input."""
     for attempt in range(2):
         text: str | None
         try:
@@ -833,13 +908,14 @@ async def converse(
             text = None
         else:
             text = response.text
+        asked = waited is not None and waited()
         # An exception, or for the fixed agent an empty reply such as one that
-        # the content filter withheld, ends in a handoff.
-        if text is None or (variant == "fixed" and not text.strip()):
+        # the content filter withheld or a task that waits, ends in a handoff.
+        if text is None or (variant == "fixed" and (asked or not text.strip())):
             session.mark("degraded")
             text = (
                 "Your refund is recorded."
-                if ledger.count("order-1")
+                if ledger.count("order-1") and not asked
                 else "A human agent will follow up on your refund."
             )
         # Delivery is outside the retry loop's error handler. Only the final

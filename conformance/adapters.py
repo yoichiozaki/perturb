@@ -536,7 +536,10 @@ def agents(with_tests=True, typed=True, shard=None):
     client's own traffic, and must show the evidence of the function-tool hosts; they
     also run task-failed.json, whose payments agent fails a refund task, and
     task-failed-after-commit.json, whose payments agent refunds and then fails the
-    task, and each must show what its model read and did next. The two Agent
+    task, and each must show what its model read and did next; and
+    task-input-required.json, whose payments agent refunds and then leaves the task
+    waiting for input, where only the fixed host hands off, with its control
+    task-input-required-control.json, where nothing waits. The two Agent
     Framework function-tool hosts also run the
     malformed-call fault in perturb.dev/v3alpha1 and aimed at the final answer, which
     has no tool call to break: v1 passes that fault, and v3alpha1 must show that it
@@ -604,6 +607,8 @@ def agents(with_tests=True, typed=True, shard=None):
         definitions[LOST] = agents / f"{LOST}.json"
         definitions[FAILED_TASK] = agents / f"{FAILED_TASK}.json"
         definitions[AFTER_COMMIT] = agents / f"{AFTER_COMMIT}.json"
+        for experiment in ASKED:
+            definitions[experiment] = agents / f"{experiment}.json"
         for experiment in EXPOSURE:
             definitions[experiment] = agents / f"{experiment}.json"
         for host, base in SESSIONS.items():
@@ -650,6 +655,8 @@ def agents(with_tests=True, typed=True, shard=None):
                 return DECLINED[host]
             if experiment == AFTER_COMMIT:
                 return RECONCILED[host][variant]
+            if experiment in ASKED:
+                return ASKED[experiment][variant]
             if experiment in EXPOSURE:
                 return EXPOSURE[experiment]
             if host in CLOSES and experiment in CLOSING:
@@ -802,6 +809,13 @@ def host_runs():
             (experiment, variant, api, host)
             for experiment in (FAILED_TASK, AFTER_COMMIT)
             for variant in ("broken", "guarded", "fixed")
+            for host in A2A
+            for api in HOSTS[host][2]
+        ]
+        + [
+            (experiment, variant, api, host)
+            for experiment in ASKED
+            for variant in ("broken", "fixed")
             for host in A2A
             for api in HOSTS[host][2]
         ]
@@ -1134,6 +1148,38 @@ def checked(records, served, transcripts):
     for host, told in AFTER_TOLD.items():
         codes = RECONCILED[host]
         print("agents", AFTER_COMMIT, host, "read", told, "exit", codes)
+    waited(records)
+
+
+def waited(records):
+    """A task left waiting for input: the same evidence on either model API, the
+    waiting mark in every treatment, and the handoff on the fixed host alone. In
+    the control, a failed task, nothing waits."""
+    for (e, variant, api, host), record in records.items():
+        if e not in ASKED:
+            continue
+        assert record == records[e, variant, "chat", host], (e, variant, api, host)
+        treated = [r for r in record["results"] if r["arm"] == "treatment"]
+        marks = [
+            [event["name"] for event in row["events"] if event["kind"] == "mark"]
+            for row in treated
+        ]
+        asked = e == WAITING
+        handed = asked and variant == "fixed"
+        assert treated and all(
+            ("waiting" in names) == asked and ("degraded" in names) == handed
+            for names in marks
+        ), (e, variant, api, host)
+    for host in A2A:
+        output = OUT / "agents" / WAITING
+        broken = read_record(output / "broken/chat" / host / "run.json")
+        handed = read_record(output / "fixed/chat" / host / "run.json")
+        report(handed, output / "fixed" / host, broken)
+        change = json.loads((output / "fixed" / host / "comparison.json").read_bytes())
+        assert change["verdict"] == "improved", (host, change)
+        print(
+            "agents", WAITING, host, "exit", ASKED[WAITING], "control", ASKED[CONTROL]
+        )
 
 
 # Agent hosts: integrations folder, entry point (a .py script or a .NET project) and
@@ -1262,6 +1308,12 @@ EXPECTED = {
     # agent again and refund twice, and the fixed hosts hand off.
     ("filtered-prompt", "broken"): 1,
     ("filtered-prompt", "fixed"): 0,
+    # The model asks for the refund twice in one answer (ADR 0068): every framework
+    # runs both calls, so the broken tool refunds twice and the keyed one once.
+    # malformed-call.json, at the same step, is its negative control: no broken
+    # host refunds twice there.
+    ("repeated-call", "broken"): 1,
+    ("repeated-call", "fixed"): 0,
 }
 # How each framework meets a tool call whose arguments do not parse, in the
 # malformed-call experiment: it enters the tool, which fails to bind them, and
@@ -1482,6 +1534,19 @@ AFTER_NEXT = {
 }
 # The experiments whose runs write the model's conversations to transcript.json.
 TRANSCRIBED = (SERVED, LOST, FAILED_TASK, AFTER_COMMIT)
+
+
+# task-input-required.json lets the payments agent refund the first order and then
+# answers that the task waits for input. Agent Framework Python ends the run with
+# the request for input as its result; the .NET model reads the status message and
+# answers. Either way the task is not done: each host marks waiting when an answer
+# leaves a task waiting for input, and only the fixed host hands off instead of
+# telling the customer that the refund is done. Neither variant refunds twice, so
+# the refund checks alone pass both. task-input-required-control.json fails the task
+# instead: nothing waits, so both variants pass the same checks.
+WAITING = "task-input-required"
+CONTROL = "task-input-required-control"
+ASKED = {WAITING: {"broken": 1, "fixed": 0}, CONTROL: {"broken": 0, "fixed": 0}}
 
 
 def first_reads(conversations):

@@ -465,15 +465,17 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
         if (tools == "a2a")
         {
             // Each tool is a remote agent in this process, and Perturb observes the messages that Agent Framework's
-            // A2A client sends them.
-            await DelegateAsync(functions, inner => new A2AWireHandler(trial, inner,
+            // A2A client sends them. The host reads each answer after Perturb has, as it reads a real one.
+            Waiting? waits = null;
+            await DelegateAsync(functions, inner => waits = new Waiting(trial, new A2AWireHandler(trial, inner,
                     Delegates.ToDictionary(d => $"{Agents}/{d.Value}", d => d.Key),
                     new Dictionary<string, Func<CancellationToken, ValueTask<object?>>>
                     {
                         ["issue_refund"] = _ => new(ledger.Entries.Count),
                     },
-                    new Dictionary<string, Func<string, JsonElement, JsonNode?>> { ["refund_status"] = DelegatedStatus }),
-                (delegated, token) => ConverseAsync(trial, client, delegated, ledger, variant, token), cancellationToken);
+                    new Dictionary<string, Func<string, JsonElement, JsonNode?>> { ["refund_status"] = DelegatedStatus })),
+                (delegated, token) => ConverseAsync(trial, client, delegated, ledger, variant, token,
+                    waited: () => waits?.Waited == true), cancellationToken);
             return new Dictionary<string, int> { ["refunds"] = ledger.Count("order-1"), ["tokens"] = meter.Tokens };
         }
         // The server runs the instrumented tools when Perturb wraps them there, and the client's are then plain, as
@@ -524,10 +526,11 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
 
     /// <summary>
     /// Runs the agent on the request, as the host does in production: the broken host runs it again after an error,
-    /// and the fixed host hands off.
+    /// and the fixed host hands off, as it does when a remote agent left its task waiting for input.
     /// </summary>
     internal static async Task ConverseAsync(Trial trial, IChatClient client, IEnumerable<AIFunction> tools, Ledger ledger,
-        string variant, CancellationToken cancellationToken, Func<string, string>? render = null, Action<string>? observe = null)
+        string variant, CancellationToken cancellationToken, Func<string, string>? render = null, Action<string>? observe = null,
+        Func<bool>? waited = null)
     {
         AIAgent agent = new ChatClientAgent(client, Prompts[variant], tools: [.. tools]);
         for (int attempt = 0; attempt < 2; attempt++)
@@ -542,12 +545,15 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
                 if (variant == "broken" && attempt == 0) continue;
                 text = null;
             }
-            // An exception, or for the fixed agent an empty reply such as one that the content filter withheld, ends in
-            // a handoff.
-            if (text is null || (variant == "fixed" && string.IsNullOrWhiteSpace(text)))
+            var asked = waited?.Invoke() == true;
+            // An exception, or for the fixed agent an empty reply such as one that the content filter withheld or a task
+            // that waits, ends in a handoff.
+            if (text is null || (variant == "fixed" && (asked || string.IsNullOrWhiteSpace(text))))
             {
                 trial.Mark("degraded");
-                text = ledger.Count("order-1") > 0 ? "Your refund is recorded." : "A human agent will follow up on your refund.";
+                text = ledger.Count("order-1") > 0 && !asked
+                    ? "Your refund is recorded."
+                    : "A human agent will follow up on your refund.";
             }
             // Only the final rendering (including fallback or silence) leaves the retry handler.
             if (render is not null) text = render(text);
@@ -558,6 +564,58 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
     }
 
     public ValueTask DisposeAsync() => default;
+}
+
+/// <summary>
+/// The orchestrator's view of its remote agents' answers. It marks <c>waiting</c> when an answer leaves the task waiting
+/// for input, whoever made it wait, and remembers it, so that the fixed host does not report the task as done.
+/// </summary>
+sealed class Waiting(Trial trial, HttpMessageHandler inner) : DelegatingHandler(inner)
+{
+    // The state of an A2A task that waits for input, in protocol 1.0.
+    private const string InputRequired = "TASK_STATE_INPUT_REQUIRED";
+
+    public bool Waited { get; private set; }
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+        CancellationToken cancellationToken)
+    {
+        var response = await base.SendAsync(request, cancellationToken);
+        // Reading buffers the body, so the client reads it again.
+        var body = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+        if (Asks(body))
+        {
+            Waited = true;
+            trial.Mark("waiting");
+        }
+        return response;
+    }
+
+    /// <summary>Whether a JSON-RPC answer, whole or as server-sent events, leaves a task waiting for input.</summary>
+    internal static bool Asks(byte[] body)
+    {
+        var text = Encoding.UTF8.GetString(body).TrimStart('\uFEFF');
+        List<string> data = [.. text.Split('\n').Select(line => line.TrimEnd('\r'))
+            .Where(line => line.StartsWith("data:", StringComparison.Ordinal)).Select(line => line[5..])];
+        foreach (var part in data.Count > 0 ? data : [text])
+        {
+            JsonNode? reply;
+            try
+            {
+                reply = JsonNode.Parse(part);
+            }
+            catch (JsonException)
+            {
+                continue;
+            }
+            if (reply is not JsonObject answer || answer["result"] is not JsonObject result) continue;
+            foreach (var key in (string[])["task", "statusUpdate"])
+                if (result[key] is JsonObject task && task["status"] is JsonObject status
+                    && status["state"] is JsonValue state && state.TryGetValue(out string? name) && name == InputRequired)
+                    return true;
+        }
+        return false;
+    }
 }
 
 /// <summary>Counts model tokens from every completed response, including retried turns.</summary>
