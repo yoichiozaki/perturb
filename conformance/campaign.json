@@ -1,0 +1,112 @@
+{
+  "valid": [
+    {
+      "name": "ordered-cells",
+      "plan": {
+        "apiVersion": "perturb.dev/campaign/v1alpha1",
+        "name": "campaign",
+        "definition": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "system": {"id": "system", "revision": "v1"},
+        "dataset": {"id": "dataset", "version": "v1"},
+        "sampling": "independent",
+        "tolerance": 500,
+        "confidence": 9500,
+        "stopping": "fixed",
+        "exclusions": "none",
+        "cells": [
+          {"task": "1-task", "replicate": 1, "seed": 0, "trial": 1},
+          {"task": "1-task", "replicate": 1, "seed": 0, "trial": 2}
+        ]
+      }
+    },
+      {
+        "name": "same-seed-different-tasks",
+        "plan": {
+          "apiVersion": "perturb.dev/campaign/v1alpha1",
+          "name": "campaign",
+          "definition": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "system": {"id": "system", "revision": "v1"},
+          "dataset": {"id": "dataset", "version": "v1"},
+          "sampling": "independent",
+          "tolerance": 500,
+          "confidence": 9500,
+          "stopping": "fixed",
+          "exclusions": "none",
+          "cells": [
+            {"task": "first", "replicate": 1, "seed": 1, "trial": 1},
+            {"task": "second", "replicate": 1, "seed": 1, "trial": 1}
+          ]
+        }
+      },
+      {
+        "name": "maximum-aliases",
+        "plan": {
+          "apiVersion": "perturb.dev/campaign/v1alpha1",
+          "name": "campaign",
+          "definition": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "system": {"id": "system", "revision": "v1"},
+          "dataset": {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "version": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+          "sampling": "independent",
+          "tolerance": 500,
+          "confidence": 9500,
+          "stopping": "fixed",
+          "exclusions": "none",
+          "cells": [{"task": "task", "replicate": 1000, "seed": 1000000, "trial": 100}]
+        }
+      }
+  ],
+  "invalid": [
+    {
+      "name": "label-trailing-newline",
+      "plan": {"apiVersion":"perturb.dev/campaign/v1alpha1","name":"campaign\n","definition":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","system":{"id":"system","revision":"v1"},"dataset":{"id":"dataset","version":"v1"},"sampling":"independent","tolerance":500,"confidence":9500,"stopping":"fixed","exclusions":"none","cells":[{"task":"task","replicate":1,"seed":0,"trial":1}]}
+    },
+    {
+      "name": "alias-trailing-carriage-return",
+      "plan": {"apiVersion":"perturb.dev/campaign/v1alpha1","name":"campaign","definition":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","system":{"id":"system\r","revision":"v1"},"dataset":{"id":"dataset","version":"v1"},"sampling":"independent","tolerance":500,"confidence":9500,"stopping":"fixed","exclusions":"none","cells":[{"task":"task","replicate":1,"seed":0,"trial":1}]}
+    },
+    {
+      "name": "alias-trailing-newline",
+      "plan": {"apiVersion":"perturb.dev/campaign/v1alpha1","name":"campaign","definition":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","system":{"id":"system\n","revision":"v1"},"dataset":{"id":"dataset","version":"v1"},"sampling":"independent","tolerance":500,"confidence":9500,"stopping":"fixed","exclusions":"none","cells":[{"task":"task","replicate":1,"seed":0,"trial":1}]}
+    },
+    {
+      "name": "unknown-field",
+      "plan": {"apiVersion":"perturb.dev/campaign/v1alpha1","name":"campaign","definition":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","system":{"id":"system","revision":"v1"},"dataset":{"id":"dataset","version":"v1"},"sampling":"independent","tolerance":500,"confidence":9500,"stopping":"fixed","exclusions":"none","cells":[{"task":"task","replicate":1,"seed":0,"trial":1}],"extra":true}
+    },
+    {
+      "name": "duplicate-cell",
+      "plan": {"apiVersion":"perturb.dev/campaign/v1alpha1","name":"campaign","definition":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","system":{"id":"system","revision":"v1"},"dataset":{"id":"dataset","version":"v1"},"sampling":"independent","tolerance":500,"confidence":9500,"stopping":"fixed","exclusions":"none","cells":[{"task":"task","replicate":1,"seed":0,"trial":1},{"task":"task","replicate":1,"seed":0,"trial":1}]}
+    },
+    {
+      "name": "invalid-alias",
+      "plan": {"apiVersion":"perturb.dev/campaign/v1alpha1","name":"campaign","definition":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","system":{"id":"private data","revision":"v1"},"dataset":{"id":"dataset","version":"v1"},"sampling":"independent","tolerance":500,"confidence":9500,"stopping":"fixed","exclusions":"none","cells":[{"task":"task","replicate":1,"seed":0,"trial":1}]}
+    },
+    {
+      "name": "wrong-sampling",
+      "plan": {"apiVersion":"perturb.dev/campaign/v1alpha1","name":"campaign","definition":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","system":{"id":"system","revision":"v1"},"dataset":{"id":"dataset","version":"v1"},"sampling":"scripted","tolerance":500,"confidence":9500,"stopping":"fixed","exclusions":"none","cells":[{"task":"task","replicate":1,"seed":0,"trial":1}]}
+    },
+    {
+      "name": "wrong-stopping",
+      "plan": {"apiVersion":"perturb.dev/campaign/v1alpha1","name":"campaign","definition":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","system":{"id":"system","revision":"v1"},"dataset":{"id":"dataset","version":"v1"},"sampling":"independent","tolerance":500,"confidence":9500,"stopping":"optional","exclusions":"none","cells":[{"task":"task","replicate":1,"seed":0,"trial":1}]}
+    },
+    {
+      "name": "exclusions",
+      "plan": {"apiVersion":"perturb.dev/campaign/v1alpha1","name":"campaign","definition":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","system":{"id":"system","revision":"v1"},"dataset":{"id":"dataset","version":"v1"},"sampling":"independent","tolerance":500,"confidence":9500,"stopping":"fixed","exclusions":"drop","cells":[{"task":"task","replicate":1,"seed":0,"trial":1}]}
+    },
+    {
+      "name": "empty-cells",
+      "plan": {"apiVersion":"perturb.dev/campaign/v1alpha1","name":"campaign","definition":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","system":{"id":"system","revision":"v1"},"dataset":{"id":"dataset","version":"v1"},"sampling":"independent","tolerance":500,"confidence":9500,"stopping":"fixed","exclusions":"none","cells":[]}
+    },
+    {
+      "name": "boolean-trial",
+      "plan": {"apiVersion":"perturb.dev/campaign/v1alpha1","name":"campaign","definition":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","system":{"id":"system","revision":"v1"},"dataset":{"id":"dataset","version":"v1"},"sampling":"independent","tolerance":500,"confidence":9500,"stopping":"fixed","exclusions":"none","cells":[{"task":"task","replicate":1,"seed":0,"trial":true}]}
+    },
+    {
+      "name": "seed-overflow",
+      "plan": {"apiVersion":"perturb.dev/campaign/v1alpha1","name":"campaign","definition":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","system":{"id":"system","revision":"v1"},"dataset":{"id":"dataset","version":"v1"},"sampling":"independent","tolerance":500,"confidence":9500,"stopping":"fixed","exclusions":"none","cells":[{"task":"task","replicate":1,"seed":1000001,"trial":1}]}
+    },
+    {
+      "name": "missing-revision",
+      "plan": {"apiVersion":"perturb.dev/campaign/v1alpha1","name":"campaign","definition":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","system":{"id":"system"},"dataset":{"id":"dataset","version":"v1"},"sampling":"independent","tolerance":500,"confidence":9500,"stopping":"fixed","exclusions":"none","cells":[{"task":"task","replicate":1,"seed":0,"trial":1}]}
+    }
+  ]
+}

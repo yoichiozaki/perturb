@@ -12,6 +12,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any, TypeVar
 
+from ._campaign import plan_campaign, verify_campaign
 from .engine import Intervention, _assurance, _assurance_text, _required, phase_of, run
 from .exploration import Exploration, _exact, explore
 from .model import (
@@ -360,10 +361,55 @@ def main() -> int:
     comparing.add_argument(
         "--out", action=_Once, type=Path, default=Path("perturb-changes")
     )
+    planning = commands.add_parser(
+        "plan-campaign",
+        allow_abbrev=False,
+        help="declare the task cohort of an independent sampling gate",
+    )
+    planning.add_argument("path", type=Path, metavar="DEFINITION")
+    planning.add_argument("--task", action="append", required=True, metavar="ALIAS")
+    planning.add_argument(
+        "--replicates", action=_Once, type=_strict_int, required=True, metavar="N"
+    )
+    for option in ("--system", "--revision", "--dataset", "--version"):
+        planning.add_argument(option, action=_Once, required=True)
+    planning.add_argument(
+        "--out", action=_Once, type=Path, required=True, metavar="PLAN"
+    )
+    verifying = commands.add_parser(
+        "verify-campaign",
+        allow_abbrev=False,
+        help="check records against a predeclared task cohort",
+    )
+    verifying.add_argument("path", type=Path, metavar="PLAN")
+    verifying.add_argument("paths", nargs="+", type=Path, metavar="RECORD")
+    verifying.add_argument(
+        "--out", action=_Once, type=Path, required=True, metavar="FOLDER"
+    )
     args = parser.parse_args()
     try:
         if args.command == "semantic":
             return _semantic(args)
+        if args.command == "plan-campaign":
+            plan_campaign(
+                _definition(args.path)[0],
+                args.task,
+                args.replicates,
+                args.system,
+                args.revision,
+                args.dataset,
+                args.version,
+                args.out,
+            )
+            print(args.out)
+            return 0
+        if args.command == "verify-campaign":
+            gate, reasons = verify_campaign(args.path, args.paths, args.out)
+            print(_assurance_text(gate))
+            if reasons:
+                print("Reasons: " + ", ".join(reasons))
+            print(args.out / "campaign.json")
+            return EXIT[gate["verdict"]]
         if args.command == "explore":
             manifest = check_manifest(dict(_pair(item) for item in args.manifest))
             claim(args.out, "exploration")

@@ -186,6 +186,7 @@ ORACLE = "|".join(
         "SimLedgerTests",
         "SamplingTests",
         "OutageTests",
+        "CampaignTests",
         "ProfileTests",
         "StatisticsTests",
         "ScriptTests",
@@ -1617,7 +1618,11 @@ def check():
             '        ("run.json of another command", "run.json", "other"),\n',
             "",
         ),
-        ("reporting.py", '        ("changes.json", "changes.json", "any"),\n', ""),
+        (
+            "reporting.py",
+            '        ("changes.json", "changes.json", "any"),\n    ),',
+            "    ),",
+        ),
         (
             "reporting.py",
             '(kind == "v2") == _is_semantic(path)',
@@ -1646,7 +1651,11 @@ def check():
             '                claim(path / name, "exploration")\n',
             "",
         ),
-        ("harness.py", '("run.json", "pool.json", "explore.json")', "()"),
+        (
+            "harness.py",
+            '("run.json", "pool.json", "explore.json", "campaign.json")',
+            "()",
+        ),
         ("harness.py", "n.lower() == name.lower()", "n == name"),
         (
             "harness.py",
@@ -2659,6 +2668,51 @@ def check():
             '"replace": ("applied", "ineffective"),',
             '"replace": ("applied",),',
         ),
+        # Predeclared campaigns (#88): fixed, independent, no exclusions,
+        # with a unique, ordered set of cells and aliases rather than payloads.
+        ("_campaign.py", 'or plan["sampling"] != "independent"', ""),
+        ("_campaign.py", 'or plan["stopping"] != "fixed"', ""),
+        ("_campaign.py", 'or plan["exclusions"] != "none"', ""),
+        ("_campaign.py", "[A-Za-z0-9._-]{0,63}", "[A-Za-z0-9 ._-]{0,63}"),
+        ("_campaign.py", '._-]{0,63}", value', '._-]{0,63}", value.rstrip()'),
+        ("_campaign.py", "1 <= len(raw) <= 100000", "len(raw) <= 100000"),
+        ("_campaign.py", "if cell in cells:", "if False:"),
+        ("_campaign.py", 'fields["seed"], 0, 1000000', 'fields["seed"], 0, 1000001'),
+        ("_campaign.py", "design.seed + index * replicates", "design.seed + index"),
+        # A draw is not a task. Bind each record to the planned work, not
+        # just to the other records the caller chose to supply.
+        (
+            "_campaign.py",
+            'task = run.manifest.get("task", "")',
+            'task = next((c.task for c in plan.cells if c.seed == run.design.seed), "")',
+        ),
+        *(
+            (
+                "_campaign.py",
+                "if run.manifest.get(key) != value",
+                f'if key != "{key}" and run.manifest.get(key) != value',
+            )
+            for key in ("campaign", "revision", "system", "dataset")
+        ),
+        ("_campaign.py", "_definition(run.design) != plan.definition", "False"),
+        ("_campaign.py", '"excluded" in run.manifest or ', ""),
+        ("_campaign.py", "if run.api_version != V3:", "if False:"),
+        ("_campaign.py", "output.samefile(source)", "False"),
+        ("_campaign.py", "if len(observed) != len(plan.cells):", "if False:"),
+        ("_campaign.py", "if digest in receipts:", "if False:"),
+        ("_campaign.py", "if cell in observed:", "if False:"),
+        ("_campaign.py", 'if row.outcome != "Passed":', "if False:"),
+        ("_campaign.py", "if not _evaluable(row, run):", "if False:"),
+        ("_campaign.py", "run.design.seed % 10000", "run.design.seed"),
+        ("_campaign.py", 'violation |= row.outcome == "Failed"', "pass"),
+        ("_campaign.py", 'observed[cell] == "Failed"', "False"),
+        (
+            "_campaign.py",
+            "for cell in plan.cells\n",
+            "for cell in sorted(plan.cells)\n",
+        ),
+        ("reporting.py", 'if output != "campaign" and ', "if False and "),
+        ("reporting.py", '        ("changes.xml", "changes.xml", "any"),\n', ""),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -2676,6 +2730,7 @@ def check():
             "facts",
             "sampling",
             "outage",
+            "campaign",
             "profiles",
             "statistics",
             "oracle",
@@ -6363,7 +6418,7 @@ def check_dotnet():
         ),
         (
             "HarnessReports.cs",
-            'new[] { "run.json", "pool.json", "explore.json" }',
+            'new[] { "run.json", "pool.json", "explore.json", "campaign.json" }',
             "Array.Empty<string>()",
         ),
         (
@@ -7455,6 +7510,89 @@ def check_dotnet():
             "Run.cs",
             '["replace"] = ["applied", "ineffective"],',
             '["replace"] = ["applied"],',
+        ),
+        # Predeclared campaigns (#88), as in Python. Silently coalesce
+        # duplicate plan keys: simply skipping validation would still make
+        # the evidence dictionary reject them.
+        ("Campaign.cs", '|| Sampling != "independent"', ""),
+        ("Campaign.cs", '|| Stopping != "fixed"', ""),
+        ("Campaign.cs", '|| Exclusions != "none"', ""),
+        ("Campaign.cs", "[A-Za-z0-9._-]{0,63}", "[A-Za-z0-9 ._-]{0,63}"),
+        ("Campaign.cs", r"._-]{0,63}\z", "._-]{0,63}$"),
+        ("Campaign.cs", "Cells.Count is < 1 or > MaxCells", "Cells.Count > MaxCells"),
+        (
+            "Campaign.cs",
+            "HashSet<Cell> keys = [];",
+            "if (Cells.Distinct().Count() != Cells.Count) return "
+            "(this with { Cells = Cells.Distinct().ToArray() }).Validate();\n"
+            "        HashSet<Cell> keys = [];",
+        ),
+        (
+            "Campaign.cs",
+            "cell.Seed is < 0 or > 1_000_000",
+            "cell.Seed is < 0 or > 1_000_001",
+        ),
+        ("Campaign.cs", "replicate++, seed++", "replicate++"),
+        (
+            "Campaign.cs",
+            "new Cell(task, replicate, seed, row.Trial)",
+            "new Cell(Cells.FirstOrDefault(c => c.Seed == seed)?.Task ?? task, replicate, seed, row.Trial)",
+        ),
+        ("Campaign.cs", 'manifest.GetValueOrDefault("campaign") == Name', "true"),
+        (
+            "Campaign.cs",
+            'manifest.GetValueOrDefault("revision") == System.Revision',
+            "true",
+        ),
+        ("Campaign.cs", 'manifest.GetValueOrDefault("system") == System.Id', "true"),
+        ("Campaign.cs", " || !host.SequenceEqual(labels)", ""),
+        (
+            "Campaign.cs",
+            'manifest.GetValueOrDefault("dataset") == $"{Dataset.Id}@{Dataset.Version}"',
+            "true",
+        ),
+        (
+            "Campaign.cs",
+            "&& Digest(run.ExecutableDesign(), design: true) == Definition",
+            "",
+        ),
+        ("Campaign.cs", '!manifest.ContainsKey("excluded") && ', ""),
+        (
+            "Campaign.cs",
+            "if (run.ApiVersion != Experiment.V3)",
+            "if (run.ApiVersion is null)",
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            'string output = Path.Combine(directory, "campaign.json");\n'
+            "            if (!Path.Exists(output)) return;",
+            'string output = Path.Combine(directory, "campaign.json");\n'
+            "            if (inputs.Count >= 0) return;",
+        ),
+        (
+            "Campaign.cs",
+            'outcome is "absent" or "duplicated"',
+            'outcome is "duplicated"',
+        ),
+        ("Campaign.cs", "if (!receipts.Add(Receipt(run)))", "if (receipts.Count < 0)"),
+        (
+            "Campaign.cs",
+            'previous.Outcome is null ? (row.Outcome, evaluated) : ("duplicated", false)',
+            "(row.Outcome, evaluated)",
+        ),
+        ("Campaign.cs", 'reasons.Add("control");', ""),
+        (
+            "Campaign.cs",
+            "Runner.Exposed([row], rules) == 0",
+            "Runner.Exposed([row], rules) < 0",
+        ),
+        ("Campaign.cs", "residues.Add(seed % 10000)", "residues.Add(seed)"),
+        ("Campaign.cs", 'if (row.Outcome == "Failed") violation = true;', ""),
+        ("Campaign.cs", 'if (outcome == "Failed") failed++;', ""),
+        (
+            "Campaign.cs",
+            "observations.Add(new(cell.Task",
+            "observations.Insert(0, new(cell.Task",
         ),
     ]
 
@@ -10335,8 +10473,8 @@ TYPESCRIPT = [
     ),
     (
         "cli.ts",
-        'command === "compare" || command === "compare-search" ? ["before", "path"] : ["path"];',
-        'command === "compare" || command === "compare-search" ? ["path"] : ["path"];',
+        'command === "compare" || command === "compare-search" ? ["before", "path"]',
+        'command === "compare" || command === "compare-search" ? ["path"]',
     ),
     (
         "cli.ts",
@@ -10353,7 +10491,11 @@ TYPESCRIPT = [
         'if (bound !== null) assurance(bound, confidence, 0, 0, 0, 0, "passed");',
         'if (bound !== null && false) assurance(bound, confidence, 0, 0, 0, 0, "passed");',
     ),
-    ("cli.ts", '{ flag: "wx" }', '{ flag: "w" }'),
+    (
+        "cli.ts",
+        'new URL("./refund.json", import.meta.url)), { flag: "wx" }',
+        'new URL("./refund.json", import.meta.url)), { flag: "w" }',
+    ),
     (
         "cli.ts",
         "if (!existsSync(directory) || !statSync(directory).isDirectory()) mkdirSync",
@@ -10980,7 +11122,7 @@ TYPESCRIPT = [
     ("report.ts", '    ["a semantic run.json", "run.json", "v2"],\n', ""),
     ("report.ts", '    ["a semantic explore.json", "explore.json", "v2"],\n', ""),
     ("report.ts", '    ["run.json of another command", "run.json", "other"],\n', ""),
-    ("report.ts", '    ["changes.json", "changes.json", "any"],\n', ""),
+    ("report.ts", '    ["changes.json", "changes.json", "any"],\n  ],', "  ],"),
     (
         "report.ts",
         '(kind === "v2") === isSemantic(path, name)',
@@ -11845,6 +11987,69 @@ TYPESCRIPT = [
         '    if (result.status === "rejected") throw result.reason;\n  }\n  return done.map(',
         "    void result;\n  }\n  return done.map(",
     ),
+    # Predeclared campaigns (#88), as in Python and C#.
+    ("reader.ts", 'obj["sampling"] !== "independent" || ', ""),
+    ("reader.ts", 'obj["stopping"] !== "fixed" || ', ""),
+    ("reader.ts", ' || obj["exclusions"] !== "none"', ""),
+    ("reader.ts", "[A-Za-z0-9._-]{0,63}", "[A-Za-z0-9 ._-]{0,63}"),
+    ("reader.ts", r"._-]{0,63}(?![\s\S])", r"._-]{0,63}\s*$"),
+    ("reader.ts", 'items(obj["cells"], MAX_CELLS)', 'obj["cells"] as unknown[]'),
+    ("reader.ts", 'if (seen.has(key)) refuse("Duplicate campaign cell");', ""),
+    (
+        "reader.ts",
+        'fieldsOfCell["seed"], 0, 1000000',
+        'fieldsOfCell["seed"], 0, 1000001',
+    ),
+    ("reader.ts", "replicate++, seed++", "replicate++"),
+    ("reader.ts", "`${cell.task}:${cell.replicate}:", "`${cell.replicate}:"),
+    ("reader.ts", 'if (manifest["campaign"] !== plan.name) issues.push("task");', ""),
+    (
+        "reader.ts",
+        'if (manifest["revision"] !== plan.system.revision) issues.push("revision");',
+        "",
+    ),
+    (
+        "reader.ts",
+        'if (manifest["system"] !== plan.system.id) issues.push("system");',
+        "",
+    ),
+    (
+        "reader.ts",
+        'if (manifest["dataset"] !== `${plan.dataset.id}@${plan.dataset.version}`) issues.push("dataset");',
+        "",
+    ),
+    ("reader.ts", "definitionDigest(design) !== plan.definition ||", ""),
+    ("reader.ts", 'has(manifest, "excluded") || ', ""),
+    (
+        "reader.ts",
+        "if (record.apiVersion !== V3) refuse(`Campaigns accept only ${V3} records`);",
+        "",
+    ),
+    ("reader.ts", 'if (observed.size < expected.size) issues.add("absent");', ""),
+    ("reader.ts", 'if (receipts.has(receipt)) issues.add("duplicated");', ""),
+    ("reader.ts", "if (observed.has(key)) {", "if (false) {"),
+    ("reader.ts", 'issues.add("control");', ""),
+    ("reader.ts", "!exposedCount([row], design.faults.length)", "false"),
+    ("reader.ts", "residues.add(design.seed % 10000)", "residues.add(design.seed)"),
+    ("reader.ts", 'if (row.outcome === "Failed") violation = true;', ""),
+    ("reader.ts", 'observed.get(key) === "Failed"', 'observed.get(key) === "Passed"'),
+    (
+        "reader.ts",
+        "cells: plan.cells.map((cell)",
+        "cells: plan.cells.reverse().map((cell)",
+    ),
+    (
+        "cli.ts",
+        'JSON.stringify(plan), { flag: "wx" }',
+        'JSON.stringify(plan), { flag: "w" }',
+    ),
+    (
+        "report.ts",
+        "input.dev === output.dev && input.ino === output.ino",
+        "input.dev === output.dev && input.ino === output.ino && false",
+    ),
+    ("report.ts", 'if (output !== "campaign" && ', "if (false && "),
+    ("report.ts", '    ["changes.xml", "changes.xml", "any"],\n', ""),
 ]
 
 
@@ -11873,7 +12078,15 @@ def check_typescript():
     # rest, the command-line suite's 8 s of one core above all. A mutation they
     # miss still meets every suite, so the order costs time, never a verdict.
     first = {
-        "cli.ts": ("arguments", "cli", "claims", "reconciled", "late", "redeliver"),
+        "cli.ts": (
+            "arguments",
+            "cli",
+            "claims",
+            "reconciled",
+            "late",
+            "redeliver",
+            "campaign",
+        ),
         "engine.ts": (
             "parallel",
             "engine",
@@ -11902,6 +12115,7 @@ def check_typescript():
         ),
         "obligations.ts": ("facts", "profiles", "reconciled"),
         "reader.ts": (
+            "campaign",
             "vectors",
             "explore",
             "outage",
@@ -11914,6 +12128,7 @@ def check_typescript():
             "unchanged",
         ),
         "report.ts": (
+            "campaign",
             "statistics",
             "targets",
             "explore",

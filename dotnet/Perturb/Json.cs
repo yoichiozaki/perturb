@@ -22,6 +22,8 @@ namespace Perturb;
 [JsonSerializable(typeof(Paired))]
 [JsonSerializable(typeof(Pool))]
 [JsonSerializable(typeof(Assurance))]
+[JsonSerializable(typeof(Campaign))]
+[JsonSerializable(typeof(Campaign.Report))]
 internal sealed partial class PerturbJson : JsonSerializerContext;
 
 internal static class JsonContracts

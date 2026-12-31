@@ -49,6 +49,10 @@ namespace Perturb.Cli
         /// <summary>The scaffold <c>init --agent</c> writes.</summary>
         public string? Agent { get; init; }
 
+        public IReadOnlyList<string> Tasks { get; init; } = [];
+
+        public IReadOnlyDictionary<string, string> Values { get; init; } = new Dictionary<string, string>();
+
         public int? Integer(string name) => Integers.TryGetValue(name, out int value) ? value : null;
     }
 
@@ -75,6 +79,8 @@ namespace Perturb.Cli
             ["compare"] = ["--out"],
             ["compare-search"] = ["--out"],
             ["pool"] = ["--before", "--out", "--bound", "--confidence"],
+            ["plan-campaign"] = ["--task", "--replicates", "--system", "--revision", "--dataset", "--version", "--out"],
+            ["verify-campaign"] = ["--out"],
             ["run"] = ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out"],
             ["explore"] = ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest", "--alone"],
             ["semantic run"] = ["--variant", "--out", "--stop-file"],
@@ -93,7 +99,7 @@ namespace Perturb.Cli
         internal static readonly string[] Agents = ["plain", "extensions-ai"];
 
         private static readonly string[] IntegerOptions = ["--seed", "--depth", "--budget", "--bound", "--confidence",
-            "--minutes"];
+            "--minutes", "--replicates"];
 
         // A negative number, which argparse reads as a value rather than an option (Python 3.11 to 3.13).
         [GeneratedRegex(@"\A(?:-[0-9]+|-[0-9]*\.[0-9]+)\z", RegexOptions.CultureInvariant)]
@@ -125,6 +131,7 @@ namespace Perturb.Cli
             var manifest = new List<string>();
             var alone = new List<string>();
             var cases = new List<string>();
+            var tasks = new List<string>();
             List<string>? before = null;
             // Options argparse does not know, with the place each had, for the message at the end.
             var unknown = new List<(int At, string Arg)>();
@@ -196,9 +203,9 @@ namespace Perturb.Cli
                         $"argument --agent: invalid choice: '{text}' (choose from {string.Join(", ", Agents)})");
                 if (name == "--stop-file" && Blank().IsMatch(text))
                     throw new UsageException("argument --stop-file: an empty path names no file");
-                if (name is "--manifest" or "--alone" or "--case")
+                if (name is "--manifest" or "--alone" or "--case" or "--task")
                 {
-                    (name == "--manifest" ? manifest : name == "--alone" ? alone : cases).Add(text);
+                    (name == "--manifest" ? manifest : name == "--alone" ? alone : name == "--task" ? tasks : cases).Add(text);
                     continue;
                 }
                 if (!values.TryAdd(name, text)) throw new UsageException($"option {name} specified more than once");
@@ -217,22 +224,34 @@ namespace Perturb.Cli
                     throw new UsageException($"unrecognized arguments: {string.Join(' ', all.Select(x => x.Arg))}");
             }
             List<string> positional;
-            if (command == "pool")
+            if (command is "pool" or "verify-campaign")
             {
                 // The records are the first run of positional arguments, which a `--` and everything after it join;
                 // argparse leaves a later run unrecognized, its `--` included.
                 var records = groups.Count == 0 ? [] : Strip(groups[0]).ToList();
-                if (records.Count == 0) throw new UsageException("the following arguments are required: RECORD");
-                Left(groups.Skip(1).SelectMany(g => g));
+                int consumed = 1;
+                if (command == "verify-campaign" && records.Count == 1 && groups.Count > 1)
+                {
+                    records.AddRange(Strip(groups[1]));
+                    consumed++;
+                }
+                string[] required = command == "pool" ? ["RECORD"] : ["PLAN", "RECORD"];
+                string[] missing = [.. required[Math.Min(records.Count, required.Length)..],
+                    .. command == "verify-campaign" && !values.ContainsKey("--out") ? ["--out"] : Array.Empty<string>()];
+                if (missing.Length > 0)
+                    throw new UsageException($"the following arguments are required: {string.Join(", ", missing)}");
+                Left(groups.Skip(consumed).SelectMany(g => g));
                 positional = [.. records.Select(x => x.Arg)];
             }
             else
             {
                 string[] names = command is "init" or "host capabilities" or "host explore" or "host accept" or "host gate"
-                    ? [] : command is "compare" or "compare-search" ? ["before", "path"] : ["path"];
+                    ? [] : command is "compare" or "compare-search" ? ["before", "path"]
+                    : command == "plan-campaign" ? ["DEFINITION"] : ["path"];
                 var all = groups.SelectMany(Strip).ToList();
                 // argparse names the missing positional arguments, then the required options, in one message.
                 string[] missing = [.. names[Math.Min(all.Count, names.Length)..],
+                    .. command == "plan-campaign" ? known.Where(k => k == "--task" ? tasks.Count == 0 : !values.ContainsKey(k)) : [],
                     .. known.Contains("--baseline") && !values.ContainsKey("--baseline") ? ["--baseline"] : Array.Empty<string>()];
                 if (missing.Length > 0)
                     throw new UsageException($"the following arguments are required: {string.Join(", ", missing)}");
@@ -245,6 +264,8 @@ namespace Perturb.Cli
                 values.GetValueOrDefault("--out"), alone)
             {
                 Cases = cases,
+                Tasks = tasks,
+                Values = values,
                 Baseline = values.GetValueOrDefault("--baseline"),
                 Agent = values.GetValueOrDefault("--agent"),
             };

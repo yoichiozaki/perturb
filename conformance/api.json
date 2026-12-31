@@ -1427,7 +1427,7 @@
       "export type Outcome = \"Passed\" | \"Failed\" | \"Not Exercised\" | \"Inconclusive\" | \"Aborted\" | \"Infrastructure Error\";"
     ],
     "Output": [
-      "export type Output = \"report\" | \"exploration\" | \"pool\" | \"comparison\" | \"semantic\";"
+      "export type Output = \"report\" | \"exploration\" | \"pool\" | \"comparison\" | \"semantic\" | \"campaign\";"
     ],
     "Paired": [
       "export interface Paired { readonly pairs: number; readonly both: number; readonly before_only: number; readonly after_only: number; readonly neither: number; readonly difference: number | null; readonly newcombe95: readonly [number, number] | null; readonly mcnemar_p: number | null; readonly verdict: Change; }"

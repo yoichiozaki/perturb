@@ -1,5 +1,7 @@
 /** Bounded, strict record reader: it recomputes every verdict from the evidence. */
 
+import { createHash } from "node:crypto";
+
 import {
   Event,
   Facts,
@@ -7,6 +9,8 @@ import {
   Run,
   Schedule,
   Trial,
+  assurance,
+  evaluable,
   evaluate,
   exhausted,
   type Arm,
@@ -850,6 +854,214 @@ function canonical(value: unknown): string {
 /** @internal Equal JSON values of the same types, as Python compares json.dumps(sort_keys=True). */
 export function same(a: unknown, b: unknown): boolean {
   return canonical(a) === canonical(b);
+}
+
+const CAMPAIGN = "perturb.dev/campaign/v1alpha1";
+const MAX_CELLS = 100000;
+
+function digest(value: unknown): string {
+  return `sha256:${createHash("sha256").update(canonical(value), "utf8").digest("hex")}`;
+}
+
+function definitionDigest(design: Experiment): string {
+  const { seed, trials, ...definition } = design.withHypothesis("redacted").definition();
+  return digest(definition);
+}
+
+function alias(value: unknown): string {
+  if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?![\s\S])/.test(value)) {
+    refuse("Expected a short campaign alias, not a payload");
+  }
+  return value;
+}
+
+interface Cell {
+  task: string;
+  replicate: number;
+  seed: number;
+  trial: number;
+}
+
+function cellKey(cell: Cell): string {
+  return `${cell.task}:${cell.replicate}:${cell.seed}:${cell.trial}`;
+}
+
+/** @internal An ordered cohort, not necessarily rectangular or sorted. */
+export function readCampaign(document: unknown) {
+  const obj = fields(
+    document,
+    "apiVersion name definition system dataset sampling tolerance confidence stopping exclusions cells",
+  );
+  const definition = obj["definition"];
+  if (
+    obj["apiVersion"] !== CAMPAIGN ||
+    typeof definition !== "string" || !/^sha256:[0-9a-f]{64}(?![\s\S])/.test(definition) ||
+    obj["sampling"] !== "independent" || obj["stopping"] !== "fixed" || obj["exclusions"] !== "none"
+  ) {
+    refuse("Expected a fixed independent campaign with a definition digest and no exclusions");
+  }
+  const name = alias(obj["name"]);
+  if (!/^[A-Za-z]/.test(name)) refuse("A campaign name must start with an ASCII letter");
+  const source = fields(obj["system"], "id revision");
+  const data = fields(obj["dataset"], "id version");
+  const system = { id: alias(source["id"]), revision: alias(source["revision"]) };
+  const dataset = { id: alias(data["id"]), version: alias(data["version"]) };
+  const tolerance = integer(obj["tolerance"], 10, 9999);
+  const confidence = integer(obj["confidence"], 5000, 9999);
+  const seen = new Set<string>();
+  const cells: Cell[] = [];
+  for (const raw of items(obj["cells"], MAX_CELLS)) {
+    const fieldsOfCell = fields(raw, "task replicate seed trial");
+    const cell = {
+      task: alias(fieldsOfCell["task"]),
+      replicate: integer(fieldsOfCell["replicate"], 1, 1000),
+      seed: integer(fieldsOfCell["seed"], 0, 1000000),
+      trial: integer(fieldsOfCell["trial"], 1, 100),
+    };
+    const key = cellKey(cell);
+    if (seen.has(key)) refuse("Duplicate campaign cell");
+    seen.add(key);
+    cells.push(cell);
+  }
+  return {
+    apiVersion: CAMPAIGN, name, definition, system, dataset,
+    sampling: "independent", tolerance, confidence, stopping: "fixed", exclusions: "none", cells,
+  };
+}
+
+/** @internal Expand the declared tasks before reading any observations. */
+export function planCampaign(
+  design: Experiment,
+  tasks: readonly string[],
+  replicates: number,
+  system: { id: string; revision: string },
+  dataset: { id: string; version: string },
+) {
+  if (design.sampling !== "independent" || design.tolerance === null) {
+    refuse("A campaign needs independent sampling and a tolerance");
+  }
+  integer(replicates, 1, 1000);
+  const groups = tasks.length * replicates;
+  integer(groups * design.trials, 1, MAX_CELLS);
+  integer(design.seed + groups - 1, 0, 1000000);
+  const cells: Cell[] = [];
+  let seed = design.seed;
+  for (const task of tasks) {
+    for (let replicate = 1; replicate <= replicates; replicate++, seed++) {
+      for (let trial = 1; trial <= design.trials; trial++) cells.push({ task, replicate, seed, trial });
+    }
+  }
+  return readCampaign({
+    apiVersion: CAMPAIGN, name: design.name, definition: definitionDigest(design), system, dataset,
+    sampling: design.sampling, tolerance: design.tolerance, confidence: design.confidence,
+    stopping: "fixed", exclusions: "none", cells,
+  });
+}
+
+const REASONS = ["absent", "duplicated", "revision", "system", "dataset", "definition", "control", "exposure", "excluded", "task"];
+const CAMPAIGN_ENTRIES = new Set(["campaign", "system", "revision", "dataset", "task", "replicate", "excluded", "exclusion"]);
+
+function bindings(plan: ReturnType<typeof readCampaign>, record: Run): string[] {
+  const { design, manifest } = record;
+  const issues: string[] = [];
+  if (manifest["campaign"] !== plan.name) issues.push("task");
+  if (manifest["revision"] !== plan.system.revision) issues.push("revision");
+  if (manifest["system"] !== plan.system.id) issues.push("system");
+  if (manifest["dataset"] !== `${plan.dataset.id}@${plan.dataset.version}`) issues.push("dataset");
+  if (has(manifest, "excluded") || has(manifest, "exclusion")) issues.push("excluded");
+  if (
+    design.name !== plan.name || definitionDigest(design) !== plan.definition ||
+    design.sampling !== plan.sampling || design.tolerance !== plan.tolerance || design.confidence !== plan.confidence
+  ) {
+    issues.push("definition");
+  }
+  return issues;
+}
+
+/** @internal Verify against the whole plan, not just the submitted sample. */
+export function verifyCampaign(path: string, records: readonly string[]) {
+  const data = boundedRead(path, 16 * 1024 * 1024, "Campaign plan");
+  if (count(data, 0x7b) > 100003 || count(data, 0x5b) > 1 || count(data, 0x2c) > 400012) {
+    refuse("Campaign plan has too many entries");
+  }
+  const plan = readCampaign(decode(utf8(data)));
+  const expected = new Set(plan.cells.map(cellKey));
+  const observed = new Map<string, Outcome | "duplicated">();
+  const evaluated = new Set<string>();
+  const issues = new Set<string>();
+  const residues = new Set<number>();
+  const receipts = new Set<string>();
+  let system: string | undefined;
+  let mixed = false;
+  let violation = false;
+  for (const file of records) {
+    const record = readRecord(file);
+    if (record.apiVersion !== V3) refuse(`Campaigns accept only ${V3} records`);
+    // A repeated record may not have a single matching treatment key.
+    const receipt = digest(record.document());
+    if (receipts.has(receipt)) issues.add("duplicated");
+    receipts.add(receipt);
+    const { design, manifest } = record;
+    const binding = bindings(plan, record);
+    for (const reason of binding) issues.add(reason);
+    residues.add(design.seed % 10000);
+    const host = Object.fromEntries(Object.entries(manifest).filter(
+      ([key]) => !CAMPAIGN_ENTRIES.has(key) && !key.startsWith("perturb."),
+    ));
+    const identity = canonical([record.variant, record.registered?.document() ?? null, host]);
+    system ??= identity;
+    if (identity !== system) mixed = true;
+    const task = manifest["task"];
+    const replicate = manifest["replicate"] ?? "";
+    const identified = task !== undefined && /^[1-9][0-9]{0,3}$/.test(replicate);
+    for (const row of record.results) {
+      if (row.outcome === "Failed") violation = true;
+      if (row.arm === "control" && row.outcome === "Passed") continue;
+      const key = identified ? cellKey({ task, replicate: Number(replicate), seed: design.seed, trial: row.trial }) : "";
+      if (!expected.has(key)) issues.add("task");
+      const interrupted = row.outcome === "Aborted" || row.outcome === "Infrastructure Error";
+      if (interrupted) issues.add("excluded");
+      if (row.arm === "control") {
+        issues.add("control");
+        continue;
+      }
+      const problem = interrupted ? "excluded" : !exposedCount([row], design.faults.length) ? "exposure"
+        : !evaluable(record, row) ? "excluded" : null;
+      if (problem !== null) issues.add(problem);
+      if (!expected.has(key)) continue;
+      if (observed.has(key)) {
+        issues.add("duplicated");
+        observed.set(key, "duplicated");
+        evaluated.delete(key);
+      } else {
+        observed.set(key, row.outcome);
+        if (problem === null && binding.length === 0) evaluated.add(key);
+      }
+    }
+  }
+  if (mixed) {
+    issues.add("system");
+    evaluated.clear();
+  }
+  if (observed.size < expected.size) issues.add("absent");
+  const failed = [...evaluated].filter((key) => observed.get(key) === "Failed").length;
+  const counts = { planned: expected.size, evaluated: evaluated.size, failed };
+  const value = assurance(
+    plan.tolerance, plan.confidence, counts.planned, counts.evaluated, counts.failed, null,
+    violation ? "violation" : issues.size ? "incomplete" : "passed", residues.size < records.length,
+  );
+  const reasons = REASONS.filter((reason) => issues.has(reason));
+  if (reasons.length === 0 && value.reason !== null) reasons.push(value.reason);
+  return {
+    apiVersion: "perturb.dev/campaign-result/v1alpha1",
+    name: plan.name,
+    plan: digest(plan),
+    cells: plan.cells.map((cell) => ({ ...cell, outcome: observed.get(cellKey(cell)) ?? "absent" })),
+    counts,
+    assurance: value,
+    verdict: value.verdict,
+    reasons,
+  };
 }
 
 /** Verify a decoded record and return its run. */

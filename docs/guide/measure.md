@@ -45,3 +45,25 @@ perturb pool runs\1\run.json runs\2\run.json runs\3\run.json --bound 100 --out p
 `pool.json` gives the number of runs, their seeds and verdicts, the worst verdict, the summed treatment statistics with one Wilson interval, and warnings; with `--before`, `comparison.json` compares the two pools, pairing treatments by seed and trial. The records of a pool must share the executable definition apart from the seed, the variant, and the manifest entries that the host wrote, so record the model, prompt and commit there; `perturb.dev/v3alpha1` records must also have registered the same operations and kinds. The exit code is the worst record's. With `--bound BP` (basis points, 10 to 9999, so `100` is 1%) and optionally `--confidence BP` (5000 to 9999, default 9500), `pool.json` adds `assurance`: the evaluable treatments needed to rule out that failure rate, how many were evaluated and failed, and a verdict with a reason (`failure`, `attrition`, `repeated_seed`, `too_few` or `uniform`). The exit code then follows that verdict, so a pool too small for the bound exits 3 even when every run passed.
 
 A definition that declares its sampling owns this gate: `--bound` is refused, a pool of independent runs gets the assurance of the declared tolerance and its verdict, and a pool of scripted runs gets none. In code: Python `pool(runs, bound=None, confidence=9500)`, `comparison(before_runs, after_runs)` and `report_pool(after_runs, directory, before_runs, bound=None, confidence=9500)` in `perturb.reporting`; C# `Pool.Compute(runs)`, `Pool.Compute(runs, bound, confidence)`, `Assurance.Evaluate(...)`, `Comparison.Compute(beforeRuns, afterRuns)` and `Reports.WritePool(afterRuns, directory, beforeRuns)` or `Reports.WritePool(afterRuns, directory, beforeRuns, bound, confidence)`. A pool's interval and assurance hold only if the runs are independent samples of one system; [pooling runs](../measurement.md#pooling-runs) lists what that requires and how the assurance is decided.
+
+## Predeclare a campaign
+
+When omitted work must not disappear from the decision, declare its aliases and
+the system and dataset revisions before running it:
+
+```shell
+perturb plan-campaign experiments/outage/outage.json --task task1 --replicates 1 \
+  --system refund --revision fixed --dataset synthetic --version v1 --out plan.json
+perturb run experiments/outage/outage.json --variant fixed --out run \
+  --manifest campaign=model-outage-tolerance --manifest task=task1 --manifest replicate=1 \
+  --manifest system=refund --manifest revision=fixed --manifest dataset=synthetic@v1
+perturb verify-campaign plan.json run/run.json --out campaign
+```
+
+The resulting `campaign.json` accounts for every declared cell and gives
+explicit reasons when the result cannot pass. A missing record is not an
+exclusion. The host must actually run each declared task and supply its aliases;
+the plan does not establish that the samples are independent. See
+[the campaign contract](../../spec/contract.md#predeclared-campaigns).
+The existing manifest limit is 128 characters, so `dataset` and `version`
+must together fit in 127 characters for the `dataset=id@version` entry.

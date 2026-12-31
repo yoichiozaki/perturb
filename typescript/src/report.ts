@@ -5,7 +5,7 @@
  * written as Python writes it, so the three command lines print the same text.
  */
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -17,6 +17,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { EOL } from "node:os";
@@ -38,6 +39,7 @@ import {
   Float,
   pythonFloat,
   pythonJson,
+  RECORD_LIMIT,
   Registered,
   V3,
   ValidationError,
@@ -846,7 +848,7 @@ function template(name: string): string {
 }
 
 /** What a writer puts in a folder; see {@link claim}. */
-export type Output = "report" | "exploration" | "pool" | "comparison" | "semantic";
+export type Output = "report" | "exploration" | "pool" | "comparison" | "semantic" | "campaign";
 
 /** The largest perturb.dev/v2 run.json and explore.json a semantic command writes. */
 const SEMANTIC_LIMITS: Readonly<Record<string, number>> = {
@@ -859,6 +861,15 @@ const SEMANTIC_LIMITS: Readonly<Record<string, number>> = {
  * only one of another command.
  */
 const CLAIMS: Readonly<Record<Output, readonly (readonly [string, string, "any" | "v2" | "other"])[]>> = {
+  campaign: [
+    ["run.json", "run.json", "any"],
+    ["explore.json", "explore.json", "any"],
+    ["pool.json", "pool.json", "any"],
+    ["comparison.json", "comparison.json", "any"],
+    ["changes.json", "changes.json", "any"],
+    ["changes.xml", "changes.xml", "any"],
+    ["changes.html", "changes.html", "any"],
+  ],
   report: [
     ["explore.json", "explore.json", "any"],
     ["a semantic run.json", "run.json", "v2"],
@@ -922,11 +933,14 @@ function isSemantic(path: string, name: string): boolean {
  * output there would mix with or remove. Each writer calls this first, and
  * each command line calls it before it runs or reads anything, so a refused
  * folder costs no work. output is "report", "exploration", "pool",
- * "comparison" or "semantic", a perturb.dev/v2 run or search, which refuses
+ * "comparison", "campaign" or "semantic", a perturb.dev/v2 run or search, which refuses
  * the other outputs and is refused by them in turn.
  */
 export function claim(directory: string, output: Output): void {
   if (!Object.hasOwn(CLAIMS, output)) throw new ValidationError(`Unknown output ${JSON.stringify(output)}`);
+  if (output !== "campaign" && existsSync(join(directory, "campaign.json"))) {
+    throw new ValidationError(`${directory} holds campaign.json; write the ${output} to another folder`);
+  }
   for (const [what, name, kind] of CLAIMS[output]) {
     const path = join(directory, name);
     if (existsSync(path) && (kind === "any" || (kind === "v2") === isSemantic(path, name))) {
@@ -934,6 +948,51 @@ export function claim(directory: string, output: Output): void {
       throw new ValidationError(`${directory} holds ${what}; write the ${noun} to another folder`);
     }
   }
+}
+
+function fileDigest(path: string): string {
+  const hash = createHash("sha256");
+  const chunk = Buffer.alloc(64 * 1024);
+  const fd = openSync(path, "r");
+  try {
+    let remaining = RECORD_LIMIT;
+    for (;;) {
+      const n = readSync(fd, chunk, 0, Math.min(chunk.length, remaining + 1), null);
+      if (n === 0) return hash.digest("hex");
+      if (n > remaining) throw new ValidationError("Campaign input too large");
+      hash.update(chunk.subarray(0, n));
+      remaining -= n;
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** @internal Check both before reading evidence and immediately before publishing. */
+export function claimCampaign(directory: string, inputs: readonly string[]): void {
+  claim(directory, "campaign");
+  // stat follows symlinks; file identity also catches hard links and alternate path spellings.
+  const destination = join(directory, "campaign.json");
+  const output = statSync(destination, { bigint: true, throwIfNoEntry: false });
+  if (output === undefined) return;
+  let digest: string | undefined;
+  for (const path of inputs) {
+    const input = statSync(path, { bigint: true });
+    const sameFile = input.dev === output.dev && input.ino === output.ino;
+    if (!sameFile && input.size !== output.size) continue;
+    // Refuse independent copies too, as on platforms without portable file identity.
+    if (sameFile || fileDigest(path) === (digest ??= fileDigest(destination))) {
+      throw new ValidationError("campaign.json would replace a campaign input; write to another folder");
+    }
+  }
+}
+
+/** @internal Publish only a complete verification, replacing the result whole. */
+export function reportCampaign(directory: string, result: JsonObject, inputs: readonly string[]): void {
+  const outputs = new Map([["campaign.json", JSON.stringify(result)]]);
+  mkdirSync(directory, { recursive: true });
+  claimCampaign(directory, inputs);
+  publish(directory, outputs);
 }
 
 /**

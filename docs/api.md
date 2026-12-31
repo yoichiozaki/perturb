@@ -24,7 +24,7 @@ Perturb rejects a fault that the operation cannot express before any trial runs.
 - [Facts and semantic evidence](guide/facts.md): obligations over facts, semantic evidence and semantic profiles.
 - [Outages in virtual time](guide/time.md): take a failure domain down and bring it back on a virtual clock.
 - [Explore faults](guide/explore.md): search the faults at every call, verify what a search covered, and gate a pull request on new findings.
-- [Failure rates, comparisons and pools](guide/measure.md): state the failure rate a pass rules out, compare two runs and pool runs.
+- [Failure rates, comparisons and pools](guide/measure.md): state the failure rate a pass rules out, compare two runs, pool runs and predeclare campaign cells.
 - [CI and the command line](guide/ci.md): exit codes, command-line arguments, output folders and the gate action.
 - [Extend Perturb](guide/extend.md): write an adapter, add a custom fault or an evaluator, and validate an extension.
 

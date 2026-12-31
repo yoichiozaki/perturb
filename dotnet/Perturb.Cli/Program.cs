@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Perturb;
@@ -29,7 +30,7 @@ namespace Perturb.Cli
     {
         // The usage of the Python command line's parsers, as the TypeScript command line prints it (ADR 0046).
         private const string Usage = """
-            usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,pool,explore,verify-search,compare-search} ...
+            usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,pool,explore,verify-search,compare-search,plan-campaign,verify-campaign} ...
 
             Run Perturb experiments on the built-in simulations and read records. Options
             go before or after the paths, as --name value or --name=value; -h or --help
@@ -67,13 +68,18 @@ namespace Perturb.Cli
               compare-search BEFORE PATH [--out DIR]
                                      compare the findings of two explorations of one
                                      definition; exit 1 on a new finding
+              plan-campaign DEFINITION --task ALIAS [--task ALIAS ...] --replicates N
+                  --system ID --revision REV --dataset ID --version VER --out PLAN
+                                     predeclare the tasks, samples and failure rate gate
+              verify-campaign PLAN RECORD [RECORD ...] --out DIR
+                                     verify all planned cells and write campaign.json
 
             Exit codes: 0 passed, 1 a check was violated, 2 invalid input, 3 evidence incomplete.
             """;
 
         private static readonly string[] Names =
             ["semantic", "init", "validate", "run", "replay", "report", "compare", "pool", "explore", "verify-search",
-                "compare-search"];
+                "compare-search", "plan-campaign", "verify-campaign"];
 
         /// <param name="stopRequested">Checked before each operation, as the CLI's first Ctrl+C.</param>
         public static async Task<int> ExecuteAsync(string[] args, CancellationToken token = default,
@@ -155,6 +161,8 @@ namespace Perturb.Cli
                         }
                     case "compare-search": return CompareSearch(options);
                     case "pool": return PoolRecords(options);
+                    case "plan-campaign": return PlanCampaign(options, token);
+                    case "verify-campaign": return VerifyCampaign(options, token);
                     case "explore": return await ExploreAsync(options, token, stopRequested);
                     default: return await GenerateAsync(command, options, token, stopRequested);
                 }
@@ -438,6 +446,74 @@ namespace Perturb.Cli
             foreach (var line in comparison.Lines()) Console.WriteLine(line);
             Console.WriteLine(Path.Combine(directory, "changes.json"));
             return comparison.ExitCode;
+        }
+
+        private static int PlanCampaign(Options options, CancellationToken token)
+        {
+            var values = options.Values;
+            var plan = Campaign.Create(Definition(options.Path).Experiment, options.Tasks, options.Integers["--replicates"],
+                new(values["--system"], values["--revision"]), new(values["--dataset"], values["--version"]));
+            string path = options.Out!;
+            var bytes = plan.ToJson();
+            token.ThrowIfCancellationRequested();
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+            using (var output = File.Open(path, FileMode.CreateNew, FileAccess.Write)) output.Write(bytes);
+            Console.WriteLine(path);
+            return 0;
+        }
+
+        // Resolve every component: resolving only the file misses a link to its enclosing directory.
+        private static string ResolvedFile(string path)
+        {
+            string full = Path.GetFullPath(path);
+            string resolved = Path.GetPathRoot(full)!;
+            string[] parts = full[resolved.Length..].Split(Path.DirectorySeparatorChar);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string next = Path.Combine(resolved, parts[i]);
+                FileSystemInfo entry = i == parts.Length - 1 ? new FileInfo(next) : new DirectoryInfo(next);
+                resolved = entry.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? next;
+            }
+            return resolved;
+        }
+
+        private static void ClaimCampaign(string directory, IReadOnlyList<string> inputs)
+        {
+            Reports.Claim(directory, "campaign");
+            string output = Path.Combine(directory, "campaign.json");
+            if (!Path.Exists(output)) return;
+            string target = ResolvedFile(output);
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            // There is no portable file identity API. Refuse byte-identical copies as well as hard links
+            // without relying on advisory file locks. Only hash files that could match a valid input.
+            using var existing = File.OpenRead(output);
+            byte[]? digest = null;
+            foreach (var input in inputs)
+            {
+                if (string.Equals(ResolvedFile(input), target, comparison))
+                    throw new ArgumentException("Write campaign.json to a folder where it replaces no input.");
+                using var source = File.OpenRead(input);
+                if (source.Length > Run.ByteLimit || source.Length != existing.Length) continue;
+                digest ??= SHA256.HashData(existing);
+                if (SHA256.HashData(source).AsSpan().SequenceEqual(digest))
+                    throw new ArgumentException("Write campaign.json to a folder where it replaces no input.");
+            }
+        }
+
+        private static int VerifyCampaign(Options options, CancellationToken token)
+        {
+            string directory = options.Out!;
+            ClaimCampaign(directory, options.Positional);
+            var plan = Campaign.Parse(Read(options.Positional[0], Campaign.ByteLimit));
+            var report = plan.Verify(options.Positional.Skip(1).Select(LoadRun), token);
+            string json = report.ToJson();
+            token.ThrowIfCancellationRequested();
+            ClaimCampaign(directory, options.Positional);
+            Reports.Publish(directory, [("campaign.json", json)]);
+            Console.WriteLine(report.Assurance.Text());
+            if (report.Reasons.Count > 0) Console.WriteLine($"Reasons: {string.Join(", ", report.Reasons)}");
+            Console.WriteLine(Path.Combine(directory, "campaign.json"));
+            return report.Assurance.ExitCode;
         }
 
         private static int PoolRecords(Options options)

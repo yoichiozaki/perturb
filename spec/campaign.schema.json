@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Perturb campaign plan",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "name", "definition", "system", "dataset", "sampling", "tolerance", "confidence", "stopping", "exclusions", "cells"],
+  "properties": {
+    "apiVersion": {"const": "perturb.dev/campaign/v1alpha1"},
+    "name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,63}(?![\\s\\S])"},
+    "definition": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}(?![\\s\\S])"},
+    "system": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "revision"],
+      "properties": {"id": {"$ref": "#/$defs/alias"}, "revision": {"$ref": "#/$defs/alias"}}
+    },
+    "dataset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version"],
+      "properties": {"id": {"$ref": "#/$defs/alias"}, "version": {"$ref": "#/$defs/alias"}}
+    },
+    "sampling": {"const": "independent"},
+    "tolerance": {"type": "integer", "minimum": 10, "maximum": 9999},
+    "confidence": {"type": "integer", "minimum": 5000, "maximum": 9999},
+    "stopping": {"const": "fixed"},
+    "exclusions": {"const": "none"},
+    "cells": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100000,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["task", "replicate", "seed", "trial"],
+        "properties": {
+          "task": {"$ref": "#/$defs/alias"},
+          "replicate": {"type": "integer", "minimum": 1, "maximum": 1000},
+          "seed": {"$ref": "experiment.schema.json#/$defs/number"},
+          "trial": {"type": "integer", "minimum": 1, "maximum": 100}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "alias": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?![\\s\\S])"}
+  }
+}
