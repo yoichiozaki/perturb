@@ -46,6 +46,20 @@ The results mirror the JUnit testcases that did not pass, so a violated check is
           category: perturb
 ```
 
+## Migrate definitions
+
+`perturb migrate PATH` rewrites a definition of an earlier contract, or a folder of them, in the current one, and prints each change that can alter its verdict ([ADR 0083](../adr/0083-migrate.md)). It reads `perturb.dev/v1alpha1`, `v1` and `v3alpha1` definitions and `perturb.dev/v2` plans of one case, which become profile definitions; it refuses records, which keep the contract they ran in. The written definition states every default, with `sampling` `scripted` where it had none, as the three command lines write it, byte for byte.
+
+```text
+$ perturb migrate experiments/refund.json --check
+Outdated: experiments/refund.json (perturb.dev/v1)
+  sampling: now required; set to scripted, so compare judges a change by the exact method and warns of attrition, and pool refuses --bound
+  fault 1 (response_loss): its limit is consumed when the write commits, not when the call is selected
+  crashes: a treatment that ends on an unhandled fault after every rule applied counts as failed in statistics, comparisons and pools
+```
+
+`--check` writes nothing and exits 1 when any file would change, so a CI step can keep definitions current. Without it, the files that change are rewritten in place and a current one is left as it is; `--out` writes every file to another folder or file instead. Every file is read before any is written, so an invalid one, named in the error, leaves them all as they were. Run the migrated definitions broken and fixed before committing them: the lines name what may change, and only a run shows whether it did.
+
 ## Command-line arguments
 
 The Python, C# and TypeScript command lines read arguments by one grammar, argparse's, and write the same bytes ([ADR 0046](../adr/0046-one-command-line.md)). Options go before or after the paths, as `--seed 7` or `--seed=7`; `--` ends them. `-h` or `--help` after any command prints the usage and exits 0, and `perturb --version` prints the SDK's version. An integer option takes an optional minus sign and ASCII digits only, so `--seed +5` is a usage error. A value that starts with `-` is read as a value only when it is a negative number or holds a space, so write `--out=-x` for an output folder named `-x`. Unknown options and extra arguments are reported together, as `unrecognized arguments:`. `validate <folder>` checks the regular `*.json` files of the folder in the order of their names' code points.

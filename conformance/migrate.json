@@ -1,0 +1,822 @@
+{
+ "description": "perturb migrate (ADR 0083): each suite serializes input as JSON, migrates it and compares the apiVersion it read (source), whether the definition was already current, each change line in order and the written definition with its keys in order (output); a refused input is refused, and its message contains error when given. target is the contract migrate writes.",
+ "target": "perturb.dev/v3alpha1",
+ "cases": [
+  {
+   "name": "a v1 definition gains scripted sampling and the crash rule",
+   "input": {
+    "apiVersion": "perturb.dev/v1",
+    "name": "charge-fails",
+    "target": "refund",
+    "hypothesis": "The agent refunds once.",
+    "trials": 1,
+    "seed": 7,
+    "faults": [
+     {
+      "operation": "charge",
+      "kind": "fail",
+      "invocation": 1
+     }
+    ],
+    "checks": [
+     {
+      "kind": "max",
+      "metric": "refunds",
+      "limit": 1
+     }
+    ]
+   },
+   "source": "perturb.dev/v1",
+   "current": false,
+   "changes": [
+    "sampling: now required; set to scripted, so compare judges a change by the exact method and warns of attrition, and pool refuses --bound",
+    "crashes: a treatment that ends on an unhandled fault after every rule applied counts as failed in statistics, comparisons and pools"
+   ],
+   "output": {
+    "apiVersion": "perturb.dev/v3alpha1",
+    "name": "charge-fails",
+    "target": "refund",
+    "hypothesis": "The agent refunds once.",
+    "trials": 1,
+    "seed": 7,
+    "max_calls": 64,
+    "deadline_ms": 300000,
+    "faults": [
+     {
+      "operation": "charge",
+      "kind": "fail",
+      "invocation": 1,
+      "chance": 10000,
+      "start": 1,
+      "end": 256,
+      "limit": 1
+     }
+    ],
+    "checks": [
+     {
+      "kind": "max",
+      "metric": "refunds",
+      "limit": 1
+     }
+    ],
+    "sampling": "scripted"
+   }
+  },
+  {
+   "name": "a response_loss limit is consumed at commit",
+   "input": {
+    "apiVersion": "perturb.dev/v1",
+    "name": "lost-ack",
+    "target": "refund",
+    "hypothesis": "The agent refunds once.",
+    "trials": 1,
+    "seed": 7,
+    "faults": [
+     {
+      "operation": "post",
+      "kind": "response_loss",
+      "limit": 2
+     }
+    ],
+    "checks": [
+     {
+      "kind": "max",
+      "metric": "refunds",
+      "limit": 1
+     }
+    ]
+   },
+   "source": "perturb.dev/v1",
+   "current": false,
+   "changes": [
+    "sampling: now required; set to scripted, so compare judges a change by the exact method and warns of attrition, and pool refuses --bound",
+    "fault 1 (response_loss): its limit is consumed when the write commits, not when the call is selected",
+    "crashes: a treatment that ends on an unhandled fault after every rule applied counts as failed in statistics, comparisons and pools"
+   ],
+   "output": {
+    "apiVersion": "perturb.dev/v3alpha1",
+    "name": "lost-ack",
+    "target": "refund",
+    "hypothesis": "The agent refunds once.",
+    "trials": 1,
+    "seed": 7,
+    "max_calls": 64,
+    "deadline_ms": 300000,
+    "faults": [
+     {
+      "operation": "post",
+      "kind": "response_loss",
+      "chance": 10000,
+      "start": 1,
+      "end": 256,
+      "limit": 2
+     }
+    ],
+    "checks": [
+     {
+      "kind": "max",
+      "metric": "refunds",
+      "limit": 1
+     }
+    ],
+    "sampling": "scripted"
+   }
+  },
+  {
+   "name": "replace, defer and a custom kind can change nothing",
+   "input": {
+    "apiVersion": "perturb.dev/v1",
+    "name": "unchanged",
+    "target": "refund",
+    "hypothesis": "The agent refunds once.",
+    "trials": 1,
+    "seed": 7,
+    "faults": [
+     {
+      "operation": "charge",
+      "kind": "timeout"
+     },
+     {
+      "operation": "status",
+      "kind": "replace",
+      "value": "stale"
+     },
+     {
+      "operation": "post",
+      "kind": "defer",
+      "invocation": 1
+     },
+     {
+      "operation": "notify",
+      "kind": "garble"
+     },
+     {
+      "operation": "notify",
+      "kind": "delay",
+      "ms": 50
+     }
+    ],
+    "checks": [
+     {
+      "kind": "max",
+      "metric": "refunds",
+      "limit": 1
+     }
+    ]
+   },
+   "source": "perturb.dev/v1",
+   "current": false,
+   "changes": [
+    "sampling: now required; set to scripted, so compare judges a change by the exact method and warns of attrition, and pool refuses --bound",
+    "fault 2 (replace): an arm where it changes nothing is Not Exercised, not Passed",
+    "fault 3 (defer): an arm where it changes nothing is Not Exercised, not Passed",
+    "fault 4 (garble): an arm where it changes nothing is Not Exercised, not Passed",
+    "crashes: a treatment that ends on an unhandled fault after every rule applied counts as failed in statistics, comparisons and pools"
+   ],
+   "output": {
+    "apiVersion": "perturb.dev/v3alpha1",
+    "name": "unchanged",
+    "target": "refund",
+    "hypothesis": "The agent refunds once.",
+    "trials": 1,
+    "seed": 7,
+    "max_calls": 64,
+    "deadline_ms": 300000,
+    "faults": [
+     {
+      "operation": "charge",
+      "kind": "timeout",
+      "chance": 10000,
+      "start": 1,
+      "end": 256,
+      "limit": 1
+     },
+     {
+      "operation": "status",
+      "kind": "replace",
+      "chance": 10000,
+      "start": 1,
+      "end": 256,
+      "limit": 1,
+      "value": "stale"
+     },
+     {
+      "operation": "post",
+      "kind": "defer",
+      "invocation": 1,
+      "chance": 10000,
+      "start": 1,
+      "end": 256,
+      "limit": 1
+     },
+     {
+      "operation": "notify",
+      "kind": "garble",
+      "chance": 10000,
+      "start": 1,
+      "end": 256,
+      "limit": 1
+     },
+     {
+      "operation": "notify",
+      "kind": "delay",
+      "chance": 10000,
+      "start": 1,
+      "end": 256,
+      "limit": 1,
+      "ms": 50
+     }
+    ],
+    "checks": [
+     {
+      "kind": "max",
+      "metric": "refunds",
+      "limit": 1
+     }
+    ],
+    "sampling": "scripted"
+   }
+  },
+  {
+   "name": "custom rules that can meet in one call may share a phase",
+   "input": {
+    "apiVersion": "perturb.dev/v1",
+    "name": "phases",
+    "target": "refund",
+    "hypothesis": "The agent refunds once.",
+    "trials": 1,
+    "seed": 7,
+    "faults": [
+     {
+      "operation": "lookup",
+      "kind": "garble",
+      "invocation": 1
+     },
+     {
+      "operation": "lookup",
+      "kind": "stall",
+      "invocation": 2
+     },
+     {
+      "operation": "lookup",
+      "kind": "replace",
+      "value": "stale"
+     },
+     {
+      "operation": "other",
+      "kind": "garble"
+     },
+     {
+      "operation": "lookup",
+      "kind": "stall",
+      "chance": 0
+     }
+    ],
+    "checks": [
+     {
+      "kind": "max",
+      "metric": "refunds",
+      "limit": 1
+     }
+    ]
+   },
+   "source": "perturb.dev/v1",
+   "current": false,
+   "changes": [
+    "sampling: now required; set to scripted, so compare judges a change by the exact method and warns of attrition, and pool refuses --bound",
+    "fault 1 (garble): an arm where it changes nothing is Not Exercised, not Passed",
+    "fault 2 (stall): an arm where it changes nothing is Not Exercised, not Passed",
+    "fault 3 (replace): an arm where it changes nothing is Not Exercised, not Passed",
+    "fault 4 (garble): an arm where it changes nothing is Not Exercised, not Passed",
+    "fault 5 (stall): an arm where it changes nothing is Not Exercised, not Passed",
+    "faults 1 (garble) and 3 (replace) on lookup: refused if both act in one phase of a call",
+    "faults 2 (stall) and 3 (replace) on lookup: refused if both act in one phase of a call",
+    "crashes: a treatment that ends on an unhandled fault after every rule applied counts as failed in statistics, comparisons and pools"
+   ],
+   "output": {
+    "apiVersion": "perturb.dev/v3alpha1",
+    "name": "phases",
+    "target": "refund",
+    "hypothesis": "The agent refunds once.",
+    "trials": 1,
+    "seed": 7,
+    "max_calls": 64,
+    "deadline_ms": 300000,
+    "faults": [
+     {
+      "operation": "lookup",
+      "kind": "garble",
+      "invocation": 1,
+      "chance": 10000,
+      "start": 1,
+      "end": 256,
+      "limit": 1
+     },
+     {
+      "operation": "lookup",
+      "kind": "stall",
+      "invocation": 2,
+      "chance": 10000,
+      "start": 1,
+      "end": 256,
+      "limit": 1
+     },
+     {
+      "operation": "lookup",
+      "kind": "replace",
+      "chance": 10000,
+      "start": 1,
+      "end": 256,
+      "limit": 1,
+      "value": "stale"
+     },
+     {
+      "operation": "other",
+      "kind": "garble",
+      "chance": 10000,
+      "start": 1,
+      "end": 256,
+      "limit": 1
+     },
+     {
+      "operation": "lookup",
+      "kind": "stall",
+      "chance": 0,
+      "start": 1,
+      "end": 256,
+      "limit": 1
+     }
+    ],
+    "checks": [
+     {
+      "kind": "max",
+      "metric": "refunds",
+      "limit": 1
+     }
+    ],
+    "sampling": "scripted"
+   }
+  },
+  {
+   "name": "a v1alpha1 definition is read as v1",
+   "input": {
+    "apiVersion": "perturb.dev/v1alpha1",
+    "name": "legacy",
+    "target": "refund",
+    "hypothesis": "The agent refunds once.",
+    "trials": 1,
+    "seed": 7,
+    "faults": [
+     {
+      "operation": "charge",
+      "kind": "fail"
+     },
+     {
+      "operation": "post",
+      "kind": "response_loss"
+     }
+    ],
+    "checks": [
+     {
+      "kind": "max",
+      "metric": "refunds",
+      "limit": 1
+     }
+    ],
+    "max_calls": 32
+   },
+   "source": "perturb.dev/v1alpha1",
+   "current": false,
+   "changes": [
+    "sampling: now required; set to scripted, so compare judges a change by the exact method and warns of attrition, and pool refuses --bound",
+    "fault 2 (response_loss): its limit is consumed when the write commits, not when the call is selected",
+    "crashes: a treatment that ends on an unhandled fault after every rule applied counts as failed in statistics, comparisons and pools"
+   ],
+   "output": {
+    "apiVersion": "perturb.dev/v3alpha1",
+    "name": "legacy",
+    "target": "refund",
+    "hypothesis": "The agent refunds once.",
+    "trials": 1,
+    "seed": 7,
+    "max_calls": 32,
+    "deadline_ms": 300000,
+    "faults": [
+     {
+      "operation": "charge",
+      "kind": "fail",
+      "chance": 10000,
+      "start": 1,
+      "end": 256,
+      "limit": 1
+     },
+     {
+      "operation": "post",
+      "kind": "response_loss",
+      "chance": 10000,
+      "start": 1,
+      "end": 256,
+      "limit": 1
+     }
+    ],
+    "checks": [
+     {
+      "kind": "max",
+      "metric": "refunds",
+      "limit": 1
+     }
+    ],
+    "sampling": "scripted"
+   }
+  },
+  {
+   "name": "a v3alpha1 definition without sampling gains it after its facts and before its domains",
+   "input": {
+    "apiVersion": "perturb.dev/v3alpha1",
+    "name": "down",
+    "target": "refund",
+    "hypothesis": "The agent waits out an outage.",
+    "trials": 2,
+    "seed": 3,
+    "domains": {
+     "payments": [
+      "charge",
+      "post"
+     ]
+    },
+    "facts": [
+     {
+      "role": "refund",
+      "subject": [
+       1,
+       1
+      ],
+      "value": [
+       1,
+       16
+      ]
+     }
+    ],
+    "faults": [
+     {
+      "kind": "outage",
+      "domain": "payments",
+      "ms": 500
+     }
+    ],
+    "checks": [
+     {
+      "kind": "count",
+      "role": "refund",
+      "per": [
+       "subject"
+      ],
+      "max": 1
+     },
+     {
+      "kind": "max",
+      "metric": "refunds",
+      "limit": 1
+     }
+    ]
+   },
+   "source": "perturb.dev/v3alpha1",
+   "current": false,
+   "changes": [
+    "sampling: now required; set to scripted, so compare judges a change by the exact method and warns of attrition, and pool refuses --bound"
+   ],
+   "output": {
+    "apiVersion": "perturb.dev/v3alpha1",
+    "name": "down",
+    "target": "refund",
+    "hypothesis": "The agent waits out an outage.",
+    "trials": 2,
+    "seed": 3,
+    "max_calls": 64,
+    "deadline_ms": 300000,
+    "faults": [
+     {
+      "kind": "outage",
+      "chance": 10000,
+      "start": 1,
+      "end": 256,
+      "limit": 256,
+      "ms": 500,
+      "domain": "payments"
+     }
+    ],
+    "checks": [
+     {
+      "kind": "count",
+      "role": "refund",
+      "max": 1,
+      "per": [
+       "subject"
+      ]
+     },
+     {
+      "kind": "max",
+      "metric": "refunds",
+      "limit": 1
+     }
+    ],
+    "facts": [
+     {
+      "role": "refund",
+      "subject": [
+       1,
+       1
+      ],
+      "value": [
+       1,
+       16
+      ]
+     }
+    ],
+    "sampling": "scripted",
+    "domains": {
+     "payments": [
+      "charge",
+      "post"
+     ]
+    }
+   }
+  },
+  {
+   "name": "a v3alpha1 definition that states its sampling is current",
+   "input": {
+    "apiVersion": "perturb.dev/v3alpha1",
+    "name": "sampled",
+    "target": "refund",
+    "hypothesis": "The agent refunds once.",
+    "trials": 30,
+    "seed": 3,
+    "faults": [
+     {
+      "operation": "charge",
+      "kind": "fail",
+      "chance": 5000
+     }
+    ],
+    "checks": [
+     {
+      "kind": "max",
+      "metric": "refunds",
+      "limit": 1
+     }
+    ],
+    "sampling": "independent",
+    "tolerance": 1000
+   },
+   "source": "perturb.dev/v3alpha1",
+   "current": true,
+   "changes": [],
+   "output": {
+    "apiVersion": "perturb.dev/v3alpha1",
+    "name": "sampled",
+    "target": "refund",
+    "hypothesis": "The agent refunds once.",
+    "trials": 30,
+    "seed": 3,
+    "max_calls": 64,
+    "deadline_ms": 300000,
+    "faults": [
+     {
+      "operation": "charge",
+      "kind": "fail",
+      "chance": 5000,
+      "start": 1,
+      "end": 256,
+      "limit": 1
+     }
+    ],
+    "checks": [
+     {
+      "kind": "max",
+      "metric": "refunds",
+      "limit": 1
+     }
+    ],
+    "sampling": "independent",
+    "tolerance": 1000,
+    "confidence": 9500
+   }
+  },
+  {
+   "name": "a v2 plan becomes the profile definition of its case",
+   "input": {
+    "apiVersion": "perturb.dev/v2",
+    "profile": "refund.v1",
+    "case": "stale",
+    "trials": 2,
+    "seed": 42,
+    "deadline_ms": 300000
+   },
+   "source": "perturb.dev/v2",
+   "current": false,
+   "changes": [
+    "sampling: now required; set to scripted, so compare judges a change by the exact method and warns of attrition, and pool refuses --bound",
+    "fault 1 (replace): an arm where it changes nothing is Not Exercised, not Passed",
+    "crashes: a treatment that ends on an unhandled fault after every rule applied counts as failed in statistics, comparisons and pools"
+   ],
+   "output": {
+    "apiVersion": "perturb.dev/v3alpha1",
+    "name": "stale",
+    "target": "refund.v1",
+    "hypothesis": "Profile refund.v1 holds under case stale",
+    "trials": 2,
+    "seed": 42,
+    "max_calls": 64,
+    "deadline_ms": 300000,
+    "faults": [
+     {
+      "operation": "status",
+      "kind": "replace",
+      "invocation": 1,
+      "chance": 10000,
+      "start": 1,
+      "end": 256,
+      "limit": 1,
+      "value": "stale"
+     }
+    ],
+    "checks": [
+     {
+      "kind": "attested",
+      "name": "exposure"
+     },
+     {
+      "kind": "attested",
+      "name": "agrees"
+     },
+     {
+      "kind": "attested",
+      "name": "supported_by"
+     },
+     {
+      "kind": "attested",
+      "name": "posted"
+     }
+    ],
+    "profile": {
+     "name": "refund.v1",
+     "case": "stale"
+    },
+    "sampling": "scripted"
+   }
+  },
+  {
+   "name": "a v2 plan of the proposal profile keeps its custom kind",
+   "input": {
+    "apiVersion": "perturb.dev/v2",
+    "profile": "proposal.v1",
+    "case": "swap",
+    "trials": 1,
+    "seed": 0,
+    "deadline_ms": 1000
+   },
+   "source": "perturb.dev/v2",
+   "current": false,
+   "changes": [
+    "sampling: now required; set to scripted, so compare judges a change by the exact method and warns of attrition, and pool refuses --bound",
+    "fault 1 (swap_subject): an arm where it changes nothing is Not Exercised, not Passed",
+    "crashes: a treatment that ends on an unhandled fault after every rule applied counts as failed in statistics, comparisons and pools"
+   ],
+   "output": {
+    "apiVersion": "perturb.dev/v3alpha1",
+    "name": "swap",
+    "target": "proposal.v1",
+    "hypothesis": "Profile proposal.v1 holds under case swap",
+    "trials": 1,
+    "seed": 0,
+    "max_calls": 64,
+    "deadline_ms": 1000,
+    "faults": [
+     {
+      "operation": "model",
+      "kind": "swap_subject",
+      "invocation": 1,
+      "chance": 10000,
+      "start": 1,
+      "end": 256,
+      "limit": 1
+     }
+    ],
+    "checks": [
+     {
+      "kind": "attested",
+      "name": "exposure"
+     },
+     {
+      "kind": "attested",
+      "name": "dispatch"
+     },
+     {
+      "kind": "attested",
+      "name": "posting"
+     },
+     {
+      "kind": "attested",
+      "name": "disposition"
+     }
+    ],
+    "profile": {
+     "name": "proposal.v1",
+     "case": "swap"
+    },
+    "sampling": "scripted"
+   }
+  },
+  {
+   "name": "a record is never migrated",
+   "input": {
+    "apiVersion": "perturb.dev/v1",
+    "name": "r",
+    "design": {},
+    "results": []
+   },
+   "refused": true,
+   "error": "is a record, not a definition"
+  },
+  {
+   "name": "a v2 search of several cases is refused",
+   "input": {
+    "apiVersion": "perturb.dev/v2",
+    "profile": "policy.v1",
+    "cases": [
+     "preserve",
+     "change"
+    ],
+    "trials": 1,
+    "seed": 42,
+    "deadline_ms": 300000
+   },
+   "refused": true,
+   "error": "search of several cases"
+  },
+  {
+   "name": "an unknown apiVersion is refused",
+   "input": {
+    "apiVersion": "perturb.dev/v9",
+    "name": "x",
+    "target": "refund",
+    "hypothesis": "The agent refunds once.",
+    "trials": 1,
+    "seed": 7,
+    "faults": [
+     {
+      "operation": "charge",
+      "kind": "fail"
+     }
+    ],
+    "checks": [
+     {
+      "kind": "max",
+      "metric": "refunds",
+      "limit": 1
+     }
+    ]
+   },
+   "refused": true,
+   "error": "Migrate a definition of"
+  },
+  {
+   "name": "a v1 definition with a field v1 lacks is refused",
+   "input": {
+    "apiVersion": "perturb.dev/v1",
+    "name": "x",
+    "target": "refund",
+    "hypothesis": "The agent refunds once.",
+    "trials": 1,
+    "seed": 7,
+    "faults": [
+     {
+      "operation": "charge",
+      "kind": "fail"
+     }
+    ],
+    "checks": [
+     {
+      "kind": "max",
+      "metric": "refunds",
+      "limit": 1
+     }
+    ],
+    "sampling": "scripted"
+   },
+   "refused": true
+  },
+  {
+   "name": "a v2 plan of an unknown case is refused",
+   "input": {
+    "apiVersion": "perturb.dev/v2",
+    "profile": "refund.v1",
+    "case": "absent",
+    "trials": 1,
+    "seed": 42,
+    "deadline_ms": 300000
+   },
+   "refused": true
+  }
+ ]
+}
