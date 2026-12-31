@@ -556,6 +556,14 @@ The MCP and A2A wire adapters complete a request that `late` held ([ADR 0064](ad
 - **API.** Python `report`, `report_exploration` and `report_search_comparison` gain the keyword `sarif`; C# `Reports.Write`, `WriteExploration` and `WriteSearchComparison` gain overloads that take `string? sarif`; TypeScript `report`, `reportExploration` and `reportSearchComparison` gain an optional `SarifOptions`. Existing calls compile and behave as before.
 - **Usage.** The usage text lists `[--sarif]` and a paragraph on it, in the three command lines.
 
+### perturb migrate (1.21.0)
+
+The three command lines gain `perturb migrate PATH [--check] [--out PATH]` ([ADR 0083](adr/0083-migrate.md), [#96](https://github.com/yoichiozaki/perturb/issues/96)). It writes a `v1alpha1`, `v1` or `v3alpha1` definition, or a `perturb.dev/v2` plan of one case, in `perturb.dev/v3alpha1`, and prints each change that can alter its verdict. Definitions, records, readers and the public API keep their shape.
+
+- **What to do.** Run `perturb migrate experiments --check` to see what would change, then `perturb migrate experiments` to rewrite the files that change, or `--out` to write them elsewhere. Run each migrated definition broken and fixed and compare the exit codes with the old ones before committing: the lines name what may change, and a run shows whether it did. The shipped `v1alpha1` and `v1` definitions and `v2` plans of one case all keep their exit codes.
+- **Records.** Migrate refuses a record. Keep old records as they are; `replay`, `report` and `compare` read them under their own contract.
+- **Usage.** The usage text and the choice list of an unknown command name `migrate`, in the three command lines.
+
 ## Migrating from 0.1.0
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.
 2. To move a definition to v1, change `apiVersion` to `perturb.dev/v1`. Add `deadline_ms` if an arm can take more than five minutes.
@@ -578,7 +586,7 @@ Records that 0.1.0 wrote with unnamed evaluators remain readable: their evaluato
 
 ## Upgrade procedure
 
-Archive the current definitions, records, package versions and dependency locks. Install the new packages side by side. Validate the definitions with the new CLI, replay the archived records, then re-run controls and treatments in an isolated environment and compare with `perturb compare`. Roll back to the archived packages if any difference has no explanation in the change log.
+Archive the current definitions, records, package versions and dependency locks. Install the new packages side by side. Validate the definitions with the new CLI, list what the current contract changes with `perturb migrate <folder> --check`, replay the archived records, then re-run controls and treatments in an isolated environment and compare with `perturb compare`. Roll back to the archived packages if any difference has no explanation in the change log.
 
 ## Dependencies and licenses
 

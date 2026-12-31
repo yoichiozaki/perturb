@@ -208,6 +208,7 @@ ORACLE = "|".join(
         "ParallelTests",
         "UnchangedTests",
         "SarifTests",
+        "MigrationTests",
     )
 )
 
@@ -621,6 +622,44 @@ def check():
             "report(result, args.out, before, sarif=args.path if args.sarif else None)",
             "report(result, args.out, before)",
         ),
+        # perturb migrate (ADR 0083) names every change that can alter a
+        # verdict, writes the expanded definition with scripted sampling,
+        # refuses a record, leaves a current file alone and fails --check on
+        # an outdated one.
+        (
+            "migration.py",
+            "changes = [SAMPLING] if plan.sampling is None else []",
+            "changes = []",
+        ),
+        ("migration.py", "if version != V3:", "if version == VERSION:"),
+        ("migration.py", 'if f.kind == "response_loss"', 'if f.kind == "fail"'),
+        (
+            "migration.py",
+            'if f.kind not in ("fail", "timeout", "delay")',
+            'if f.kind not in ("fail", "timeout", "delay", "replace")',
+        ),
+        ("migration.py", "and not _apart(a, b, plan.max_calls)", ""),
+        (
+            "migration.py",
+            'and (b.kind not in BUILT_INS or b.kind == "replace")',
+            "and b.kind not in BUILT_INS",
+        ),
+        ("migration.py", "    changes.append(CRASHES)\n", ""),
+        ("migration.py", 'if "design" in value:', "if False:"),
+        (
+            "migration.py",
+            "return self.source == TARGET and not self.changes",
+            "return self.source == TARGET",
+        ),
+        ("migration.py", '        "sampling": "scripted",\n    }', "    }"),
+        ("migration.py", "(SAMPLING, *_earlier(design))", "tuple(_earlier(design))"),
+        (
+            "migration.py",
+            "<= 65536:\n            return indented",
+            "<= 0:\n            return indented",
+        ),
+        ("cli.py", "elif out is None and found.current:", "elif False:"),
+        ("cli.py", "return int(check and outdated)", "return 0"),
         # An exploration's junit.xml fails each finding and the failing        # control, and states why a search cannot vouch for what it did not
         # find; changes.html embeds the comparison, and a reused folder keeps
         # no stale page or stage report (#72).
@@ -2736,6 +2775,7 @@ def check():
             "mcp",
             "unchanged",
             "sarif",
+            "migrate",
         )
     ]
 
@@ -5410,8 +5450,68 @@ def check_dotnet():
         ),
         (
             "Arguments.cs",
-            'if (name is "--dry-run" or "--sarif")',
-            'if (name is "--dry-run")',
+            'if (name is "--dry-run" or "--sarif" or "--check")',
+            'if (name is "--dry-run" or "--check")',
+        ),
+        # perturb migrate as in the Python cases (ADR 0083).
+        ("Migration.cs", "if (plan.Sampling is null) changes.Add(Sampling);", ""),
+        (
+            "Migration.cs",
+            "if (version != Experiment.V3) changes.AddRange(Earlier(plan));",
+            "if (version == Experiment.Version) changes.AddRange(Earlier(plan));",
+        ),
+        ("Migration.cs", 'if (f.Kind == "response_loss")', 'if (f.Kind == "fail")'),
+        (
+            "Migration.cs",
+            'else if (f.Kind is not ("fail" or "timeout" or "delay"))',
+            'else if (f.Kind is not ("fail" or "timeout" or "delay" or "replace"))',
+        ),
+        (
+            "Migration.cs",
+            "!FaultPhases.Apart(faults[i], faults[j], plan.MaxCalls)",
+            "true",
+        ),
+        (
+            "Migration.cs",
+            '(!Experiment.IsBuiltIn(faults[j].Kind) || faults[j].Kind == "replace")',
+            "!Experiment.IsBuiltIn(faults[j].Kind)",
+        ),
+        ("Migration.cs", "yield return Crashes;", "yield break;"),
+        (
+            "Migration.cs",
+            'if (root.TryGetProperty("design", out _))',
+            'if (root.TryGetProperty("desing", out _))',
+        ),
+        (
+            "Migration.cs",
+            "public bool Current => Source == Target && Changes.Count == 0;",
+            "public bool Current => Source == Target;",
+        ),
+        (
+            "Experiment.cs",
+            'Profile, Sampling ?? "scripted", Tolerance',
+            "Profile, Sampling, Tolerance",
+        ),
+        (
+            "Migration.cs",
+            'sampling: "scripted", profile: new ProfileCase(',
+            "profile: new ProfileCase(",
+        ),
+        ("Migration.cs", "[Sampling, .. Earlier(design)]", "[.. Earlier(design)]"),
+        (
+            "Migration.cs",
+            "GetByteCount(indented) <= Experiment.ByteLimit) return indented;",
+            "GetByteCount(indented) <= 0) return indented;",
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            "else if (output is null && found.Current)",
+            "else if (output is null && found.Current && found.Changes.Count > 0)",
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            "return options.Check && outdated ? 1 : 0;",
+            "return options.Check && outdated && false ? 1 : 0;",
         ),
         # An exploration's junit.xml and changes.html, as in the Python cases        # (#72).
         (
@@ -8416,8 +8516,60 @@ TYPESCRIPT = [
     ),
     (
         "cli.ts",
-        'if (name === "--dry-run" || name === "--sarif") {',
-        'if (name === "--dry-run") {',
+        'if (name === "--dry-run" || name === "--sarif" || name === "--check") {',
+        'if (name === "--dry-run" || name === "--check") {',
+    ),
+    # perturb migrate as in the Python cases (ADR 0083).
+    (
+        "migration.ts",
+        "const changes = plan.sampling === null ? [SAMPLING] : [];",
+        "const changes: string[] = [];",
+    ),
+    (
+        "migration.ts",
+        "if (version !== V3) changes.push(...earlier(plan));",
+        "if (version === VERSION) changes.push(...earlier(plan));",
+    ),
+    ("migration.ts", 'if (f.kind === "response_loss") {', 'if (f.kind === "fail") {'),
+    (
+        "migration.ts",
+        '} else if (f.kind !== "fail" && f.kind !== "timeout" && f.kind !== "delay") {',
+        '} else if (f.kind !== "fail" && f.kind !== "timeout" && f.kind !== "delay" && f.kind !== "replace") {',
+    ),
+    (
+        "migration.ts",
+        "!apart(a, b, plan.maxCalls)",
+        "(!apart(a, b, plan.maxCalls) || true)",
+    ),
+    (
+        "migration.ts",
+        '(!BUILT_INS.has(b.kind) || b.kind === "replace")',
+        "!BUILT_INS.has(b.kind)",
+    ),
+    ("migration.ts", "  changes.push(CRASHES);\n", ""),
+    (
+        "migration.ts",
+        'if (Object.hasOwn(value, "design")) {',
+        'if (Object.hasOwn(value, "desing")) {',
+    ),
+    (
+        "migration.ts",
+        "return this.source === TARGET && this.changes.length === 0;",
+        "return this.source === TARGET;",
+    ),
+    ("migration.ts", 'plan.sampling ?? "scripted",', "plan.sampling,"),
+    ("migration.ts", '    sampling: "scripted",\n  };', "  };"),
+    ("migration.ts", "[SAMPLING, ...earlier(design)]", "earlier(design)"),
+    ("migration.ts", "<= 65536) return indented;", "<= 0) return indented;"),
+    (
+        "cli.ts",
+        "} else if (args.out === null && migration.current) {",
+        "} else if (args.out === null && migration.current && migration.changes.length > 0) {",
+    ),
+    (
+        "cli.ts",
+        "return args.check && outdated ? 1 : 0;",
+        "return args.check && outdated && false ? 1 : 0;",
     ),
     ("report.ts", '["changes.html", page.replace(', '["changes.htm", page.replace('),
     (
@@ -12289,6 +12441,7 @@ def check_typescript():
             "late",
             "redeliver",
             "sarif",
+            "migration",
         ),
         "engine.ts": (
             "parallel",
@@ -12306,6 +12459,7 @@ def check_typescript():
         ),
         "envelope.ts": ("envelope", "reconciled"),
         "exploration.ts": ("explore", "compare-search", "budgets", "late", "redeliver"),
+        "migration.ts": ("migration",),
         "model.ts": (
             "definitions",
             "outage",

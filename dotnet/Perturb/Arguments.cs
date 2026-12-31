@@ -52,6 +52,9 @@ namespace Perturb.Cli
         /// <summary>Whether <c>--sarif</c> asked for a SARIF log located at <see cref="Path"/>.</summary>
         public bool Sarif { get; init; }
 
+        /// <summary>Whether <c>migrate --check</c> asked to write nothing and exit 1 when a definition would change.</summary>
+        public bool Check { get; init; }
+
         public int? Integer(string name) => Integers.TryGetValue(name, out int value) ? value : null;
     }
 
@@ -84,6 +87,7 @@ namespace Perturb.Cli
             ["semantic explore"] = ["--variant", "--out", "--stop-file", "--budget"],
             ["semantic verify"] = [],
             ["semantic verify-search"] = [],
+            ["migrate"] = ["--check", "--out"],
             // The commands of a team's own host (ADR 0057).
             ["host capabilities"] = ["--variant"],
             ["host explore"] = [.. Searching, "--out"],
@@ -159,7 +163,7 @@ namespace Perturb.Cli
                     unknown.Add((i, arg));
                     continue;
                 }
-                if (name is "--dry-run" or "--sarif")
+                if (name is "--dry-run" or "--sarif" or "--check")
                 {
                     if (equals >= 0)
                         throw new UsageException($"argument {name}: ignored explicit argument '{arg[(equals + 1)..]}'");
@@ -251,6 +255,7 @@ namespace Perturb.Cli
                 Baseline = values.GetValueOrDefault("--baseline"),
                 Agent = values.GetValueOrDefault("--agent"),
                 Sarif = values.ContainsKey("--sarif"),
+                Check = values.ContainsKey("--check"),
             };
         }
 

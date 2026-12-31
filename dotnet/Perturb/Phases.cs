@@ -88,7 +88,7 @@ public static class FaultPhases
     // Whether two rules provably never select the same call. Conservative: it reads the fields, not the draws, so rules
     // that never meet can still fail it. A rule's k-th invocation is at least the arm's k-th call, and every rule counts
     // the calls of its own operation, agent and mark.
-    private static bool Apart(Fault a, Fault b, int maxCalls)
+    internal static bool Apart(Fault a, Fault b, int maxCalls)
     {
         if (a.Chance == 0 || b.Chance == 0) return true;
         if (a.Agent != null && b.Agent != null && a.Agent != b.Agent) return true;

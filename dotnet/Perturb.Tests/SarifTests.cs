@@ -4,7 +4,11 @@ using Xunit;
 
 namespace Perturb.Tests;
 
-/// <summary>SARIF 2.1.0 beside junit.xml and changes.xml (ADR 0082), through the command line.</summary>
+/// <summary>
+/// SARIF 2.1.0 beside junit.xml and changes.xml (ADR 0082), through the command line. The commands print to the
+/// process's streams, which CliTests captures, so these tests run alone.
+/// </summary>
+[Collection(nameof(ProcessEnvironment))]
 public sealed class SarifTests : IDisposable
 {
     private static readonly string[] Rules =
