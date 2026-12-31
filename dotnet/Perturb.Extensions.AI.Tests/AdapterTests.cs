@@ -22,6 +22,15 @@ internal sealed partial class TestJson : JsonSerializerContext;
 /// <summary>Offline adapter tests through the real OpenAI .NET SDK and Microsoft Agent Framework.</summary>
 public sealed class AdapterTests
 {
+    // A deadline runs in real time while the arm's continuations wait for the thread pool; a pool starved at the start
+    // of a parallel mutation baseline let a 100 ms deadline pass before a response arrived. Threads up to this floor
+    // start at once instead of at the pool's injection rate, as in Perturb.Tests' CancellationTests.
+    static AdapterTests()
+    {
+        ThreadPool.GetMinThreads(out int workers, out int completion);
+        ThreadPool.SetMinThreads(Math.Max(workers, 64), completion);
+    }
+
     private delegate Task<IReadOnlyDictionary<string, int>> Body(Trial trial, CancellationToken cancellationToken);
 
     private sealed class Lambda(Body body) : IScenario
@@ -1004,37 +1013,50 @@ public sealed class AdapterTests
     public async Task ACutDisposedAfterItsDeadlineReportsNothing()
     {
         // At its deadline the arm cancels its token before it ends, and a body disposed as the token cancels reports
-        // nothing and does not throw (ADR 0072). The disposal races the end of the arm, so the arm runs ten times.
-        // Python and TypeScript end the arm before they cancel it, as the leftover body of
-        // ACutIsAppliedOnlyWhenTheClientReadsUpToIt shows.
-        for (int i = 0; i < 10; i++)
+        // nothing and does not throw (ADR 0072). The disposal races the end of the arm, so ten arms must hold the body
+        // when their deadline comes. On a loaded runner the deadline can pass before the response arrives; that arm
+        // never holds a body, so it does not count and another runs. Python and TypeScript end the arm before they
+        // cancel it, as the leftover body of ACutIsAppliedOnlyWhenTheClientReadsUpToIt shows.
+        int reached = 0;
+        for (int attempt = 0; attempt < 50 && reached < 10; attempt++)
         {
-            var disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var disposed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var registry = new ScenarioRegistry();
             registry.Register("adapters", new Dictionary<string, OperationKind> { ["model"] = OperationKind.Call },
                 _ => new Lambda(async (trial, ct) =>
                 {
-                    var response = await SendCut(trial, ct);
+                    HttpResponseMessage response;
+                    try
+                    {
+                        response = await SendCut(trial, ct);
+                    }
+                    catch (OperationCanceledException) when (trial.Arm == "treatment")
+                    {
+                        disposed.TrySetResult(false);
+                        throw;
+                    }
                     if (trial.Arm == "treatment")
                     {
                         using var registration = ct.Register(() =>
                         {
                             response.Dispose();
-                            disposed.TrySetResult();
+                            disposed.TrySetResult(true);
                         });
                         await Task.Delay(Timeout.Infinite, ct);
                     }
                     return new Dictionary<string, int> { ["done"] = 1 };
                 }));
             var plan = Experiment.Create("adapters", "adapters", "Adapters surface faults natively.",
-                [new Fault("model", "cut")], [new Check("min", "done", 1)], deadlineMs: 100,
+                [new Fault("model", "cut")], [new Check("min", "done", 1)], deadlineMs: 200,
                 customFaults: FaultHttpHandler.Faults.Keys.ToHashSet(), apiVersion: Experiment.V3);
             var run = await new Runner(registry, FaultHttpHandler.Faults).RunAsync(plan);
-            await disposed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            if (!await disposed.Task.WaitAsync(TimeSpan.FromSeconds(10))) continue;
+            reached++;
             var treated = run.Results[1];
             Assert.Equal(["unknown"], treated.Events.Where(e => e.Kind == "inject").Select(e => e.Exposure));
             Assert.Equal("Aborted", treated.Outcome);
         }
+        Assert.Equal(10, reached);
     }
 
     [Fact]
