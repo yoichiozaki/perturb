@@ -3996,11 +3996,11 @@ MODEL_FAULTS_DOTNET = [
         "if (completed || cancellation.IsCancellationRequested) return false;",
         "if (cancellation.IsCancellationRequested) return false;",
     ),
-    (
-        "Trial.cs",
-        "if (completed || cancellation.IsCancellationRequested) return false;",
-        "if (completed) return false;",
-    ),
+    # No control drops the cancellation check: at the deadline the timer
+    # cancels the token, whose callbacks run on the thread pool, and then
+    # resumes the runner, which ends the arm; when the runner comes first, as it
+    # mostly does, `completed` alone drops the report. A test cannot open that
+    # window, so such a control is caught only by chance (push run 52939641127).
     (
         "Trial.cs",
         '            if (stopped || Environment.GetEnvironmentVariable("PERTURB_STOP") == "1"'
