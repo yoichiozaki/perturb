@@ -7551,6 +7551,61 @@ def check_dotnet():
 # The package compiles with noUnusedLocals and noUnusedParameters, so a mutant
 # keeps every symbol it disables referenced.
 TYPESCRIPT = [
+    (
+        "tools.ts",
+        "for (const key of Reflect.ownKeys(definitions))",
+        "for (const key of Object.keys(definitions))",
+    ),
+    (
+        "tools.ts",
+        "    if (kind === undefined) refuse(new ValidationError(`Register tool '${name}' with the Perturb scenario`));",
+        "    if (kind === undefined) { Object.defineProperty(copies, name, { value: definition, enumerable: true }); continue; }",
+    ),
+    (
+        "tools.ts",
+        'if (kind === "write" && probe === undefined)',
+        'if (kind === "write" && probe === undefined && false)',
+    ),
+    (
+        "tools.ts",
+        "const answer = fixture(value, args[0]);",
+        "const answer = (void fixture, value);",
+    ),
+    (
+        "tools.ts",
+        'typeof (answer as { then?: unknown }).then === "function"',
+        'typeof (answer as { then?: unknown }).then === "function" && false',
+    ),
+    (
+        "tools.ts",
+        "const dispatch = signal instanceof AbortSignal ? { agent, signal } : { agent };",
+        "const dispatch = { agent };",
+    ),
+    (
+        "tools.ts",
+        'signal = (details as Record<string, unknown>)["signal"];',
+        "signal = (void details, undefined);",
+    ),
+    (
+        "tools.ts",
+        'if (kind === "call") return port.call(name, invoke, dispatch);',
+        'if (kind === "call") return invoke();',
+    ),
+    (
+        "tools.ts",
+        "return new Receipt(result, !isDeepStrictEqual(await observe(), before));",
+        "return new Receipt(result, (await observe(), void before, false));",
+    ),
+    (
+        "tools.ts",
+        "            throw port.defect(error);\n          }\n        };",
+        "            throw error;\n          }\n        };",
+    ),
+    (
+        "tools.ts",
+        "if (!(error instanceof Error)) throw port.defect(error);",
+        "if (!(error instanceof Error)) throw error;",
+    ),
     # A fault meant for one agent applies to every agent, yet the parameter stays
     # read, as the compiler requires.
     (
@@ -11864,6 +11919,7 @@ def check_typescript():
         "fetch.ts": "dist/test/fetch.test.js",
         "mcp.ts": "dist/test/mcp.test.js",
         "a2a.ts": "dist/test/a2a.test.js",
+        "tools.ts": "dist/test/tools.test.js",
         # The shared report template, copied into the package by its build.
         "../../python/perturb/explore.html": "dist/test/explore-page.test.js",
         "../../python/perturb/changes.html": "dist/test/changes-page.test.js",

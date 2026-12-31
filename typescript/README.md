@@ -126,6 +126,7 @@ it.
 | `await explore(plan, scenario, { target, operations, depth, budget })` | `await explore(plan, scenario, target=..., operations=...)` | `await runner.ExploreAsync(plan, variant, depth)` |
 | `new Port(session)`, `port.call(name, action, { offers })` | `Port(session)`, `port.call(name, action, offers=...)` | `new Port(trial)`, `port.CallAsync(name, action, offers: ...)` |
 | `session.instrument(name, fn)` | `@session.instrument(name)` | `trial.CallAsync` around the call |
+| `instrumentTools(session, definitions, { commits, fixtures })` from `perturb-agents/tools` | `perturb.adapters.tools.instrument` | `trial.Instrument` |
 | `faultFetch(session, fetch, { operation, agent, errorNote, proposal })` from `perturb-agents/fetch` | `FaultTransport(session, inner, operation=..., agent=..., error_note=..., proposal=...)` | `new FaultHttpHandler(trial, inner, operation, agent, errorNote) { Proposal = ... }` |
 | `new ProposalSwap(tape, { function, subjectField, amountField, requested, substitute, amount })` and `PROPOSAL_INTERVENTIONS` from `perturb-agents/fetch` | `ProposalSwap(tape, function=..., subject_field=..., amount_field=..., requested=..., substitute=..., amount=...)` and `PROPOSAL_INTERVENTIONS` | `new ProposalSwap(tape, function, subjectField, amountField, requested, substitute, amount)` |
 | `wireFetch(session, fetch, { commits, fixtures, agent })` from `perturb-agents/mcp` | `perturb.adapters.mcp.WireTransport(session, inner, commits=..., fixtures=..., agent=...)` | `new McpWireHandler(trial, inner, commits, fixtures, agent)` |
@@ -340,6 +341,26 @@ injection ends the arm as Infrastructure Error, because the record could not
 show the fault the experiment selected
 ([ADR 0043](../docs/adr/0043-cancelled-requests-and-joined-children.md)). The
 `fetch`, MCP and A2A wrappers pass the signal of the request they wrap.
+
+### Tool definitions
+
+`instrumentTools` copies a map of tool definitions and wraps each `execute`
+function, or the tested LangChain `DynamicStructuredTool`'s `_call`. The map
+key is the registered operation. Writes need a commit probe; a read's optional
+fixture receives the replacement label and the first execution argument.
+Fixtures must return synchronously. The original definitions are not rewired;
+use the returned definitions in the agent. Unregistered definitions and
+missing probes are refused as infrastructure errors, even if the agent catches
+the exception.
+
+This slice supports Vercel AI SDK tool definitions and the tested LangChain
+`DynamicStructuredTool` invocation path. A constructed OpenAI Agents SDK tool
+exposes `invoke`, not its `execute` function, and may consume execution errors
+before returning; it is refused rather than reporting an unobserved write.
+For that SDK, instrument the options object before passing it to `tool(...)`,
+then pass the resulting SDK tool to the agent.
+TypeScript's attach harness and automatic discovery are not available yet:
+calls made through original, unwired objects are outside this adapter.
 
 ## Model faults over fetch
 

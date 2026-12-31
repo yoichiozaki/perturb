@@ -279,7 +279,7 @@ def main():
                     "node",
                     "--input-type=module",
                     "-e",
-                    "for (const entry of ['', '/fetch', '/mcp', '/a2a']) "
+                    "for (const entry of ['', '/fetch', '/mcp', '/a2a', '/tools']) "
                     "await import('perturb-agents' + entry); "
                     "const p = await import('perturb-agents'); "
                     "if (typeof p.run !== 'function' || typeof p.pool !== 'function') "
