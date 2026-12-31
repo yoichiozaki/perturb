@@ -3335,6 +3335,231 @@ def verify_registered():
     )
 
 
+def verify_sarif():
+    """The exit test of #96's SARIF slice (ADR 0082). Given the same relative
+    path, the three CLIs write the same SARIF log byte for byte for a run, a
+    record read back, a comparison of records, an exploration and a comparison
+    of explorations. Every result is located at that path, and the levels
+    count what the JUnit files beside them count: an error per failure, a
+    warning per error, a note per skipped testcase, but for an unresolved
+    finding, which junit skips and SARIF warns of."""
+    gate = Path("experiments/explore/refund-gate.json")
+    canary = Path("experiments/compare/canary.json")
+    rollout = Path("experiments/compare/canary-rollout.json")
+    explored = OUT / "sarif" / "explored"
+
+    def search(path, variant, *options):
+        folder = explored / f"{path.stem}-{variant}{''.join(options)}"
+        produce(PY, "explore", path, "--variant", variant, "--out", folder, *options)
+        return folder / "explore.json"
+
+    broken, fixed = search(gate, "broken"), search(gate, "fixed")
+    cut, early = (
+        search(gate, "broken", "--budget", "2"),
+        search(gate, "fixed", "--budget", "2"),
+    )
+    masked = (search(canary, "broken"), search(canary, "fixed"))
+    lost = (search(rollout, "broken"), search(rollout, "fixed"))
+    record = OUT / "python" / "refund" / "broken" / "run.json"
+    passed = OUT / "dotnet" / "refund" / "fixed" / "run.json"
+    # The path each result is located at is the last argument.
+    cases = (
+        ("run-broken", ["run", "--variant", "broken", "experiments/refund.json"], 1),
+        ("run-fixed", ["run", "experiments/refund.json"], 0),
+        (
+            "assurance-gate",
+            ["run", "--variant", "broken", "experiments/outage/outage-20.json"],
+            3,
+        ),
+        (
+            "assurance-shown",
+            ["run", "--variant", "broken", "experiments/outage/outage.json"],
+            1,
+        ),
+        ("report", ["report", record], 1),
+        ("compare", ["compare", passed, record], 1),
+        ("explore-broken", ["explore", "--variant", "broken", gate], 1),
+        ("explore-cut", ["explore", "--variant", "broken", "--budget", "2", gate], 3),
+        ("regressed", ["compare-search", fixed, broken], 1),
+        ("known", ["compare-search", broken, broken], 0),
+        ("cut", ["compare-search", broken, cut], 3),
+        ("early", ["compare-search", early, broken], 3),
+        ("masked", ["compare-search", *masked], 0),
+        ("lost", ["compare-search", *lost], 3),
+    )
+    sarif = {
+        "run": "report.sarif",
+        "report": "report.sarif",
+        "compare": "report.sarif",
+        "explore": "explore.sarif",
+        "compare-search": "changes.sarif",
+    }
+    junit = {
+        "report.sarif": "junit.xml",
+        "explore.sarif": "junit.xml",
+        "changes.sarif": "changes.xml",
+    }
+    seen = set()
+    for label_, args, expected in cases:
+        log = sarif[args[0]]
+        written = []
+        for name, cli in THREE:
+            output = OUT / "sarif" / name / label_
+            invoke(cli, *args, "--out", output, "--sarif", expected=expected)
+            written.append((output / log).read_bytes())
+        assert written[0] == written[1] == written[2], label_
+        document = json.loads(written[0])
+        assert document["$schema"] == "https://json.schemastore.org/sarif-2.1.0.json"
+        rules = [r["id"] for r in document["runs"][0]["tool"]["driver"]["rules"]]
+        uri = Path(args[-1]).as_posix()
+        levels = {"error": 0, "warning": 0, "note": 0}
+        for result in document["runs"][0]["results"]:
+            assert rules[result["ruleIndex"]] == result["ruleId"], (label_, result)
+            location = result["locations"][0]["physicalLocation"]
+            assert location == {
+                "artifactLocation": {"uri": uri},
+                "region": {"startLine": 1},
+            }, (label_, location)
+            levels[result["level"]] += 1
+            seen.add(result["ruleId"])
+        suite = ET.parse(OUT / "sarif" / "python" / label_ / junit[log]).getroot()
+        unresolved = len(suite.findall("testcase/skipped[@message='unresolved']"))
+        assert levels == {
+            "error": len(suite.findall("testcase/failure")),
+            "warning": len(suite.findall("testcase/error")) + unresolved,
+            "note": len(suite.findall("testcase/skipped")) - unresolved,
+        }, (label_, levels)
+        # The flag is the only way in: the same command without it removes the log.
+        invoke(PY, *args, "--out", OUT / "sarif" / "python" / label_, expected=expected)
+        assert not (OUT / "sarif" / "python" / label_ / log).exists(), label_
+    assert seen == set(rules), sorted(seen)
+    print(
+        f"SARIF: the three CLIs write the same log for {len(cases)} commands, each "
+        f"result at the given path, {len(seen)} of {len(rules)} rules raised, with "
+        "the levels the JUnit files count"
+    )
+
+
+def verify_migrate():
+    """The exit test of #96's migrate slice (ADR 0083). Every shipped
+    definition of an earlier contract, v1alpha1, v1 or a v2 plan of one case,
+    migrates, and the three CLIs run the migrated definition with the verdict
+    the original gives for the broken and the fixed variant: no shipped
+    definition changes its verdict, so no line has to name one. A mixed folder
+    of the four contracts migrates to the same bytes and lines through the
+    three CLIs, after which --check finds nothing to do; each migrated
+    definition's broken variant exits 1 with one SARIF error and its fixed
+    variant exits 0 with none. The negative control is outage-v1.json, which
+    passes the broken host in v1: sampled independently, as outage.json is, its
+    verdict would change with no line to name it, which the comparison here
+    refuses."""
+    root = OUT / "migrate"
+    shutil.rmtree(root, ignore_errors=True)
+    earlier = ("perturb.dev/v1alpha1", "perturb.dev/v1")
+    sources = [
+        path
+        for path in sorted(Path("experiments").rglob("*.json"))
+        if (doc := json.loads(path.read_bytes()))["apiVersion"] in earlier
+        or (doc["apiVersion"] == "perturb.dev/v2" and "case" in doc)
+    ]
+    verdicts = {}
+    for path in sources:
+        stem = "-".join(path.with_suffix("").parts[1:])
+        migrated = root / "shipped" / f"{stem}.json"
+        lines = invoke(PY, "migrate", path, "--out", migrated)
+        plan = json.loads(path.read_bytes())["apiVersion"] == "perturb.dev/v2"
+        for variant in ("broken", "fixed"):
+            before = subprocess.run(
+                [*PY, *(("semantic", "run") if plan else ("run",)), path]
+                + [
+                    "--variant",
+                    variant,
+                    "--out",
+                    root / "before" / f"{stem}-{variant}",
+                ],
+                capture_output=True,
+                timeout=60,
+            ).returncode
+            assert before in VERDICT, (path, variant, before)
+            for name, cli in THREE:
+                output = root / name / f"{stem}-{variant}"
+                invoke(
+                    cli,
+                    "run",
+                    migrated,
+                    "--variant",
+                    variant,
+                    "--out",
+                    output,
+                    expected=before,
+                )
+            verdicts[(stem, variant)] = before
+    assert len(sources) >= 19 and set(verdicts.values()) >= {0, 1, 3}, verdicts
+    # The negative control: a migration that sampled outage-v1.json's trials
+    # independently, with outage.json's tolerance, would change its verdict.
+    forged = json.loads((root / "shipped" / "outage-outage-v1.json").read_bytes())
+    forged.update(sampling="independent", tolerance=500)
+    (root / "forged.json").write_text(json.dumps(forged), encoding="utf-8")
+    for variant in ("broken", "fixed"):
+        assert verdicts[("outage-outage-v1", variant)] == 0
+        changed = subprocess.run(
+            [
+                *PY,
+                "run",
+                root / "forged.json",
+                "--variant",
+                variant,
+                "--out",
+                root / f"forged-{variant}",
+            ],
+            capture_output=True,
+            timeout=60,
+        )
+        assert changed.returncode in (1, 3), changed
+    mixed = Path("conformance/migrate")
+    assert {json.loads(p.read_bytes())["apiVersion"] for p in mixed.glob("*.json")} == {
+        *earlier,
+        "perturb.dev/v2",
+        "perturb.dev/v3alpha1",
+    }
+    printed, written = [], []
+    for name, cli in THREE:
+        folder = root / "mixed" / name
+        lines = invoke(cli, "migrate", mixed, "--out", folder)
+        printed.append([line.replace(str(folder), "OUT") for line in lines])
+        written.append({p.name: p.read_bytes() for p in sorted(folder.iterdir())})
+        invoke(cli, "migrate", mixed, "--check", expected=1)
+        invoke(cli, "migrate", folder, "--check", expected=0)
+    assert printed[0] == printed[1] == printed[2], printed
+    assert written[0] == written[1] == written[2]
+    for definition in sorted((root / "mixed" / "python").iterdir()):
+        for variant, expected in (("broken", 1), ("fixed", 0)):
+            logs = []
+            for name, cli in THREE:
+                output = root / "sarif" / name / f"{definition.stem}-{variant}"
+                invoke(
+                    cli,
+                    "run",
+                    definition,
+                    "--variant",
+                    variant,
+                    "--out",
+                    output,
+                    "--sarif",
+                    expected=expected,
+                )
+                logs.append((output / "report.sarif").read_bytes())
+            assert logs[0] == logs[1] == logs[2], (definition, variant)
+            results = json.loads(logs[0])["runs"][0]["results"]
+            errors = sum(r["level"] == "error" for r in results)
+            assert errors == expected, (definition, variant, results)
+    print(
+        f"migrate: {len(sources)} shipped definitions of earlier contracts keep "
+        f"their verdicts in the three CLIs; {len(written[0])} mixed definitions "
+        "migrate to the same bytes, broken with one SARIF error, fixed with none"
+    )
+
+
 def main():
     # A file left by an earlier run would be published as this run's result.
     shutil.rmtree(PASSING, ignore_errors=True)
@@ -3394,6 +3619,8 @@ def main():
     verify_search_boundary()
     verify_record_bounds()
     verify_search_comparison()
+    verify_sarif()
+    verify_migrate()
     verify_facts()
     verify_tolerance()
     verify_outage()

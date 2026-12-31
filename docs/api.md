@@ -25,7 +25,7 @@ Perturb rejects a fault that the operation cannot express before any trial runs.
 - [Outages in virtual time](guide/time.md): take a failure domain down and bring it back on a virtual clock.
 - [Explore faults](guide/explore.md): search the faults at every call, verify what a search covered, and gate a pull request on new findings.
 - [Failure rates, comparisons and pools](guide/measure.md): state the failure rate a pass rules out, compare two runs and pool runs.
-- [CI and the command line](guide/ci.md): exit codes, command-line arguments, output folders and the gate action.
+- [CI and the command line](guide/ci.md): exit codes, SARIF for code scanning, migrating definitions, command-line arguments, output folders and the gate action.
 - [Extend Perturb](guide/extend.md): write an adapter, add a custom fault or an evaluator, and validate an extension.
 
 Exploration accepts a worker count and a verified resume file as run settings.

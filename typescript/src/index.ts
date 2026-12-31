@@ -116,6 +116,7 @@ export {
   type Output,
   type RegisteredChange,
   type Registrations,
+  type SarifOptions,
   type SearchChange,
   type SearchComparison,
   type SearchSide,

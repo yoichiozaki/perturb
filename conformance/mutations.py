@@ -208,6 +208,8 @@ ORACLE = "|".join(
         "ExploreTests",
         "ParallelTests",
         "UnchangedTests",
+        "SarifTests",
+        "MigrationTests",
     )
 )
 
@@ -319,6 +321,20 @@ def _caught(verify, caught):
     stops otherwise is repeated in full, so the verdict is always the full run's."""
     result = verify("-x")
     return result if caught(result) else verify()
+
+
+def _tap_failures(stdout: bytes) -> bytes:
+    """Each test a TAP report did not pass, with the lines that say why, then
+    its summary: a baseline that fails names its test, even one cancelled by
+    the timeout among two thousand that passed."""
+    lines = stdout.splitlines()
+    failed = [
+        line
+        for n, start in enumerate(lines)
+        if start.lstrip().startswith(b"not ok")
+        for line in lines[n : n + 12]
+    ]
+    return b"\n".join([*failed, b"...", *lines[-10:]])
 
 
 def check():
@@ -616,8 +632,81 @@ def check():
         ),
         ("exploration.py", "if lone - set(operations):", "if False:"),
         ("exploration.py", "_DIGITS = 14 * 9", "_DIGITS = 13 * 9"),
-        # An exploration's junit.xml fails each finding and the failing
-        # control, and states why a search cannot vouch for what it did not
+        # SARIF beside junit.xml (ADR 0082): a failed arm is an error, the
+        # assurance a warning only where it is a gate, an unresolved finding a
+        # warning, a fixed one no result; every result names its rule's index
+        # and the path as given, and a log not asked for is removed.
+        (
+            "reporting.py",
+            '("violation", "error")\n            if row.outcome == "Failed"',
+            '("violation", "warning")\n            if row.outcome == "Failed"',
+        ),
+        (
+            "reporting.py",
+            '"warning" if gate else "note",',
+            '"note" if gate else "warning",',
+        ),
+        ("reporting.py", 'if s not in ("", ".")]', 'if s != ""]'),
+        (
+            "reporting.py",
+            '    "report.sarif",\n    "explore.sarif",\n',
+            '    "explore.sarif",\n',
+        ),
+        (
+            "reporting.py",
+            'if kind != "fixed"',
+            'if kind not in ("fixed", "unresolved")',
+        ),
+        ("reporting.py", '"ruleIndex": _SARIF_INDEX[rule],', '"ruleIndex": 0,'),
+        (
+            "reporting.py",
+            '                "finding",\n                "error",',
+            '                "finding",\n                "warning",',
+        ),
+        (
+            "cli.py",
+            "report(result, args.out, before, sarif=args.path if args.sarif else None)",
+            "report(result, args.out, before)",
+        ),
+        # perturb migrate (ADR 0083) names every change that can alter a
+        # verdict, writes the expanded definition with scripted sampling,
+        # refuses a record, leaves a current file alone and fails --check on
+        # an outdated one.
+        (
+            "migration.py",
+            "changes = [SAMPLING] if plan.sampling is None else []",
+            "changes = []",
+        ),
+        ("migration.py", "if version != V3:", "if version == VERSION:"),
+        ("migration.py", 'if f.kind == "response_loss"', 'if f.kind == "fail"'),
+        (
+            "migration.py",
+            'if f.kind not in ("fail", "timeout", "delay")',
+            'if f.kind not in ("fail", "timeout", "delay", "replace")',
+        ),
+        ("migration.py", "and not _apart(a, b, plan.max_calls)", ""),
+        (
+            "migration.py",
+            'and (b.kind not in BUILT_INS or b.kind == "replace")',
+            "and b.kind not in BUILT_INS",
+        ),
+        ("migration.py", "    changes.append(CRASHES)\n", ""),
+        ("migration.py", 'if "design" in value:', "if False:"),
+        (
+            "migration.py",
+            "return self.source == TARGET and not self.changes",
+            "return self.source == TARGET",
+        ),
+        ("migration.py", '        "sampling": "scripted",\n    }', "    }"),
+        ("migration.py", "(SAMPLING, *_earlier(design))", "tuple(_earlier(design))"),
+        (
+            "migration.py",
+            "<= 65536:\n            return indented",
+            "<= 0:\n            return indented",
+        ),
+        ("cli.py", "elif out is None and found.current:", "elif False:"),
+        ("cli.py", "return int(check and outdated)", "return 0"),
+        # An exploration's junit.xml fails each finding and the failing        # control, and states why a search cannot vouch for what it did not
         # find; changes.html embeds the comparison, and a reused folder keeps
         # no stale page or stage report (#72).
         (
@@ -2724,6 +2813,8 @@ def check():
             "parallel",
             "mcp",
             "unchanged",
+            "sarif",
+            "migrate",
         )
     ]
 
@@ -5410,8 +5501,104 @@ def check_dotnet():
             "private const int Digits = 14 * 9;",
             "private const int Digits = 13 * 9;",
         ),
-        # An exploration's junit.xml and changes.html, as in the Python cases
-        # (#72).
+        # SARIF as in the Python cases (ADR 0082).
+        (
+            "Reports.cs",
+            '? ("violation", "error", $"{after.Name}: {Explain(row, after)}")',
+            '? ("violation", "warning", $"{after.Name}: {Explain(row, after)}")',
+        ),
+        (
+            "Reports.cs",
+            'SarifLogs = ["report.sarif", "explore.sarif", "changes.sarif"];',
+            'SarifLogs = ["explore.sarif", "changes.sarif"];',
+        ),
+        (
+            "Sarif.cs",
+            'b.ToString("X2", CultureInfo.InvariantCulture)',
+            'b.ToString("x2", CultureInfo.InvariantCulture)',
+        ),
+        ("Sarif.cs", "Array.FindIndex(Rules, r => r.Id == rule)", "0"),
+        (
+            "SearchComparison.cs",
+            'Entries().Where(e => e.Kind != "fixed")',
+            'Entries().Where(e => e.Kind is not ("fixed" or "new"))',
+        ),
+        (
+            "SearchComparison.cs",
+            '.Select((c, i) => ("finding", "error",',
+            '.Select((c, i) => ("finding", "warning",',
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            "Reports.WriteExploration(exploration, directory, options.Sarif ? options.Path : null);",
+            "Reports.WriteExploration(exploration, directory, null);",
+        ),
+        (
+            "Arguments.cs",
+            'if (name is "--dry-run" or "--sarif" or "--check")',
+            'if (name is "--dry-run" or "--check")',
+        ),
+        # perturb migrate as in the Python cases (ADR 0083).
+        ("Migration.cs", "if (plan.Sampling is null) changes.Add(Sampling);", ""),
+        (
+            "Migration.cs",
+            "if (version != Experiment.V3) changes.AddRange(Earlier(plan));",
+            "if (version == Experiment.Version) changes.AddRange(Earlier(plan));",
+        ),
+        ("Migration.cs", 'if (f.Kind == "response_loss")', 'if (f.Kind == "fail")'),
+        (
+            "Migration.cs",
+            'else if (f.Kind is not ("fail" or "timeout" or "delay"))',
+            'else if (f.Kind is not ("fail" or "timeout" or "delay" or "replace"))',
+        ),
+        (
+            "Migration.cs",
+            "!FaultPhases.Apart(faults[i], faults[j], plan.MaxCalls)",
+            "true",
+        ),
+        (
+            "Migration.cs",
+            '(!Experiment.IsBuiltIn(faults[j].Kind) || faults[j].Kind == "replace")',
+            "!Experiment.IsBuiltIn(faults[j].Kind)",
+        ),
+        ("Migration.cs", "yield return Crashes;", "yield break;"),
+        (
+            "Migration.cs",
+            'if (root.TryGetProperty("design", out _))',
+            'if (root.TryGetProperty("desing", out _))',
+        ),
+        (
+            "Migration.cs",
+            "public bool Current => Source == Target && Changes.Count == 0;",
+            "public bool Current => Source == Target;",
+        ),
+        (
+            "Experiment.cs",
+            'Profile, Sampling ?? "scripted", Tolerance',
+            "Profile, Sampling, Tolerance",
+        ),
+        (
+            "Migration.cs",
+            'sampling: "scripted", profile: new ProfileCase(',
+            "profile: new ProfileCase(",
+        ),
+        ("Migration.cs", "[Sampling, .. Earlier(design)]", "[.. Earlier(design)]"),
+        (
+            "Migration.cs",
+            "GetByteCount(indented) <= Experiment.ByteLimit) return indented;",
+            "GetByteCount(indented) <= 0) return indented;",
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            "else if (output is null && found.Current)",
+            "else if (output is null && found.Current && found.Changes.Count > 0)",
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            "return options.Check && outdated ? 1 : 0;",
+            "return options.Check && outdated && false ? 1 : 0;",
+        ),
+        # An exploration's junit.xml and changes.html, as in the Python cases        # (#72).
         (
             "Reports.cs",
             'outputs.Add(("junit.xml", SearchComparison.ExplorationJUnit(exploration)));',
@@ -6789,8 +6976,8 @@ def check_dotnet():
         ),
         (
             "Arguments.cs",
-            '"--resume", "--out", "--stop-file",',
-            '"--resume", "--out",',
+            '"--resume", "--out", "--stop-file",\n                "--manifest", "--alone", "--sarif"],',
+            '"--resume", "--out",\n                "--manifest", "--alone", "--sarif"],',
         ),
         (
             "../Perturb.Cli/Program.cs",
@@ -8376,6 +8563,99 @@ TYPESCRIPT = [
         "report.ts",
         'const stalled = e.candidates.filter((c) => c.verdict === "incomplete").length;',
         "const stalled: number = 0;",
+    ),
+    # SARIF as in the Python cases (ADR 0082).
+    (
+        "report.ts",
+        'row.outcome === "Failed" ? "error" : "warning",',
+        'row.outcome === "Failed" ? "warning" : "error",',
+    ),
+    (
+        "report.ts",
+        'const SARIF_LOGS = ["report.sarif", "explore.sarif", "changes.sarif"];',
+        'const SARIF_LOGS = ["explore.sarif", "changes.sarif"];',
+    ),
+    (
+        "report.ts",
+        "new Map(SARIF_RULES.map(([rule], n) => [rule, n]))",
+        "new Map(SARIF_RULES.map(([rule], n) => [rule, n + 1]))",
+    ),
+    (
+        "report.ts",
+        '`%${byte.toString(16).toUpperCase().padStart(2, "0")}`',
+        '`%${byte.toString(16).padStart(2, "0")}`',
+    ),
+    (
+        "report.ts",
+        'if (kind !== "fixed") entries.push(',
+        'if (kind !== "fixed" && kind !== "new") entries.push(',
+    ),
+    (
+        "report.ts",
+        '["finding", "error", `${name}: finding-',
+        '["finding", "warning", `${name}: finding-',
+    ),
+    (
+        "cli.ts",
+        "reportExploration(found, out, args.sarif ? { sarif: args.path } : {});",
+        "reportExploration(found, out, {});",
+    ),
+    (
+        "cli.ts",
+        'if (name === "--dry-run" || name === "--sarif" || name === "--check") {',
+        'if (name === "--dry-run" || name === "--check") {',
+    ),
+    # perturb migrate as in the Python cases (ADR 0083).
+    (
+        "migration.ts",
+        "const changes = plan.sampling === null ? [SAMPLING] : [];",
+        "const changes: string[] = [];",
+    ),
+    (
+        "migration.ts",
+        "if (version !== V3) changes.push(...earlier(plan));",
+        "if (version === VERSION) changes.push(...earlier(plan));",
+    ),
+    ("migration.ts", 'if (f.kind === "response_loss") {', 'if (f.kind === "fail") {'),
+    (
+        "migration.ts",
+        '} else if (f.kind !== "fail" && f.kind !== "timeout" && f.kind !== "delay") {',
+        '} else if (f.kind !== "fail" && f.kind !== "timeout" && f.kind !== "delay" && f.kind !== "replace") {',
+    ),
+    (
+        "migration.ts",
+        "!apart(a, b, plan.maxCalls)",
+        "(!apart(a, b, plan.maxCalls) || true)",
+    ),
+    (
+        "migration.ts",
+        '(!BUILT_INS.has(b.kind) || b.kind === "replace")',
+        "!BUILT_INS.has(b.kind)",
+    ),
+    ("migration.ts", "  changes.push(CRASHES);\n", ""),
+    (
+        "migration.ts",
+        'if (Object.hasOwn(value, "design")) {',
+        'if (Object.hasOwn(value, "desing")) {',
+    ),
+    (
+        "migration.ts",
+        "return this.source === TARGET && this.changes.length === 0;",
+        "return this.source === TARGET;",
+    ),
+    ("migration.ts", 'plan.sampling ?? "scripted",', "plan.sampling,"),
+    ("migration.ts", '    sampling: "scripted",\n  };', "  };"),
+    ("migration.ts", "[SAMPLING, ...earlier(design)]", "earlier(design)"),
+    ("migration.ts", "<= 65536) return indented;", "<= 0) return indented;"),
+    (
+        "cli.ts",
+        "} else if (args.out === null && migration.current) {",
+        "} else if (args.out === null && migration.current && migration.changes.length > 0) {",
+    ),
+    (
+        "cli.ts",
+        "return args.check && outdated ? 1 : 0;",
+        "return args.check && outdated && false ? 1 : 0;",
     ),
     ("report.ts", '["changes.html", page.replace(', '["changes.htm", page.replace('),
     (
@@ -10666,8 +10946,8 @@ TYPESCRIPT = [
     ),
     (
         "report.ts",
-        '  if (change !== null) outputs.set("comparison.json", comparisonJson(change, "indented"));\n  // The',
-        "  // The",
+        '  if (change !== null) outputs.set("comparison.json", comparisonJson(change, "indented"));\n  if (options.sarif',
+        "  if (options.sarif",
     ),
     (
         "report.ts",
@@ -11377,8 +11657,8 @@ TYPESCRIPT = [
     ("cli.ts", "const BLANK = /^[ \\t\\n\\v\\f\\r]*$/;", "const BLANK = /^$/;"),
     (
         "cli.ts",
-        '"--resume", "--out", "--stop-file",',
-        '"--resume", "--out",',
+        'explore: ["--variant", "--depth", "--budget", "--parallel", "--resume", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],',
+        'explore: ["--variant", "--depth", "--budget", "--parallel", "--resume", "--out", "--manifest", "--alone", "--sarif"],',
     ),
     (
         "cli.ts",
@@ -11388,8 +11668,8 @@ TYPESCRIPT = [
     ("cli.ts", "?.isFile() === true;", " !== undefined;"),
     (
         "cli.ts",
-        "        args.stopFile,\n      );\n      reportExploration(found, out);",
-        "        null,\n      );\n      reportExploration(found, out);",
+        "        args.stopFile,\n      );\n      reportExploration(found, out, args.sarif ? { sarif: args.path } : {});",
+        "        null,\n      );\n      reportExploration(found, out, args.sarif ? { sarif: args.path } : {});",
     ),
     ("cli.ts", 'if (command === "--version") {', 'if (command === "--versions") {'),
     # The reader binds a deferral's witness to after its call's injections, a
@@ -12268,7 +12548,16 @@ def check_typescript():
     # rest, the command-line suite's 8 s of one core above all. A mutation they
     # miss still meets every suite, so the order costs time, never a verdict.
     first = {
-        "cli.ts": ("arguments", "cli", "claims", "reconciled", "late", "redeliver"),
+        "cli.ts": (
+            "arguments",
+            "cli",
+            "claims",
+            "reconciled",
+            "late",
+            "redeliver",
+            "sarif",
+            "migration",
+        ),
         "engine.ts": (
             "parallel",
             "engine",
@@ -12285,6 +12574,7 @@ def check_typescript():
         ),
         "envelope.ts": ("envelope", "reconciled"),
         "exploration.ts": ("explore", "compare-search", "budgets", "late", "redeliver"),
+        "migration.ts": ("migration",),
         "model.ts": (
             "definitions",
             "outage",
@@ -12309,6 +12599,7 @@ def check_typescript():
             "unchanged",
         ),
         "report.ts": (
+            "sarif",
             "statistics",
             "targets",
             "explore",
@@ -12390,7 +12681,7 @@ def check_typescript():
                 for suite in (package / "dist/test").glob("*.test.js")
             )
             baseline = test(every)
-            assert baseline.returncode == 0, baseline.stdout[-4000:]
+            assert baseline.returncode == 0, _tap_failures(baseline.stdout)
             # A missing suite would fail and pass for a caught mutation.
             assert set(suites.values()) <= set(every)
             assert {

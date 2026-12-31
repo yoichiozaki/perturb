@@ -417,6 +417,10 @@ TS_LAYERS = {
     "fetch": {"model", "engine", "obligations", "wire"},
     "mcp": {"model", "engine", "wire"},
     "a2a": {"model", "engine", "wire"},
+    # perturb migrate (ADR 0083): a definition or a v2 plan in the current
+    # contract, written as the report writer writes JSON; only the command
+    # line imports it.
+    "migration": {"model", "envelope", "report"},
     "cli": {
         "model",
         "engine",
@@ -426,6 +430,7 @@ TS_LAYERS = {
         "reader",
         "report",
         "targets",
+        "migration",
     },
     "index": {
         "model",
