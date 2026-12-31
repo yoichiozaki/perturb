@@ -3,8 +3,8 @@
   "operations": {"work": "call"},
   "steps": [
     {"gather": [
-      [{"wait": 20}, {"call": "work"}],
-      [{"wait": 5}, {"call": "work"}]
+      [{"wait": 5}, {"call": "work"}, {"mark": "first"}],
+      [{"wait": 5}, {"call": "work"}, {"mark": "second"}]
     ]},
     {"mark": "done"}
   ],

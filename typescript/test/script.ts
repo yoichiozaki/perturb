@@ -56,7 +56,7 @@ export function scenario(
   }
   for (const [name, spec] of Object.entries(script.handlers ?? {})) {
     if (
-      ["fail", "timeout", "delay", "defer", "replace", "response_loss"].includes(name) ||
+      ["fail", "timeout", "delay", "defer", "replace", "response_loss", "outage", "late", "redeliver"].includes(name) ||
       !["fail", "continue"].includes(spec.effect)
     ) {
       throw new Error("Invalid custom handler");

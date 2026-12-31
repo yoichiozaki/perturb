@@ -171,9 +171,22 @@ def validate(script: dict[str, Any]) -> None:
     if set(script) - {"name", "operations", "steps", "metrics", "handlers"}:
         raise ValueError("Unknown script fields")
     for kind, handler in script.get("handlers", {}).items():
-        if kind in ("fail", "timeout", "delay", "defer", "replace", "response_loss"):
+        if kind in (
+            "fail",
+            "timeout",
+            "delay",
+            "defer",
+            "replace",
+            "response_loss",
+            "outage",
+            "late",
+            "redeliver",
+        ):
             raise ValueError(f"Cannot register built-in kind {kind!r}")
-        if set(handler) - {"effect", "phase"} or handler.get("effect") not in ("fail", "continue"):
+        if set(handler) - {"effect", "phase"} or handler.get("effect") not in (
+            "fail",
+            "continue",
+        ):
             raise ValueError(f"Invalid handler {kind!r}")
         if handler.get("phase", "admit") not in ("admit", "dispatch", "response"):
             raise ValueError(f"Invalid phase for handler {kind!r}")
@@ -228,10 +241,16 @@ def _steps(steps: list[dict[str, Any]], member: bool) -> None:
             raise ValueError("A read returns a value or whether a key was posted")
         if kind == "write" and step["commit"] not in ("fresh", "never"):
             raise ValueError("A write commits fresh or never")
-        if kind == "read" and "unchanged" in step and not isinstance(step["unchanged"], bool):
+        if (
+            kind == "read"
+            and "unchanged" in step
+            and not isinstance(step["unchanged"], bool)
+        ):
             raise ValueError("unchanged is boolean")
         if kind == "wait" and (
-            not isinstance(step["wait"], int) or isinstance(step["wait"], bool) or step["wait"] < 0
+            not isinstance(step["wait"], int)
+            or isinstance(step["wait"], bool)
+            or step["wait"] < 0
         ):
             raise ValueError("A wait needs a nonnegative integer duration")
         if kind == "expose" and step["expose"] not in ("applied", "ineffective"):
@@ -245,7 +264,9 @@ def _steps(steps: list[dict[str, Any]], member: bool) -> None:
         elif kind == "gather":
             for body in step["gather"]:
                 if not body or not _starts(body[0]):
-                    raise ValueError("A member starts with an operation or a virtual wait")
+                    raise ValueError(
+                        "A member starts with an operation or a virtual wait"
+                    )
                 _steps(body, member=True)
 
 
@@ -253,7 +274,12 @@ def _starts(step: dict[str, Any]) -> bool:
     kind = head(step)
     if kind in ("read", "write", "call"):
         return True
-    return kind == "wait" or kind == "try" and bool(step["try"]) and _starts(step["try"][0])
+    return (
+        kind == "wait"
+        or kind == "try"
+        and bool(step["try"])
+        and _starts(step["try"][0])
+    )
 
 
 class _Arm:
@@ -437,7 +463,11 @@ class _Arm:
                 call=call,
                 operation=name,
                 stop=f.kind not in ("delay", "defer") and not custom,
-                exposure="ineffective" if f.kind == "defer" else "unknown" if custom else "applied",
+                exposure="ineffective"
+                if f.kind == "defer"
+                else "unknown"
+                if custom
+                else "applied",
             )
             if custom:
                 self.tags.update(("R-CUSTOM-2", "R-CUSTOM-3", "R-CUSTOM-4"))
@@ -465,11 +495,7 @@ class _Arm:
                     self.tags.add("R-ATTEMPT-2")
                 deferrals.append(len(self.events) - 1)
             elif f.kind == "replace":
-                if (
-                    self.d.v3
-                    and step.get("unchanged")
-                    and f.value == step.get("value")
-                ):
+                if self.d.v3 and step.get("unchanged") and f.value == step.get("value"):
                     self.tags.add("R-CUSTOM-6")
                     if self.m != "R-CUSTOM-6":
                         self.events[-1]["stop"] = False
@@ -592,7 +618,8 @@ class _Arm:
             elif self.m == "R-CUSTOM-5" and self.pending_exposures:
                 wrong, _ = self.pending_exposures[0]
                 self.events[index]["exposure"], self.events[wrong]["exposure"] = (
-                    self.events[wrong]["exposure"], self.events[index]["exposure"]
+                    self.events[wrong]["exposure"],
+                    self.events[index]["exposure"],
                 )
 
     def _advance_clock(self, ms: int) -> None:
@@ -648,7 +675,9 @@ class _Arm:
             advance(i)
         while True:
             waiting = [i for i, s in enumerate(group.state) if s == "waiting"]
-            if group.deferred and (not waiting or self.m == "R-GATHER-2"):
+            if group.deferred and (
+                (not waiting and not sleepers) or self.m == "R-GATHER-2"
+            ):
                 if len(group.deferred) > 1:
                     self.tags.add("R-GATHER-3")
                 i = group.deferred.pop(-1 if self.m == "R-GATHER-3" else 0)
@@ -663,9 +692,11 @@ class _Arm:
                 self.tags.update(("R-TIME-1", "R-TIME-3", "R-TIME-5"))
                 i = min(
                     sleepers,
-                    key=lambda member: (sleepers[member][0], sleepers[member][1])
-                    if self.m != "R-TIME-3"
-                    else (member, sleepers[member][1]),
+                    key=lambda member: (
+                        (sleepers[member][0], sleepers[member][1])
+                        if self.m != "R-TIME-3"
+                        else (sleepers[member][0], -sleepers[member][1])
+                    ),
                 )
                 wake, _ = sleepers.pop(i)
                 self._advance_clock(wake - self.clock)

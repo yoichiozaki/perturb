@@ -17,6 +17,8 @@ public sealed class ScriptTests
     [InlineData("""{"mark":"x","note":"y"}""")]
     [InlineData("""{"read":"x","value":"a","posted":"b"}""")]
     [InlineData("""{"write":"x","key":"k","commit":"unknown"}""")]
+    [InlineData("""{"wait":-1}""")]
+    [InlineData("""{"expose":"unknown"}""")]
     [InlineData("""{"if":"x","is":"y","then":[],"else":[{"count":"x","extra":1}]}""")]
     [InlineData("""{"try":[],"catch":[{"unknown":"x"}]}""")]
     [InlineData("""{"gather":[[{"call":"x","extra":1}]]}""")]
@@ -42,6 +44,20 @@ public sealed class ScriptTests
             ["steps"] = new JsonArray(),
             ["metrics"] = new JsonObject(),
             ["extra"] = true,
+        };
+        Assert.Throws<ArgumentException>(() => new Script(script));
+    }
+
+    [Fact]
+    public void RejectsBuiltInCustomHandlers()
+    {
+        var script = new JsonObject
+        {
+            ["name"] = "test",
+            ["operations"] = new JsonObject(),
+            ["steps"] = new JsonArray(),
+            ["metrics"] = new JsonObject(),
+            ["handlers"] = new JsonObject { ["outage"] = new JsonObject { ["effect"] = "continue" } },
         };
         Assert.Throws<ArgumentException>(() => new Script(script));
     }

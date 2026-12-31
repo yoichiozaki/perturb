@@ -42,6 +42,8 @@ FORGERIES = [(case, rule) for case in CASES for rule in case["forgeries"]]
         {"mark": "x", "note": "y"},
         {"read": "x", "value": "a", "posted": "b"},
         {"write": "x", "key": "k", "commit": "unknown"},
+        {"wait": -1},
+        {"expose": "unknown"},
         {"if": "x", "is": "y", "then": [], "else": [{"count": "x", "extra": 1}]},
         {"try": [], "catch": [{"unknown": "x"}]},
         {"gather": [[{"call": "x", "extra": 1}]]},
@@ -62,6 +64,20 @@ def test_oracle_rejects_unknown_script_fields():
         "steps": [],
         "metrics": {},
         "extra": True,
+    }
+    with pytest.raises(ValueError):
+        validate(script)
+    with pytest.raises(ValueError):
+        scenario(script)
+
+
+def test_script_rejects_builtin_custom_handlers():
+    script = {
+        "name": "test",
+        "operations": {},
+        "steps": [],
+        "metrics": {},
+        "handlers": {"outage": {"effect": "continue"}},
     }
     with pytest.raises(ValueError):
         validate(script)

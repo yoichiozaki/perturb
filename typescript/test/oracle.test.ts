@@ -58,6 +58,8 @@ test("script rejects invalid steps before running", () => {
     { mark: "x", note: "y" },
     { read: "x", value: "a", posted: "b" },
     { write: "x", key: "k", commit: "unknown" },
+    { wait: -1 },
+    { expose: "unknown" },
     { if: "x", is: "y", then: [], else: [{ count: "x", extra: 1 }] },
     { try: [], catch: [{ unknown: "x" }] },
     { gather: [[{ call: "x", extra: 1 }]] },
@@ -66,6 +68,15 @@ test("script rejects invalid steps before running", () => {
   }
   assert.throws(() =>
     scenario({ name: "test", operations: {}, steps: [], metrics: {}, extra: true } as Script),
+  );
+  assert.throws(() =>
+    scenario({
+      name: "test",
+      operations: {},
+      steps: [],
+      metrics: {},
+      handlers: { outage: { effect: "continue" } },
+    }),
   );
 });
 

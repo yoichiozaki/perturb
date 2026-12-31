@@ -32,7 +32,7 @@ internal sealed class Script : IScenario
     {
         string[] requiredFields = ["name", "operations", "steps", "metrics"];
         if (requiredFields.Any(key => !script.ContainsKey(key))
-            || script.Keys.Any(key => !requiredFields.Contains(key) && key != "handlers"))
+            || script.Any(pair => !requiredFields.Contains(pair.Key) && pair.Key != "handlers"))
             throw new ArgumentException("Invalid script fields.");
         _ = Operations(script);
         foreach (var (_, value) in script["metrics"]!.AsObject())
@@ -45,7 +45,8 @@ internal sealed class Script : IScenario
         if (script["handlers"] is JsonObject handlerSpecs)
             foreach (var (name, node) in handlerSpecs)
             {
-                if (Experiment.IsBuiltIn(name)) throw new ArgumentException("Cannot register a built-in handler.");
+                if (new[] { "fail", "timeout", "delay", "defer", "replace", "response_loss", "outage", "late", "redeliver" }.Contains(name, StringComparer.Ordinal))
+                    throw new ArgumentException("Cannot register a built-in handler.");
                 var spec = node!.AsObject();
                 if (spec.Any(pair => pair.Key is not ("effect" or "phase"))
                     || (string?)spec["effect"] is not ("fail" or "continue")
@@ -229,15 +230,6 @@ internal sealed class Script : IScenario
             await trial.GatherAsync(members.AsArray()
                 .Select(member => (Func<CancellationToken, Task>)(token => BlockAsync(trial, state, member!.AsArray(), token)))
                 .ToArray());
-        else if (step["wait"] is { } wait)
-            await trial.Clock.SleepAsync((int)wait, cancellationToken);
-        else if (step["expose"] is { } exposure)
-        {
-            if (state.Pending.Count == 0) throw new ArgumentException("No custom exposure is pending.");
-            var pending = state.Pending[0];
-            state.Pending.RemoveAt(0);
-            trial.Expose(pending.Attempt, pending.Rule, (string)exposure! == "applied");
-        }
         else if (step["wait"] is { } wait)
             await trial.Clock.SleepAsync((int)wait, cancellationToken);
         else if (step["expose"] is { } exposure)

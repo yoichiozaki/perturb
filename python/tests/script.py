@@ -51,6 +51,18 @@ def scenario(
     for name, spec in script.get("handlers", {}).items():
         if (
             not isinstance(name, str)
+            or name
+            in (
+                "fail",
+                "timeout",
+                "delay",
+                "defer",
+                "replace",
+                "response_loss",
+                "outage",
+                "late",
+                "redeliver",
+            )
             or set(spec) - {"effect", "phase"}
             or spec.get("effect") not in ("fail", "continue")
             or spec.get("phase", "admit") not in ("admit", "dispatch", "response")
@@ -59,6 +71,7 @@ def scenario(
     _validate_steps(script["steps"])
     state = _State()
     for name, spec in script.get("handlers", {}).items():
+
         async def handle(context, handler_spec=spec):
             if handler_spec["effect"] == "fail":
                 return "fail"
@@ -112,10 +125,22 @@ def _validate_steps(steps: list[dict[str, Any]]) -> None:
             raise ValueError(f"Invalid fields in step {step}")
         if kind == "read" and ("value" in step) == ("posted" in step):
             raise ValueError("A read requires exactly one of value and posted")
-        if kind == "read" and "unchanged" in step and not isinstance(step["unchanged"], bool):
+        if (
+            kind == "read"
+            and "unchanged" in step
+            and not isinstance(step["unchanged"], bool)
+        ):
             raise ValueError("unchanged is boolean")
         if kind == "write" and step["commit"] not in ("fresh", "never"):
             raise ValueError("A write commits fresh or never")
+        if kind == "wait" and (
+            not isinstance(step["wait"], int)
+            or isinstance(step["wait"], bool)
+            or step["wait"] < 0
+        ):
+            raise ValueError("A wait needs a nonnegative integer duration")
+        if kind == "expose" and step["expose"] not in ("applied", "ineffective"):
+            raise ValueError("An exposure report is applied or ineffective")
         if kind == "if":
             _validate_steps(step["then"])
             _validate_steps(step.get("else", []))
@@ -132,7 +157,12 @@ def _validate_steps(steps: list[dict[str, Any]]) -> None:
 def _starts(step: dict[str, Any]) -> bool:
     if any(name in step for name in ("read", "write", "call")):
         return True
-    return "wait" in step or "try" in step and bool(step["try"]) and _starts(step["try"][0])
+    return (
+        "wait" in step
+        or "try" in step
+        and bool(step["try"])
+        and _starts(step["try"][0])
+    )
 
 
 async def _block(s: Session, state: _State, steps: list[dict[str, Any]]) -> None:

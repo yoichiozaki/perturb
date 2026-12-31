@@ -230,6 +230,7 @@ CURATED: dict[
         (
             [
                 _f("throttle", "work", invocation=1),
+                _f("delay", "work", invocation=1, ms=1),
                 _f("rewrite", "work", invocation=1),
             ],
             [{"kind": "require", "event": "done"}],
@@ -265,11 +266,16 @@ CURATED: dict[
             [_f("delay", "work", invocation=1, ms=5)],
             [{"kind": "require", "event": "done"}],
             {"domains": {"clock": ["work"]}, "deadline_ms": 100},
-        )
+        ),
+        (
+            [_f("timeout", "work", invocation=1)],
+            [{"kind": "require", "event": "done"}],
+            {"domains": {"clock": ["work"]}, "deadline_ms": 100},
+        ),
     ],
     "time-gather": [
         (
-            [_f("fail", "work", invocation=256)],
+            [_f("fail", "work", invocation=1)],
             [{"kind": "require", "event": "done"}],
             {"domains": {"clock": ["work"]}, "deadline_ms": 100},
         )
@@ -488,7 +494,13 @@ def candidates() -> list[dict[str, Any]]:
                     "domains": {"clock": list(script["operations"])},
                     "deadline_ms": 100,
                 }
-            versions = (V3,) if "handlers" in script or name.startswith("time-") else (V1, V3)
+            versions = (
+                (V3,)
+                if "handlers" in script
+                or name.startswith("time-")
+                or name == "custom-unchanged"
+                else (V1, V3)
+            )
             for version in versions:
                 short = "v1" if version == V1 else "v3"
                 doc = definition(
