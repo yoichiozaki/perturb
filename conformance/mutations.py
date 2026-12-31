@@ -3233,8 +3233,9 @@ MCP = [
     # An MCP session that a fault lost stays lost (#39), caught by the MCP wire
     # cases and the focused lost-session tests.
     (
-        "if named is not None and named in self._lost:\n            # A session",
-        "if False:\n            # A session",
+        "if named is not None and named in self._lost:\n"
+        "            # A session that a fault ended stays lost",
+        "if False:\n            # A session that a fault ended stays lost",
     ),
     ("                self._lost.add(named)", "                pass"),
     (
