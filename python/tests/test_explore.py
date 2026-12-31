@@ -761,13 +761,17 @@ def test_parallel_must_be_an_integer_from_one_to_sixty_four(parallel):
     async def scenario(s):
         return {"count": 0}
 
-    with pytest.raises(ValueError, match="parallel must be from 1 to 64"):
+    try:
         probe(
             scenario,
             (Fault("get", "fail"),),
             (Check("max", "count", 0),),
             parallel=parallel,
         )
+    except ValueError as error:
+        assert "parallel must be from 1 to 64" in str(error)
+    else:
+        raise AssertionError(f"Accepted invalid parallel setting {parallel!r}")
 
 
 def test_parallel_overlaps_candidates_but_commits_in_proposal_order():
@@ -856,7 +860,12 @@ def test_parallel_revives_a_frontier_after_the_proposal_iterator_is_exhausted():
     assert any(len(candidate.faults) == 2 for candidate in found.candidates)
 
 
-def test_parallel_discards_a_prefetched_superset_at_commit_time():
+@pytest.mark.parametrize("parallel", [5, 8])
+def test_parallel_discards_a_prefetched_superset_at_commit_time(
+    parallel, tmp_path, monkeypatch
+):
+    import perturb.exploration as implementation
+
     async def scenario(s):
         ledger: set[str] = set()
 
@@ -892,21 +901,51 @@ def test_parallel_discards_a_prefetched_superset_at_commit_time():
         (Check("max", "posts", 2),),
         api_version="perturb.dev/v3alpha1",
     )
-    found = asyncio.run(
-        explore(
-            plan,
-            scenario,
-            target="probe",
-            operations={"post": "write"},
-            depth=2,
-            budget=64,
-            parallel=5,
+
+    def run_search(workers, **kwargs):
+        return asyncio.run(
+            explore(
+                plan,
+                scenario,
+                target="probe",
+                operations={"post": "write"},
+                depth=2,
+                parallel=workers,
+                **kwargs,
+            )
         )
-    )
+
+    def compare(name, stop_at=None, **kwargs):
+        def run(workers):
+            if stop_at is None:
+                return run_search(workers, **kwargs)
+            progress = []
+            result = run_search(
+                workers,
+                progress=progress.append,
+                stop=lambda: len(progress) >= stop_at,
+                **kwargs,
+            )
+            assert progress == list(range(1, stop_at + 1))
+            return result
+
+        serial = run(1)
+        found = run(parallel)
+        report_exploration(serial, tmp_path / name / "serial")
+        report_exploration(found, tmp_path / name / "parallel")
+        path = tmp_path / name / "parallel" / "explore.json"
+        assert (
+            path.read_bytes()
+            == (tmp_path / name / "serial" / "explore.json").read_bytes()
+        )
+        assert read_exploration(path).boundary == found.boundary
+        return found
+
+    found = compare("full")
     assert found.verdict == "violation"
     assert found.boundary is not None and found.boundary.superset >= 1
     assert any(
-        c.faults == (Fault("post", "response_loss", invocation=2),)
+        c.faults == (Fault("post", "response_loss", agent="agent", invocation=2),)
         for c in found.candidates
         if c.verdict == "violation"
     )
@@ -916,6 +955,27 @@ def test_parallel_discards_a_prefetched_superset_at_commit_time():
         and any(f.invocation == 2 and f.kind == "response_loss" for f in c.faults)
         for c in found.candidates
     )
+
+    # #6 is the finding. With five workers, its superset is already in
+    # flight. Before #6 commits, neither outcome may affect the cut.
+    for n in (5, 6, 7):
+        budget = compare(f"budget-{n}", budget=n)
+        assert budget.boundary.budget > 0
+        assert budget.candidates == found.candidates[:n]
+        assert (budget.boundary.superset > 0) == (n >= 6)
+        stopped = compare(f"stop-{n}", stop_at=n)
+        assert stopped.boundary.stopped == budget.boundary.budget
+        assert stopped.boundary.superset == budget.boundary.superset
+
+    both = compare("both", budget=6, stop_at=6)
+    assert both.document() == run_search(1, budget=6).document()
+    # Leave room for the fixed-width counts but not another candidate.
+    limit = len(json.dumps(both.document(), separators=(",", ":"))) + 256
+    monkeypatch.setattr(implementation, "RECORD_LIMIT", limit)
+    sized = compare("size")
+    assert len(sized.candidates) == 6
+    assert sized.boundary.size == both.boundary.budget
+    assert sized.boundary.superset == both.boundary.superset
 
 
 def test_verified_parallel_resume_reuses_recorded_candidates_and_matches_bytes(
@@ -951,7 +1011,7 @@ def test_verified_parallel_resume_reuses_recorded_candidates_and_matches_bytes(
     assert len(read_exploration(cut_path).candidates) == vector["cutBudget"]
 
     before_resume = calls[0]
-    with pytest.raises(ValueError, match="variant differs"):
+    try:
         asyncio.run(
             explore(
                 plan,
@@ -964,6 +1024,10 @@ def test_verified_parallel_resume_reuses_recorded_candidates_and_matches_bytes(
                 resume=cut_path,
             )
         )
+    except ValueError as error:
+        assert "variant differs" in str(error)
+    else:
+        raise AssertionError("Resumed another variant's search")
     assert calls[0] == before_resume
 
     resumed = asyncio.run(
@@ -980,9 +1044,10 @@ def test_verified_parallel_resume_reuses_recorded_candidates_and_matches_bytes(
         )
     )
     assert len(resumed.candidates) == vector["candidates"]
-    assert calls[0] - before_resume == (
-        vector["candidates"] - vector["cutBudget"]
-    ) * 2 * plan.trials
+    assert (
+        calls[0] - before_resume
+        == (vector["candidates"] - vector["cutBudget"]) * 2 * plan.trials
+    )
 
     serial = asyncio.run(
         explore(

@@ -18,8 +18,10 @@ perturb explore experiments\budget\search-down.json --depth 3 --budget 256 --par
 order regardless of completion order. `--resume` verifies the earlier record and
 requires the same design, registrations, target, variant, depth and `alone`
 settings; it rejects v1 records and a budget below the recorded candidate count.
-Neither option is written to the record. A harness running in parallel needs a
-fresh environment object for every arm.
+Neither option is written to the record. At a cut, speculative results do not
+become candidates or findings; the remaining proposals are counted as in a
+serial search. A harness running in parallel needs a fresh environment object
+for every arm.
 
 ```python
 from pathlib import Path

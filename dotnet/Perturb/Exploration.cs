@@ -658,7 +658,8 @@ public sealed partial class Runner
         {
             var pending = new HashSet<string>(StringComparer.Ordinal) { Key(proposal) };
             if (buffered is not null)
-                foreach (var later in buffered) pending.Add(Key(later));
+                foreach (var later in buffered)
+                    if (!BecameSuperset(later)) pending.Add(Key(later));
             while (Next() is { } later) pending.Add(Key(later));
             return pending.Count;
         }
@@ -697,13 +698,22 @@ public sealed partial class Runner
     /// <param name="progress">
     /// Called with the number of candidates recorded after each one, as a command line reports how far a search got.
     /// </param>
+    public Task<Exploration> ExploreAsync(Experiment experiment, string variant = "fixed", int depth = 2,
+        int budget = 256, CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, string>? manifest = null, IEnumerable<string>? alone = null,
+        Action<int>? progress = null) =>
+        ExploreAsync(experiment, variant, depth, budget, cancellationToken, manifest, alone, progress, parallel: 1);
+
+    /// <summary>Search the experiment with optional parallel execution and verified continuation.</summary>
     /// <param name="parallel">The maximum proposals to run at once, from 1 to 64. It does not change the record.</param>
     /// <param name="resume">A previously verified, cut v3 exploration to continue without rerunning its candidates.</param>
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(-1)]
     public async Task<Exploration> ExploreAsync(Experiment experiment, string variant = "fixed", int depth = 2,
         int budget = 256, CancellationToken cancellationToken = default,
         IReadOnlyDictionary<string, string>? manifest = null, IEnumerable<string>? alone = null,
         Action<int>? progress = null, int parallel = 1, Exploration? resume = null)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         IReadOnlyDictionary<string, string> provenance = Provenance(manifest);
         if (depth is < 1 or > Exploration.MaxDepth)
             throw new ArgumentOutOfRangeException(nameof(depth), $"depth must be from 1 to {Exploration.MaxDepth}.");
@@ -799,6 +809,7 @@ public sealed partial class Runner
             AddSavedFrontier(0, []);
             for (int index = 0; index < candidates.Count; index++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var candidate = candidates[index];
                 var proposal = search.Next();
                 if (proposal is null || !proposal.SequenceEqual(candidate.Faults))
@@ -821,10 +832,11 @@ public sealed partial class Runner
         }
         int pending = 0;
         bool sized = false;
+        bool Stopped() => Environment.GetEnvironmentVariable("PERTURB_STOP") == "1" || stop?.Invoke() == true;
         while (search.Next() is { } first)
         {
-            if (candidates.Count >= budget || Environment.GetEnvironmentVariable("PERTURB_STOP") == "1"
-                || stop?.Invoke() == true)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (candidates.Count >= budget || Stopped())
             {
                 complete = false;
                 pending = search.Drain(first);
@@ -842,34 +854,30 @@ public sealed partial class Runner
             else
             {
                 using var batchCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                var tasks = batch.Select(faults => Task.Run(
-                    () => RunCandidateAsync(faults, batchCancellation.Token), batchCancellation.Token)).ToArray();
-                foreach (var task in tasks)
-                    _ = task.ContinueWith(_ =>
+                var tasks = batch.Select(faults => Task.Run(async () =>
+                {
+                    try { return await RunCandidateAsync(faults, batchCancellation.Token).ConfigureAwait(false); }
+                    catch
                     {
                         try { batchCancellation.Cancel(); }
                         catch (AggregateException) { }
-                    }, CancellationToken.None,
-                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                        TaskScheduler.Default);
-                try
-                {
-                    completed = await Task.WhenAll(tasks).ConfigureAwait(false);
-                }
-                catch
-                {
-                    try { batchCancellation.Cancel(); }
-                    catch (AggregateException) { }
-                    try { await Task.WhenAll(tasks).ConfigureAwait(false); }
-                    catch (Exception) { }
-                    throw;
-                }
+                        throw;
+                    }
+                }, batchCancellation.Token)).ToArray();
+                completed = await Task.WhenAll(tasks).ConfigureAwait(false);
             }
-            bool sizeEnded = false;
             for (int index = 0; index < completed.Length; index++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var work = completed[index];
                 if (search.BecameSuperset(work.Faults)) continue;
+                // The first proposal was checked before dispatch. Later work is speculative until its turn.
+                if (index > 0 && Stopped())
+                {
+                    complete = false;
+                    pending = search.Drain(work.Faults, batch.Skip(index + 1));
+                    break;
+                }
                 var candidate = work.Candidate;
                 int number = candidates.Count + 1;
                 bool grows = candidate.Verdict == "passed" && work.Faults.Length < depth
@@ -892,7 +900,6 @@ public sealed partial class Runner
                         complete = false;
                         sized = true;
                         pending = search.Drain(work.Faults, batch.Skip(index + 1));
-                        sizeEnded = true;
                         break;
                     }
                     used += added;
@@ -906,8 +913,9 @@ public sealed partial class Runner
                 }
                 progress?.Invoke(candidates.Count);
             }
-            if (sizeEnded) break;
+            if (!complete) break;
         }
+        cancellationToken.ThrowIfCancellationRequested();
         bool over = candidates.Count >= budget;
         return new Exploration(experiment, variant, depth, budget, control, candidates.AsReadOnly(), complete,
             varied.AsReadOnly())

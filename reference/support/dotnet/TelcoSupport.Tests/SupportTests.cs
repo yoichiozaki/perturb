@@ -44,7 +44,8 @@ public sealed class SupportTests(ITestOutputHelper output)
     {
         AIAgent Build(Environment env, Wiring<Environment> wiring)
         {
-            seen?.Add(env);
+            if (seen is not null)
+                lock (seen) seen.Add(env);
             // The production code path: an OpenAI client on an HTTP handler that Perturb wraps, here reaching a
             // scripted model instead of a service, and the tool loop on a chat client that Perturb wraps.
             var http = new HttpClient(wiring.Model(new ScriptedModel(script ?? SupportModel.Support)));
@@ -220,7 +221,7 @@ public sealed class SupportTests(ITestOutputHelper output)
                 var parallel = await Support(policy).ExploreAsync(SupportModel.Request, variant: "acceptance",
                     parallel: 8);
                 var cut = await harness.ExploreAsync(SupportModel.Request, variant: "acceptance", budget: 20,
-                    parallel: 1);
+                    parallel: 8);
                 Assert.NotNull(serial.Exploration);
                 Assert.NotNull(cut.Exploration);
                 Assert.True(serial.Complete);
@@ -228,6 +229,10 @@ public sealed class SupportTests(ITestOutputHelper output)
                 Assert.Equal(20, cut.Exploration.Candidates.Count);
                 Assert.False(cut.Complete);
                 Assert.Equal(policy == Policy.Naive ? "violation" : "passed", serial.Verdict);
+                Assert.True(serial.Exploration.Boundary!.Exposed > 0);
+                if (policy == Policy.Naive)
+                    Assert.Contains(serial.Groups, group => group.Rules.Contains(Once));
+                else serial.AssertPassed();
 
                 string path = Path.Combine(folder, policy.ToString());
                 serial.Write(Path.Combine(path, "serial"));
@@ -242,8 +247,12 @@ public sealed class SupportTests(ITestOutputHelper output)
                     seen.Count - beforeResume);
                 resumed.Write(Path.Combine(path, "resumed"));
                 byte[] expected = File.ReadAllBytes(Path.Combine(path, "serial", "explore.json"));
-                Assert.Equal(expected, File.ReadAllBytes(Path.Combine(path, "parallel", "explore.json")));
-                Assert.Equal(expected, File.ReadAllBytes(Path.Combine(path, "resumed", "explore.json")));
+                foreach (string run in new[] { "parallel", "resumed" })
+                {
+                    byte[] actual = File.ReadAllBytes(Path.Combine(path, run, "explore.json"));
+                    Assert.Equal(expected, actual);
+                    Assert.True(Exploration.Parse(actual).Complete);
+                }
                 using var document = JsonDocument.Parse(expected);
                 string currentDesign = document.RootElement.GetProperty("design").GetRawText();
                 if (design is null) design = currentDesign;

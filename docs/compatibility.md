@@ -6,7 +6,9 @@ The `parallel` and `resume` run settings do not change the exploration schema.
 Existing searches remain readable; only verified v3 explorations can be resumed.
 The resume settings and registrations must match the earlier search, and its
 candidate budget may be increased. Parallel harnesses require a fresh
-environment object for each arm.
+environment object for each arm. C# retains its existing exploration signatures
+and adds overloads for these settings; Python and TypeScript add optional
+settings to their existing APIs.
 
 ## Version policy
 

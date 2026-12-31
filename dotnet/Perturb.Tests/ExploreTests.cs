@@ -22,7 +22,7 @@ public sealed class ExploreTests
     }
 
     private static Runner Probe(Func<Trial, Task<IReadOnlyDictionary<string, int>>> body,
-        IReadOnlyDictionary<string, FaultHandler>? faults = null)
+        IReadOnlyDictionary<string, FaultHandler>? faults = null, Func<bool>? stop = null)
     {
         var registry = new ScenarioRegistry();
         registry.Register("probe", new Dictionary<string, OperationKind>
@@ -32,7 +32,7 @@ public sealed class ExploreTests
             ["post"] = OperationKind.Write,
             ["tell"] = OperationKind.Call
         }, _ => new Body(body));
-        return new Runner(registry, faults);
+        return new Runner(registry, faults, stop: stop);
     }
 
     private static Experiment Plan(Check check, params Fault[] faults) =>
@@ -64,6 +64,7 @@ public sealed class ExploreTests
                 {
                     failStarted.TrySetResult();
                     await releaseFail.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    await Task.Delay(50);
                     completed.Enqueue(fault.Kind);
                 }
                 else if (fault.Kind == "timeout")
@@ -81,6 +82,81 @@ public sealed class ExploreTests
 
         Assert.Equal(["timeout", "fail"], completed);
         Assert.Equal(["fail", "timeout"], result.Candidates.Select(c => c.Faults[0].Kind));
+    }
+
+    [Theory]
+    [InlineData("size")]
+    [InlineData("stop")]
+    [InlineData("budget")]
+    [InlineData("complete")]
+    public async Task ParallelCutsMatchSerialPruning(string cut)
+    {
+        // The first fail prunes the lasting fail, even if a cut leaves the intervening timeout pending.
+        // A buffered failure at backup, by contrast, must not prune its own lasting fail until committed.
+        var plan = PlanV3(new Check("max", "count", 0), new Fault("get", "fail", Limit: 2),
+            new Fault("backup", "fail", Limit: 2));
+        int committed = 0;
+        var runner = Probe(async trial =>
+        {
+            try
+            {
+                await trial.ReadAsync("get", Ok);
+                await trial.ReadAsync("backup", Ok);
+            }
+            catch (InjectedFault) { return Count("count", 1); }
+            return Count("count", 0);
+        }, stop: () => cut == "stop" && committed == 1);
+        async Task<Exploration> Run(int parallel)
+        {
+            committed = 0;
+            return await runner.ExploreAsync(plan, "custom", depth: 1, budget: cut == "budget" ? 1 : 8,
+                parallel: parallel, progress: count => committed = count);
+        }
+        try
+        {
+            if (cut == "size")
+            {
+                var first = await runner.ExploreAsync(plan, "custom", depth: 1, budget: 1);
+                BoundaryTests.SearchLimit.Value = Encoding.UTF8.GetByteCount(JsonNode.Parse(first.ToJson())!.ToJsonString()) + 200;
+            }
+            var serial = await Run(1);
+            var parallel = await Run(8);
+            Assert.Equal(serial.ToJson(), parallel.ToJson());
+            Assert.Equal(serial.ToJson(), Exploration.Parse(Encoding.UTF8.GetBytes(parallel.ToJson())).ToJson());
+            var b = parallel.Boundary!;
+            Assert.Equal(cut == "complete" ? (4, 2) : (1, 1), (b.Attempted, b.Superset));
+            Assert.Equal((cut == "size" ? 4 : 0, cut == "stop" ? 4 : 0, cut == "budget" ? 4 : 0),
+                (b.Size, b.Stopped, b.Budget));
+        }
+        finally
+        {
+            BoundaryTests.SearchLimit.Value = null;
+        }
+    }
+
+    [Fact]
+    public async Task CancellationStopsBufferedCommitsAndCompleteResume()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var runner = Probe(async trial =>
+        {
+            await trial.ReadAsync("get", Ok);
+            return Count("count", 0);
+        });
+        var plan = PlanV3(new Check("max", "count", 0), new Fault("get", "fail"));
+        var complete = await runner.ExploreAsync(plan, "custom", depth: 1);
+        Assert.True(complete.Complete);
+        List<int> committed = [];
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            runner.ExploreAsync(plan, "custom", depth: 1, parallel: 8, cancellationToken: cancellation.Token,
+                progress: count =>
+                {
+                    committed.Add(count);
+                    cancellation.Cancel();
+                }));
+        Assert.Equal([1], committed);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            runner.ExploreAsync(plan, "custom", depth: 1, resume: complete, cancellationToken: cancellation.Token));
     }
 
     [Fact]
@@ -148,6 +224,8 @@ public sealed class ExploreTests
             return Count("count", 0);
         });
         var plan = PlanV3(new Check("max", "count", 0), new Fault("get", "fail"));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            runner.ExploreAsync(plan, "custom", parallel: 65));
         var cut = await runner.ExploreAsync(plan, "custom", depth: 1, budget: 2);
         Assert.Equal(2, cut.Candidates.Count);
         Assert.False(cut.Complete);

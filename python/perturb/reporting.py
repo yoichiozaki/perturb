@@ -1686,7 +1686,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
     ran, pending = 0, 0
     while (proposal := search.next()) is not None:
         if ran == len(candidates):
-            pending = search.drain(proposal)
+            pending = search.drain()
             break
         candidate = candidates[ran]
         if candidate.faults != proposal:

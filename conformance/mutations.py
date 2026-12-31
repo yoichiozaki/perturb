@@ -322,6 +322,32 @@ def _caught(verify, caught):
 
 
 def check():
+    # Parallel and resumed searches (ADR 0074). Keep the faults paired with
+    # their results when committing in actual completion order.
+    search_cases = [
+        (
+            "exploration.py",
+            "outcomes = await asyncio.gather(*tasks)",
+            "finished = []\n"
+            "                for task in tasks:\n"
+            "                    task.add_done_callback(finished.append)\n"
+            "                await asyncio.gather(*tasks)\n"
+            "                batch = [batch[tasks.index(task)] for task in finished]\n"
+            "                outcomes = [task.result() for task in finished]",
+        ),
+        (
+            "exploration.py",
+            'parallel = _bounded("parallel", parallel, MAX_PARALLEL)',
+            'parallel = 65 if parallel == 65 else _bounded("parallel", parallel, MAX_PARALLEL)',
+        ),
+        ("exploration.py", "if resume.variant != variant:", "if False:"),
+        ("exploration.py", "if search.discard(faults):", "if False:"),
+        (
+            "harness.py",
+            "if any(r() is value for r in seen):",
+            'if what != "env" and any(r() is value for r in seen):',
+        ),
+    ]
     cases = [
         (
             "semantic_search.py",
@@ -2660,6 +2686,7 @@ def check():
             '"replace": ("applied", "ineffective"),',
             '"replace": ("applied",),',
         ),
+        *search_cases,
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -2717,7 +2744,7 @@ def check():
             )
             shutil.copy(ROOT / "conformance/loopback.py", scratch)
 
-            def verify(*options):
+            def verify(*options, selected=tests):
                 return subprocess.run(
                     [
                         sys.executable,
@@ -2727,7 +2754,7 @@ def check():
                         "-q",
                         *PYTEST,
                         *options,
-                        *tests,
+                        *selected,
                     ],
                     cwd=scratch,
                     env={**os.environ, "PYTHONPATH": scratch},
@@ -2738,7 +2765,20 @@ def check():
                     timeout=300,
                 )
 
+            def verify_search(*options):
+                return verify(
+                    *options,
+                    "-k",
+                    "parallel",
+                    selected=[
+                        str(ROOT / "python/tests/test_explore.py"),
+                        str(ROOT / "python/tests/test_harness.py"),
+                    ],
+                )
+
             baseline = verify()
+            assert baseline.returncode == 0, baseline.stdout
+            baseline = verify_search()
             assert baseline.returncode == 0, baseline.stdout
 
             def trial(case):
@@ -2747,7 +2787,8 @@ def check():
                 content = path.read_text(encoding="utf-8")
                 assert content.count(old) == 1, old
                 path.write_text(content.replace(old, new), encoding="utf-8")
-                result = _caught(verify, caught)
+                run = verify_search if case in search_cases else verify
+                result = _caught(run, caught)
                 assert caught(result), (old, result.stdout)
                 path.write_text(content, encoding="utf-8")
                 return old
@@ -4493,6 +4534,35 @@ def check_approval_typescript():
 
 def check_dotnet():
     cases = [
+        # Parallel and resumed searches (ADR 0074). Reorder whole candidate
+        # tasks, not just their results, as each worker finishes.
+        (
+            "Exploration.cs",
+            "completed = await Task.WhenAll(tasks).ConfigureAwait(false);",
+            "var order = new List<int>();\n"
+            "                    await foreach (var done in Task.WhenEach(tasks).ConfigureAwait(false))\n"
+            "                        order.Add(Array.IndexOf(tasks, done));\n"
+            "                    completed = await Task.WhenAll(order.Select(i => tasks[i])).ConfigureAwait(false);\n"
+            "                    batch = completed.Select(work => work.Faults).ToList();",
+        ),
+        (
+            "Exploration.cs",
+            "if (parallel is < 1 or > 64)",
+            "if (parallel is < 1 or > 65)",
+        ),
+        (
+            "Exploration.cs",
+            "if (resume.Variant != variant)\n"
+            '                throw new ArgumentException("The resume variant differs from the requested variant.", nameof(resume));',
+            "",
+        ),
+        ("Exploration.cs", "if (search.BecameSuperset(work.Faults)) continue;", ""),
+        (
+            "Harness.cs",
+            "if (seen.TryGetValue(value, out _))",
+            'if (what == "environment" && seen.TryGetValue(value, out _)) return;\n'
+            "        if (seen.TryGetValue(value, out _))",
+        ),
         ("Experiment.cs", "Facts: facts,", "Facts: null,"),
         ("Experiment.cs", "Profile: profile,", "Profile: null,"),
         ("Experiment.cs", "Sampling: sampling,", "Sampling: null,"),

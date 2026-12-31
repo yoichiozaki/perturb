@@ -936,7 +936,7 @@ export class Search {
   private readonly frontiers: [readonly Fault[], readonly Site[]][] = [];
   private current: Generator<[Fault[], ReadonlySet<string>], void, undefined> | null = null;
   private readonly seen = new Set<string>();
-  private readonly queued = new Set<string>();
+  private readonly queued = new Map<string, readonly Fault[]>();
   private readonly found: string[][] = [];
   private readonly fitting = new Set<string>();
   private readonly unfit = new Set<string>();
@@ -1001,7 +1001,7 @@ export class Search {
         this.supersets.add(key);
         continue;
       }
-      this.queued.add(key);
+      this.queued.set(key, proposal);
       return proposal;
     }
   }
@@ -1034,19 +1034,19 @@ export class Search {
     return true;
   }
 
-  release(faults: readonly Fault[]): void {
-    this.queued.delete(setKey(faults));
-  }
-
   /**
    * The distinct fault sets still pending when the search ends with proposal
    * in hand: it and every later proposal the discovered frontiers make.
    */
   drain(proposal: readonly Fault[]): number {
-    const pending = new Set([setKey(proposal), ...this.queued]);
-    this.queued.clear();
-    for (let later = this.next(); later !== null; later = this.next()) pending.add(setKey(later));
-    return pending.size;
+    // Lookahead predates some committed findings. Recheck those proposals
+    // without using their results, then enumerate the remaining frontiers.
+    this.queued.set(setKey(proposal), proposal);
+    for (const faults of this.queued.values()) this.discardIfSuperset(faults);
+    while (this.next() !== null) {
+      // next queues each distinct eligible set.
+    }
+    return this.queued.size;
   }
 
   get superset(): number {
@@ -1256,6 +1256,7 @@ export async function exploreVerified(
   };
   const v3 = plan.apiVersion === V3;
   if (options.resume !== undefined) validateExplorationResume(plan, options, options.resume);
+  settings.signal?.throwIfAborted();
   if (options.resume !== undefined && (options.resume.complete || options.resume.control !== "passed")) {
     return options.resume;
   }
@@ -1462,6 +1463,8 @@ export async function exploreVerified(
     }
     for (let index = 0; index < batch.length; index += 1) {
       const faults = batch[index] as Fault[];
+      settings.signal?.throwIfAborted();
+      if (search.discardIfSuperset(faults)) continue;
       if (candidates.length >= budget || killed() || stop()) {
         complete = false;
         pending = search.drain(faults);
@@ -1469,7 +1472,6 @@ export async function exploreVerified(
       }
       const result = results[index] as PromiseFulfilledResult<[Verdict, readonly Trial[], ArmFacts[]]>;
       const [outcome, rows, ran] = result.value;
-      if (search.discardIfSuperset(faults)) continue;
       const treatments = treatmentsOf(rows, faults.length, blocked);
       const verdict: CandidateVerdict =
         treatments.failed > 0
@@ -1531,6 +1533,7 @@ export async function exploreVerified(
     if (!complete) break;
     next = search.next();
   }
+  settings.signal?.throwIfAborted();
   const over = candidates.length >= budget;
   const boundary = v3
     ? boundaryOf(

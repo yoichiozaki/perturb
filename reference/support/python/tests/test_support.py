@@ -235,12 +235,13 @@ def test_parallel_and_resumed_searches_preserve_reference_evidence(
             support(policy).explore(REQUEST, variant="acceptance", parallel=8)
         )
         cut = asyncio.run(
-            harness.explore(REQUEST, variant="acceptance", budget=20, parallel=1)
+            harness.explore(REQUEST, variant="acceptance", budget=20, parallel=8)
         )
         assert serial.exploration is not None
         assert cut.exploration is not None
         assert serial.complete
-        assert len(serial.exploration.candidates) > 20
+        assert len(serial.exploration.candidates) == (178 if policy == "naive" else 197)
+        assert len(serial.findings) == (22 if policy == "naive" else 0)
         assert len(cut.exploration.candidates) == 20
         assert not cut.complete
         assert serial.verdict == ("violation" if policy == "naive" else "passed")
@@ -253,7 +254,7 @@ def test_parallel_and_resumed_searches_preserve_reference_evidence(
         before_resume = len(seen)
         resumed = asyncio.run(
             harness.explore(
-                REQUEST, variant="acceptance", budget=256, parallel=1, resume=saved
+                REQUEST, variant="acceptance", budget=256, parallel=8, resume=saved
             )
         )
         remaining = len(serial.exploration.candidates) - 20
@@ -263,12 +264,10 @@ def test_parallel_and_resumed_searches_preserve_reference_evidence(
         )
         resumed.write(tmp_path / policy / "resumed")
         serial_bytes = (tmp_path / policy / "serial" / "explore.json").read_bytes()
-        assert (
-            tmp_path / policy / "parallel" / "explore.json"
-        ).read_bytes() == serial_bytes
-        assert (
-            tmp_path / policy / "resumed" / "explore.json"
-        ).read_bytes() == serial_bytes
+        for mode in ("serial", "parallel", "resumed"):
+            path = tmp_path / policy / mode / "explore.json"
+            assert path.read_bytes() == serial_bytes
+            assert read_exploration(path).verdict == serial.verdict
         designs.append(serial.exploration.document()["design"])
 
         with pytest.raises(ValueError):

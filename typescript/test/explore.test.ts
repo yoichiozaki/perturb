@@ -699,6 +699,65 @@ test("parallel cancellation awaits every in-flight candidate", async () => {
   assert.equal(finished, 2);
 });
 
+test("cancellation at commit prevents recording buffered results", async () => {
+  const plan = Experiment.load(join(ROOT, "experiments/budget/search-down.json"));
+  const [scenario, operations] = builtin(plan.target, "fixed");
+  const controller = new AbortController();
+  const recorded: number[] = [];
+  await assert.rejects(
+    explore(plan, scenario, {
+      target: plan.target,
+      operations,
+      parallel: 8,
+      budget: 2,
+      signal: controller.signal,
+      progress: (count) => {
+        recorded.push(count);
+        controller.abort();
+      },
+    }),
+    (error: unknown) => error === controller.signal.reason,
+  );
+  assert.deepStrictEqual(recorded, [1]);
+});
+
+test("parallel cuts count only supersets of committed findings", async () => {
+  const plan = Experiment.load(join(ROOT, "experiments/budget/search-down.json"));
+  const [scenario, operations] = builtin(plan.target, "broken");
+  const settings = { target: plan.target, operations, variant: "broken", depth: 3 };
+  const limit = SEARCH_LIMIT.bytes;
+  try {
+    const prefix = await explore(plan, scenario, { ...settings, budget: 10 });
+    for (const cut of ["budget", "stop", "size", "none"]) {
+      // Leave room for the boundary counts but not another candidate.
+      SEARCH_LIMIT.bytes = cut === "size" ? pythonJson(prefix.document(), "compact").length + 200 : limit;
+      const run = async (parallel: number): Promise<Exploration> => {
+        let recorded = 0;
+        return explore(plan, scenario, {
+          ...settings,
+          parallel,
+          budget: cut === "budget" ? 10 : 256,
+          stop: () => cut === "stop" && recorded >= 10,
+          progress: (count) => { recorded = count; },
+        });
+      };
+      const serial = await run(1);
+      const workers = await run(8);
+      assert.ok(workers.boundary !== null);
+      assert.equal(workers.complete, cut === "none");
+      if (cut !== "none") {
+        const omitted = cut === "stop" ? workers.boundary.stopped : cut === "size" ? workers.boundary.size : workers.boundary.budget;
+        assert.deepStrictEqual([workers.candidates.length, omitted, workers.boundary.superset], [10, 10, 1], cut);
+      }
+      const bytes = pythonJson(workers.document(), "compact");
+      assert.equal(bytes, pythonJson(serial.document(), "compact"), cut);
+      assert.equal(pythonJson(readExplorationDocument(JSON.parse(bytes) as JsonObject).document(), "compact"), bytes);
+    }
+  } finally {
+    SEARCH_LIMIT.bytes = limit;
+  }
+});
+
 test("a frontier added after the proposal cursor reaches an empty queue is searched", async () => {
   const plan = definition([{ operation: "first", kind: "fail", invocation: 10 }], [
     { kind: "max", metric: "lost", limit: 0 },
@@ -762,6 +821,10 @@ test("a cut search resumes from verified frontiers without re-running saved cand
   try {
     const path = join(directory, "cut.json");
     writeFileSync(path, pythonJson(cut.document(), "compact"));
+    await assert.rejects(
+      explore(plan, scenario, { ...settings, variant: "broken", resume: path }),
+      /Resume variant differs/,
+    );
     const resumed = await explore(plan, scenario, {
       ...settings,
       budget: fixture.budget,
@@ -776,6 +839,10 @@ test("a cut search resumes from verified frontiers without re-running saved cand
     const completePath = join(directory, "complete.json");
     writeFileSync(completePath, pythonJson(serial.document(), "compact"));
     const beforeCompleteResume = calls;
+    await assert.rejects(
+      explore(plan, scenario, { ...settings, resume: completePath, signal: AbortSignal.abort() }),
+      { name: "AbortError" },
+    );
     const unchanged = await explore(plan, scenario, { ...settings, budget: fixture.budget, resume: completePath });
     assert.equal(calls, beforeCompleteResume);
     assert.equal(pythonJson(unchanged.document(), "compact"), pythonJson(serial.document(), "compact"));

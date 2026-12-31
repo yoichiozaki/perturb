@@ -953,8 +953,12 @@ def _charging(environment, agent=Clerk):
 def test_parallel_harness_refuses_an_environment_already_seen_during_discovery():
     reused = Shop()
     harness = _charging(lambda: reused)
-    with pytest.raises(HarnessError, match="environment factory returned"):
+    try:
         asyncio.run(harness.explore("o-1", parallel=2))
+    except HarnessError as error:
+        assert "environment factory returned" in str(error)
+    else:
+        raise AssertionError("A parallel search reused the discovery environment")
 
 
 SHARED: dict[str, list[str]] = {}

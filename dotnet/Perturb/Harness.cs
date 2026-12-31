@@ -776,8 +776,17 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
     /// Called with the name of the case (the harness's name for a prompt) and the number of candidates recorded after
     /// each one.
     /// </param>
+    public Task<Search> ExploreAsync(string? prompt = null, int budget = 256, int depth = 2, int? trials = null,
+        string variant = "custom", IEnumerable<string>? cases = null, Func<bool>? stop = null, double? minutes = null,
+        IReadOnlyDictionary<string, string>? manifest = null, Action<string, int>? progress = null,
+        CancellationToken cancellationToken = default) =>
+        ExploreAsync(prompt, budget, depth, trials, variant, cases, stop, minutes, manifest, progress,
+            cancellationToken, parallel: 1);
+
+    /// <summary>Explore a prompt or cases with optional parallel execution and verified continuation.</summary>
     /// <param name="parallel">The maximum proposals to run at once, from 1 to 64; parallel searches need fresh environments.</param>
     /// <param name="resume">A path to a verified, cut v3 exploration for this prompt or the one selected case.</param>
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(-1)]
     public async Task<Search> ExploreAsync(string? prompt = null, int budget = 256, int depth = 2, int? trials = null,
         string variant = "custom", IEnumerable<string>? cases = null, Func<bool>? stop = null, double? minutes = null,
         IReadOnlyDictionary<string, string>? manifest = null, Action<string, int>? progress = null,
@@ -1036,9 +1045,12 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
             throw new HarnessException($"The {what} factory returned a {value.GetType().Name}, a value type, so " +
                 $"Perturb cannot tell it from the {what} of an earlier arm; return an instance of a class that holds " +
                 "it, built anew for each arm");
-        if (seen.TryGetValue(value, out _))
-            throw new HarnessException($"The {what} factory returned the {what} of an earlier arm; build a new one each " +
-                "time, so that no state passes between arms");
-        seen.Add(value, value);
+        lock (seen)
+        {
+            if (seen.TryGetValue(value, out _))
+                throw new HarnessException($"The {what} factory returned the {what} of an earlier arm; build a new one each " +
+                    "time, so that no state passes between arms");
+            seen.Add(value, value);
+        }
     }
 }

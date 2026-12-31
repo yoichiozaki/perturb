@@ -645,6 +645,7 @@ def verify_parallel_resume_search():
                     "serial",
                     "parallel",
                     "cut",
+                    "parallel-cut",
                     "resumed",
                     "complete-resumed",
                     "same-budget",
@@ -655,6 +656,7 @@ def verify_parallel_resume_search():
                 serial,
                 parallel,
                 cut,
+                parallel_cut,
                 resumed,
                 complete_resumed,
                 same_budget,
@@ -686,6 +688,15 @@ def verify_parallel_resume_search():
                         str(vector["cutBudget"]),
                         "--parallel",
                         str(vector["serial"]),
+                    ),
+                ),
+                (
+                    parallel_cut,
+                    (
+                        "--budget",
+                        str(vector["cutBudget"]),
+                        "--parallel",
+                        str(vector["parallel"]),
                     ),
                 ),
                 (
@@ -761,6 +772,9 @@ def verify_parallel_resume_search():
             expected = (serial / "explore.json").read_bytes()
             assert (parallel / "explore.json").read_bytes() == expected, name
             assert (resumed / "explore.json").read_bytes() == expected, name
+            assert (parallel_cut / "explore.json").read_bytes() == (
+                cut / "explore.json"
+            ).read_bytes(), name
             assert (complete_resumed / "explore.json").read_bytes() == expected, name
             assert (default_budget / "explore.json").read_bytes() == expected, name
             assert (same_budget / "explore.json").read_bytes() == (

@@ -984,14 +984,14 @@ class _Search:
         self._superset.add(key)
         return True
 
-    def drain(self, proposal: tuple[Fault, ...]) -> int:
-        """The distinct fault sets still pending when the search ends with
-        ``proposal`` in hand: it and every later proposal the discovered
-        frontiers make."""
-        pending = {frozenset(proposal)}
-        while (later := self.next()) is not None:
-            pending.add(frozenset(later))
-        return len(pending)
+    def drain(self) -> int:
+        """Count pending proposals, including lookahead, against committed
+        findings only. No buffered outcome can add a finding or frontier."""
+        for key in self._reserved.copy():
+            self.discard(tuple(key))
+        while self.next() is not None:
+            pass
+        return len(self._reserved)
 
     @property
     def superset(self) -> int:
@@ -1217,12 +1217,12 @@ async def _explore(
     # its run would keep the later controls from running (#54).
     if resume is None:
         _, baseline, controls = await execute(plan, controls=True)
-        outcomes = {row.outcome for row, _ in controls}
+        control_outcomes = {row.outcome for row, _ in controls}
         control: Verdict = (
             "violation"
-            if "Failed" in outcomes
+            if "Failed" in control_outcomes
             else "passed"
-            if len(controls) == plan.trials and outcomes == {"Passed"}
+            if len(controls) == plan.trials and control_outcomes == {"Passed"}
             else "incomplete"
         )
     else:
@@ -1293,8 +1293,8 @@ async def _explore(
     # The compact explore.json the search has recorded so far, with its counts
     # at their widest: a v3alpha1 search stops before a candidate would take it
     # past what a reader reads (#62).
-    used = _size(resume.document()) - 1 + _DIGITS if v3 and resume is not None else 0
-    if v3 and resume is None:
+    used = 0
+    if v3:
         empty = _boundary_of(
             baseline, (), (), (), _Search(()), 0, 0, 0, alone=tuple(sorted(lone))
         )
@@ -1312,38 +1312,38 @@ async def _explore(
             manifest=provenance,
         )
         used = _size(skeleton.document()) - 1 + _DIGITS
+        if resume is not None:
+            # Charge the same commas and fixed-width counts as an uninterrupted
+            # search, with the new budget rather than the saved one.
+            used += parts(calls, varied)
+            used += sum(_size(_extension(x, facts)) for x in extended)
+            used += sum(
+                _size(_candidate(c, True, facts))
+                + (_size(n) if c.verdict == "violation" else 0)
+                for n, c in enumerate(candidates, 1)
+            )
     if complete and resume is None:
         every, found, others = frontier(0, controls)
         used += parts(found, others)
         extend((), every, found, others)
     budget_pending, stopped_pending, size_pending = 0, 0, 0
-    sized = False
-    while True:
-        if stop() or _killed():
-            if (faults := search.next()) is not None:
-                stopped_pending = search.drain(faults)
-            complete = False
-            break
+    while complete:
         if len(candidates) >= budget:
-            if (faults := search.next()) is not None:
-                budget_pending = search.drain(faults)
-                if stop() or _killed():
-                    stopped_pending, budget_pending = budget_pending, 0
-                complete = False
+            budget_pending = search.drain()
+            complete = not budget_pending
             break
 
         batch: list[tuple[Fault, ...]] = []
         while len(batch) < min(parallel, budget - len(candidates)):
             if stop() or _killed():
+                stopped_pending = search.drain()
+                complete = not stopped_pending
+                batch.clear()
                 break
             if (proposal := search.next()) is None:
                 break
             batch.append(proposal)
         if not batch:
-            if stop() or _killed():
-                if (faults := search.next()) is not None:
-                    stopped_pending = search.drain(faults)
-                complete = False
             break
 
         async def run_candidate(
@@ -1364,9 +1364,11 @@ async def _explore(
                 await asyncio.gather(*tasks, return_exceptions=True)
                 raise
 
-        for batch_index, (faults, (outcome, rows, arms)) in enumerate(
-            zip(batch, outcomes, strict=True)
-        ):
+        for faults, (outcome, rows, arms) in zip(batch, outcomes, strict=True):
+            if stop() or _killed():
+                stopped_pending = search.drain()
+                complete = not stopped_pending
+                break
             if search.discard(faults):
                 continue
             treatments = _treatments(rows, len(faults), blockers)
@@ -1417,8 +1419,8 @@ async def _explore(
                     + (_size(_extension(later, facts)) if later else 0)
                 )
                 if used + added > RECORD_LIMIT:
-                    size_pending = search.drain(faults) + len(batch) - batch_index - 1
-                    complete, sized = False, True
+                    size_pending = search.drain()
+                    complete = False
                     break
                 used += added
             candidates.append(candidate)
@@ -1429,10 +1431,6 @@ async def _explore(
                     extended.append(later)
             if progress is not None:
                 progress(len(candidates))
-        if sized:
-            break
-        if stop() or _killed():
-            continue
     boundary = None
     if v3:
         boundary = _boundary_of(

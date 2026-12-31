@@ -16,8 +16,10 @@ the finding that prunes a later candidate.
   concurrently, but commit in proposal order. A proposal already in flight is
   seen, and at commit a superset of an earlier finding is discarded and counted.
 - New frontiers join the queue's end. An empty generator is not exhaustion while
-  work is in flight. Lookahead is included when a cut is drained, and no more
-  candidates are started than fit in the remaining candidate budget.
+  work is in flight. At a cut, speculative work has no effect on the recorded
+  candidates or findings; the remaining proposals are accounted for as they
+  would be by a serial drain. No more candidates are started than fit in the
+  remaining candidate budget.
 - `resume` verifies a v3 exploration using the ordinary reader and search replay.
   Its design, registrations, target, variant, depth and `alone` set must match,
   and the new budget cannot be below the recorded candidate count. The search
