@@ -74,11 +74,11 @@ after any command prints this text, and --version prints the version.
   validate PATH          check definitions in a file or directory
   run PATH               run a definition against a built-in simulation
       [--variant {fixed,broken}] [--dry-run] [--stop-file PATH]
-      [--manifest KEY=VALUE] [--seed N] [--out DIR]
+      [--manifest KEY=VALUE] [--seed N] [--out DIR] [--sarif]
   replay PATH            verify a record and print its trace without re-running
-  report PATH [--out DIR]
+  report PATH [--out DIR] [--sarif]
                          write HTML, JUnit and statistics for a record
-  compare BEFORE PATH [--out DIR]
+  compare BEFORE PATH [--out DIR] [--sarif]
                          compare two records of the same definition
   pool RECORD [RECORD ...] [--before RECORD [RECORD ...]] [--out DIR]
       [--bound BP] [--confidence BP]
@@ -90,11 +90,15 @@ after any command prints this text, and --version prints the version.
       [--variant {fixed,broken}] [--depth N] [--budget N] [--out DIR]
       [--stop-file PATH] [--manifest KEY=VALUE] that violate it
       [--alone OP]       try faults on OP only by themselves
+      [--sarif]
   verify-search PATH     verify a perturb.dev/v3alpha1 explore.json and print
                          the space it searched
-  compare-search BEFORE PATH [--out DIR]
+  compare-search BEFORE PATH [--out DIR] [--sarif]
                          compare the findings of two explorations of one
                          definition; exit 1 on a new finding
+
+--sarif also writes report.sarif, explore.sarif or changes.sarif beside the
+JUnit file: SARIF 2.1.0 for code scanning, with each result located at PATH.
 
 Exit codes: 0 passed, 1 a check was violated, 2 invalid input, 3 evidence incomplete.`;
 
@@ -119,6 +123,7 @@ interface Options {
   readonly before: readonly string[] | null;
   readonly variant: string;
   readonly dryRun: boolean;
+  readonly sarif: boolean;
   readonly stopFile: string | null;
   readonly manifest: readonly string[];
   readonly alone: readonly string[];
@@ -163,12 +168,12 @@ function parse(command: string, args: readonly string[]): Options {
     validate: [],
     replay: [],
     "verify-search": [],
-    report: ["--out"],
-    compare: ["--out"],
-    "compare-search": ["--out"],
+    report: ["--out", "--sarif"],
+    compare: ["--out", "--sarif"],
+    "compare-search": ["--out", "--sarif"],
     pool: ["--before", "--out", "--bound", "--confidence"],
-    run: ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out"],
-    explore: ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest", "--alone"],
+    run: ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out", "--sarif"],
+    explore: ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],
     "semantic run": ["--variant", "--out", "--stop-file"],
     "semantic explore": ["--variant", "--out", "--stop-file", "--budget"],
     "semantic verify": [],
@@ -205,9 +210,9 @@ function parse(command: string, args: readonly string[]): Options {
       unknown.push([i, arg]);
       continue;
     }
-    if (name === "--dry-run") {
-      if (equals >= 0) throw new UsageError(`argument --dry-run: ignored explicit argument '${arg.slice(equals + 1)}'`);
-      if (values.has(name)) throw new UsageError("option --dry-run specified more than once");
+    if (name === "--dry-run" || name === "--sarif") {
+      if (equals >= 0) throw new UsageError(`argument ${name}: ignored explicit argument '${arg.slice(equals + 1)}'`);
+      if (values.has(name)) throw new UsageError(`option ${name} specified more than once`);
       values.set(name, "");
       continue;
     }
@@ -284,6 +289,7 @@ function parse(command: string, args: readonly string[]): Options {
     before,
     variant: values.get("--variant") ?? "fixed",
     dryRun: values.has("--dry-run"),
+    sarif: values.has("--sarif"),
     stopFile: values.get("--stop-file") ?? null,
     manifest,
     alone,
@@ -757,7 +763,7 @@ async function main(argv: readonly string[]): Promise<number> {
           }),
         args.stopFile,
       );
-      reportExploration(found, out);
+      reportExploration(found, out, args.sarif ? { sarif: args.path } : {});
       for (const line of findings(found)) print(line);
       print(child(out, "explore.html"));
       return exitCode(found);
@@ -774,6 +780,7 @@ async function main(argv: readonly string[]): Promise<number> {
         readExploration(args.positional[0] as string),
         readExploration(args.path),
         out,
+        args.sarif ? { sarif: args.path } : {},
       );
       for (const line of searchLines(changes)) print(line);
       print(child(out, "changes.json"));
@@ -831,7 +838,7 @@ async function main(argv: readonly string[]): Promise<number> {
         print("Change:", comparisonJson(change));
       }
     }
-    report(result, args.out ?? "perturb-out", before);
+    report(result, args.out ?? "perturb-out", before, args.sarif ? { sarif: args.path } : {});
     print(
       result.name,
       result.variant,

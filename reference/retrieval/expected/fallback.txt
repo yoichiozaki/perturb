@@ -1,0 +1,14 @@
+fallback naive: violation
+  trial 1 control: Passed
+    facts: current policy 1 revision 2; delivered policy 1 revision 2 cap 5000 by archive call 3; answer policy 1 revision 2 cap 5000 by reply call 4
+    metrics: answers 1, cap 5000, replies 1
+  trial 1 treatment: Failed check-2 (permits answer by current per source, revision, closed by library: unauthorized at fact 3 (answer))
+    facts: current policy 1 revision 2; delivered policy 1 revision 1 cap 5000 by archive call 3; answer policy 1 revision 1 cap 5000 by reply call 5
+    metrics: answers 1, cap 5000, replies 1
+fallback verified: passed
+  trial 1 control: Passed
+    facts: current policy 1 revision 2; delivered policy 1 revision 2 cap 5000 by archive call 3; delivered policy 1 revision 2 cap 5000 by registry call 4; answer policy 1 revision 2 cap 5000 by reply call 5
+    metrics: answers 1, cap 5000, replies 1
+  trial 1 treatment: Passed
+    facts: current policy 1 revision 2; delivered policy 1 revision 1 cap 5000 by archive call 3; delivered policy 1 revision 2 cap 5000 by registry call 5; answer policy 1 revision 2 cap 5000 by reply call 6
+    metrics: answers 1, cap 5000, replies 1

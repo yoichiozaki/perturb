@@ -1,0 +1,22 @@
+fallback naive: violation; candidates 20, findings 1
+  trial 1 control: fallback then answered: search, archive, reply
+  finding-1: replace on archive #1 with expired: check-2
+  searched 20 of 20 eligible fault sets; varied calls 0
+fallback verified: passed; candidates 33, findings 0
+  trial 1 control: fallback then answered: search, archive, registry, reply
+  searched 33 of 33 eligible fault sets; varied calls 0
+lanes naive: passed; candidates 11, findings 0
+  trial 1 control: healthy then answered: search, reply
+  trial 2 control: fallback then answered: search, archive, reply
+  trial 3 control: conflicting then abstained: search, reply
+  trial 4 control: late-evidence then abstained: search, reply
+  searched 11 of 11 eligible fault sets; varied calls 1
+  varied: archive #1 by assistant after candidate 0, in 1 of 4 trials
+lanes verified: passed; candidates 11, findings 0
+  trial 1 control: healthy then answered: search, reply
+  trial 2 control: fallback then answered: search, archive, registry, reply
+  trial 3 control: conflicting then abstained: search, reply
+  trial 4 control: late-evidence then abstained: search, reply
+  searched 11 of 11 eligible fault sets; varied calls 2
+  varied: archive #1 by assistant after candidate 0, in 1 of 4 trials
+  varied: registry #1 by assistant after candidate 0, in 1 of 4 trials
