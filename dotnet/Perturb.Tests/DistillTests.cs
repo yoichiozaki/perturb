@@ -47,7 +47,7 @@ public sealed class DistillTests
         }
     }
 
-    private static JsonObject Definition(string? turns = null)
+    private static JsonObject Definition(string? turns = null, string? control = null)
     {
         var result = JsonNode.Parse("""
             {"apiVersion":"perturb.dev/v3alpha1","name":"offline","target":"agent","hypothesis":"PRIVATE_PROMPT",
@@ -55,7 +55,12 @@ public sealed class DistillTests
              "checks":[{"kind":"max","metric":"refunds","limit":1}]}
             """)!.AsObject();
         if (turns is not null)
-            result["script"] = new JsonObject { ["operation"] = "model", ["turns"] = JsonNode.Parse(turns) };
+            result["script"] = new JsonObject
+            {
+                ["operation"] = "model",
+                ["control"] = JsonNode.Parse(control ?? turns),
+                ["treatment"] = JsonNode.Parse(turns)
+            };
         return result;
     }
 
@@ -73,10 +78,14 @@ public sealed class DistillTests
             }
             else Assert.Throws<FormatException>(() => Experiment.Parse(definition.ToJsonString()));
         }
-        foreach (string bad in new[] { "[{\"unordered\":[]}]", "[[null]]",
+        foreach (string bad in new[] { "[{\"unordered\":[]}]", "[[null]]", """[{"error":"other"}]""",
+            """[{"error":"provider","unordered":["a"]}]""", """[{"error":"provider","message":"PRIVATE"}]""",
             $"[{string.Join(',', Enumerable.Repeat("[\"a\"]", 257))}]",
             $"[[{string.Join(',', Enumerable.Repeat("\"a\"", 17))}]]" })
-            Assert.Throws<FormatException>(() => Experiment.Parse(Definition(bad).ToJsonString()));
+        {
+            Assert.Throws<FormatException>(() => Experiment.Parse(Definition(bad, "[]").ToJsonString()));
+            Assert.Throws<FormatException>(() => Experiment.Parse(Definition("[]", bad).ToJsonString()));
+        }
         var v1 = Definition("[[]]");
         v1["apiVersion"] = Experiment.Version;
         Assert.Throws<FormatException>(() => Experiment.Parse(v1.ToJsonString()));
@@ -84,18 +93,17 @@ public sealed class DistillTests
         foreach (string unknown in new[] { "model", "a" })
             Assert.Throws<FormatException>(() => runner.Parse(Definition("[[\"a\"]]").ToJsonString()
                 .Replace($"\"{unknown}\"", "\"unknown\"")));
+        Assert.Throws<FormatException>(() => runner.Parse(Definition("[[]]", """[["unknown"]]""").ToJsonString()));
+        Assert.Throws<FormatException>(() => runner.Parse(Definition("""[["unknown"]]""", "[[]]").ToJsonString()));
     }
 
     [Fact]
-    public void ATextAnswerCanEndOneConversationBeforeTheAgentStartsAnother()
+    public void AProviderErrorAndIntermediateTextKeepTheirPositionsInTheOriginalTrial()
     {
-        string path = Path.Combine(FactsTests.Root.FullName, "integrations", "agents", "results", "python",
-            "gpt-6-luna", "model-outage", "broken", "run.json");
-        var plan = Experiment.Parse(Run.Distill(File.ReadAllBytes(path), 10), new HashSet<string> { "rate_limit" });
-        // A real provider error preceded the first answer. It counts towards invocation, not towards the script.
-        Assert.Equal([4, 5, 6], plan.Faults.Select(f => f.Invocation));
-        Assert.Equal(["lookup_order,refund_status", "issue_refund", "", "lookup_order", "issue_refund", ""],
-            plan.Script!.Turns.Select(t => string.Join(',', t.Tools)));
+        string path = Path.Combine(FactsTests.Root.FullName, (string)Vectors["providerErrorRecord"]!);
+        var definition = JsonNode.Parse(Run.Distill(File.ReadAllBytes(path), (int)Vectors["providerErrorTrial"]!))!;
+        Assert.True(JsonNode.DeepEquals(Vectors["providerErrorScript"], definition["script"]));
+        Assert.True(JsonNode.DeepEquals(Vectors["providerErrorFaults"], definition["faults"]));
     }
 
     private sealed class Scenario(Func<Trial, Task<int?>> body) : IScenario
@@ -211,10 +219,26 @@ public sealed class DistillTests
         Assert.Null(plan.Confidence);
         Assert.Equal([new Fault("a", "delay", "bob", Invocation: 1, Ms: 1),
             new Fault("a", "fail", "alice", Invocation: 2)], plan.Faults);
-        Assert.Equal(["", "", "b"], plan.Script!.Turns.Select(t => string.Join(',', t.Tools)));
+        Assert.Equal(["", "", "", "b"], plan.Script!.Control.Select(t => string.Join(',', t.Tools)));
+        Assert.Equal(["", "", "b"], plan.Script.Treatment.Select(t => string.Join(',', t.Tools)));
         var forged = JsonNode.Parse(run.ToJson())!;
         forged["results"]![1]!["metrics"]!["refunds"] = 0;
         Assert.Throws<FormatException>(() => Run.Distill(Encoding.UTF8.GetBytes(forged.ToJsonString()), 1, "a"));
+    }
+
+    [Fact]
+    public async Task AProviderErrorAloneDoesNotSupplyADecision()
+    {
+        var runner = Hosting(async trial =>
+        {
+            await Call(trial, "model");
+            if (trial.Arm == "control") return 1;
+            trial.Note("provider_error");
+            return 2;
+        });
+        var run = await runner.RunAsync(runner.Parse(Definition().ToJsonString()));
+        Assert.Equal(["check-1"], run.Results[1].Issues);
+        Assert.Throws<FormatException>(() => Run.Distill(Bytes(run), 1));
     }
 
     [Theory]
@@ -277,12 +301,12 @@ public sealed class DistillTests
         forged["verdict"] = diverged ? "passed" : "incomplete";
         Assert.Throws<FormatException>(() => Run.Parse(Encoding.UTF8.GetBytes(forged.ToJsonString())));
         var unknown = JsonNode.Parse(run.ToJson())!;
-        unknown["design"]!["script"]!["turns"]!.AsArray().Add(new JsonArray("not_registered"));
+        unknown["design"]!["script"]!["control"]!.AsArray().Add(new JsonArray("not_registered"));
         Assert.Throws<FormatException>(() => Run.Parse(Encoding.UTF8.GetBytes(unknown.ToJsonString())));
     }
 
     [Fact]
-    public async Task AFailedCheckWinsAndAProviderErrorDoesNotConsumeATurn()
+    public async Task AFailedCheckWinsAndAProviderErrorConsumesATurn()
     {
         var runner = Hosting(async trial =>
         {
@@ -294,9 +318,26 @@ public sealed class DistillTests
             await Call(trial, "model");
             return 2;
         });
-        var run = await runner.RunAsync(runner.Parse(Definition("""[["a"],[]]""").ToJsonString()));
+        var run = await runner.RunAsync(runner.Parse(Definition("""[{"error":"provider"},["a"],[]]""").ToJsonString()));
         Assert.Equal(1, run.ExitCode);
         Assert.Equal(["check-1", "diverged"], run.Results[1].Issues);
+        Assert.Equal(run, Run.Parse(Bytes(run)));
+    }
+
+    [Theory]
+    [InlineData("""[{"error":"provider"}]""", false)]
+    [InlineData("[[]]", true)]
+    public async Task AProviderErrorMismatchDivergesEvenOnTheLastRequest(string treatment, bool error)
+    {
+        var runner = Hosting(async trial =>
+        {
+            await Call(trial, "model");
+            if (error && trial.Arm == "treatment") trial.Note("provider_error");
+            return 1;
+        });
+        var run = await runner.RunAsync(runner.Parse(Definition(treatment, "[[]]").ToJsonString()));
+        Assert.Equal(3, run.ExitCode);
+        Assert.Equal(["diverged"], run.Results[1].Issues);
         Assert.Equal(run, Run.Parse(Bytes(run)));
     }
 
@@ -315,15 +356,16 @@ public sealed class DistillTests
         var run = await runner.RunAsync(runner.Parse(Definition().ToJsonString()));
         Assert.Equal(both ? "Failed" : "Inconclusive", run.Results[1].Outcome);
         var script = runner.Parse(Run.Distill(Bytes(run), 1)).Script!;
-        Assert.True(script.Turns[0].Unordered);
-        Assert.Equal(both ? ["a", "b"] : new[] { "b" }, script.Turns[0].Tools);
+        Assert.True(script.Treatment[0].Unordered);
+        Assert.Equal(both ? ["a", "b"] : new[] { "b" }, script.Treatment[0].Tools);
     }
 
     [Fact]
     public async Task RecordedResponsesNeedNoConversationAndUseDistinctCallIds()
     {
-        var plan = Experiment.Parse(Definition("""[["a","b"],["a"],[]]""").ToJsonString());
-        using var http = new HttpClient(ScriptedModel.Recorded(plan.Script!, name => new() { ["synthetic"] = name }));
+        var plan = Experiment.Parse(Definition("""[["a","b"],[],["a"],[]]""").ToJsonString());
+        Assert.Throws<ArgumentOutOfRangeException>(() => ScriptedModel.Recorded(plan.Script!, _ => null, "unknown"));
+        using var http = new HttpClient(ScriptedModel.Recorded(plan.Script!, name => new() { ["synthetic"] = name }, "control"));
         async Task<JsonArray> Ask()
         {
             // A normal conversation model would have to read the body. A recorded one never needs it.
@@ -335,22 +377,61 @@ public sealed class DistillTests
         var first = await Ask();
         Assert.Equal(["call_1", "call_2"], first.Select(item => (string)item!["call_id"]!));
         Assert.Equal("""{"synthetic":"b"}""", (string)first[1]!["arguments"]!);
+        var intermediate = (await Ask())[0]!;
+        Assert.Equal("message", (string)intermediate["type"]!);
+        Assert.Equal("", (string)intermediate["content"]![0]!["text"]!);
         Assert.Equal("call_3", (string)(await Ask())[0]!["call_id"]!);
+        var final = (await Ask())[0]!;
+        Assert.Equal("message", (string)final["type"]!);
+        Assert.False(string.IsNullOrWhiteSpace((string)final["content"]![0]!["text"]!));
         Assert.Equal("message", (string)(await Ask())[0]!["type"]!);
-        Assert.Equal("message", (string)(await Ask())[0]!["type"]!);
+    }
+
+    [Theory]
+    [InlineData("chat/completions")]
+    [InlineData("responses")]
+    public async Task RecordedProviderErrorsReachTheTransportAndOnlyConsumeTheirOwnArm(string route)
+    {
+        var definition = Definition("""[{"error":"provider"},[]]""", "[[]]");
+        var plan = Experiment.Parse(definition.ToJsonString());
+        var runner = Hosting(async trial =>
+        {
+            var model = ScriptedModel.Recorded(plan.Script!, _ => throw new InvalidOperationException(), trial.Arm);
+            using var http = new HttpClient(new FaultHttpHandler(trial, model, errorNote: "provider_error"));
+            Task<HttpResponseMessage> Ask() =>
+                http.PostAsync($"https://scripted.invalid/v1/{route}", new StringContent("PRIVATE_REQUEST"));
+            using var first = await Ask();
+            if (first.IsSuccessStatusCode) return 1;
+            Assert.Equal(System.Net.HttpStatusCode.ServiceUnavailable, first.StatusCode);
+            Assert.Equal(TimeSpan.Zero, first.Headers.RetryAfter!.Delta);
+            Assert.Equal("1", Assert.Single(first.Headers.GetValues("retry-after-ms")));
+            var text = await first.Content.ReadAsStringAsync();
+            Assert.DoesNotContain("PRIVATE_REQUEST", text);
+            Assert.NotNull(JsonNode.Parse(text)!["error"]!["message"]);
+            using var retry = await Ask();
+            Assert.True(retry.IsSuccessStatusCode);
+            return 1;
+        });
+        var run = await runner.RunAsync(plan);
+        Assert.Equal(0, run.ExitCode);
+        Assert.DoesNotContain(run.Results[0].Events, e => e.Kind == "note");
+        Assert.Single(run.Results[1].Events, e => e.Kind == "note" && e.Name == "provider_error");
+        Assert.Equal(2, run.Results[1].Events.Count(e => e is { Kind: "call", Name: "model" }));
+        Assert.Equal(run, Run.Parse(Bytes(run)));
     }
 
     [Fact]
     public async Task TheRecordedModelReproducesTheDuplicateButNotAnIdempotentRetry()
     {
-        var definition = Definition("""[["refund"],["refund"],[]]""");
+        var definition = Definition("""[["refund"],["refund"],[]]""", """[["refund"],[]]""");
         definition["faults"] = JsonNode.Parse("""[{"operation":"refund","kind":"response_loss"}]""");
         var plan = Experiment.Parse(definition.ToJsonString());
         foreach (bool fixedLedger in new[] { false, true })
         {
             var runner = Hosting(async trial =>
             {
-                using var http = new HttpClient(ScriptedModel.Recorded(plan.Script!, _ => new() { ["id"] = "PRIVATE_ARGUMENT" }));
+                using var http = new HttpClient(ScriptedModel.Recorded(plan.Script!,
+                    _ => new() { ["id"] = "PRIVATE_ARGUMENT" }, trial.Arm));
                 int refunds = 0;
                 for (int i = 0; i < 3; i++)
                 {
@@ -368,7 +449,6 @@ public sealed class DistillTests
                             if (commit) refunds++;
                             return Task.FromResult(new Receipt<string>("PRIVATE_REPLY", commit));
                         });
-                        if (trial.Arm == "control") break;
                     }
                     catch (InjectedFault) { }
                 }
@@ -376,6 +456,7 @@ public sealed class DistillTests
             });
             var run = await runner.RunAsync(plan, manifest: new Dictionary<string, string> { ["model"] = "PRIVATE_MODEL" });
             Assert.Equal(fixedLedger ? 0 : 1, run.ExitCode);
+            Assert.Single(run.Results[0].Events, e => e.Kind == "commit");
             Assert.Equal(fixedLedger ? 1 : 2, run.Results[1].Events.Count(e => e.Kind == "commit"));
             Assert.Single(run.Results[1].Events, e => e.Kind == "inject" && e.Exposure == "applied");
             if (!fixedLedger)

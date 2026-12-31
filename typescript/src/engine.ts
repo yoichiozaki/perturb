@@ -1674,7 +1674,7 @@ export class Session {
 
   /**
    * Record a diagnostic observation. Rules and checks ignore notes. A
-   * provider_error distinguishes an unanswered request in a recorded script.
+   * provider_error identifies a failed provider turn in a recorded script.
    */
   note(name: string, options: OperationOptions = {}): void {
     this.guard();
@@ -2538,16 +2538,16 @@ export class Tape {
 }
 
 /**
- * @internal Group tool calls by model request. Even a request that never
- * delivered a decision closes the preceding group. v1 has no stop field;
- * the reader supplies the terminal calls it reconstructed from the trace.
+ * @internal A real provider error consumes a turn (null); an injection that
+ * ended the request does not. Either closes the preceding group. v1 has no
+ * stop field, so the reader supplies the calls it reconstructed as stopped.
  */
 export function modelTurns(
   events: readonly Event[],
   operation: string,
   stopped: ReadonlySet<number> = new Set(events.filter((e) => e.stop).map((e) => e.call)),
-): Event[][] {
-  const turns: Event[][] = [];
+): (Event[] | null)[] {
+  const turns: (Event[] | null)[] = [];
   let tools: Event[] | null = null;
   for (const event of events) {
     if (event.kind === "call") {
@@ -2557,7 +2557,8 @@ export function modelTurns(
       } else {
         tools?.push(event);
       }
-    } else if (event.kind === "note" && event.name === "provider_error") {
+    } else if (tools !== null && event.kind === "note" && event.name === "provider_error") {
+      turns.push(null);
       tools = null;
     }
   }
@@ -2565,14 +2566,21 @@ export function modelTurns(
   return turns;
 }
 
-function diverged(script: RecordedScript, events: readonly Event[]): boolean {
+function diverged(script: RecordedScript, events: readonly Event[], treatment: boolean): boolean {
   const turns = modelTurns(events, script.operation);
-  if (turns.length > script.turns.length) return true;
+  const recorded = script[treatment ? "treatment" : "control"];
+  if (turns.length > recorded.length) return true;
   // Only a request for the next turn requires the previous tools. Sorting
   // both sides for an unordered turn preserves repeated calls.
-  for (let i = 0; i + 1 < turns.length; i += 1) {
-    const expected = script.turns[i]!;
-    const observed = turns[i]!.map((e) => e.name);
+  for (const [i, tools] of turns.entries()) {
+    const expected = recorded[i]!;
+    if ("error" in expected) {
+      if (tools !== null) return true;
+      continue;
+    }
+    if (tools === null) return true;
+    if (i + 1 === turns.length) break;
+    const observed = tools.map((e) => e.name);
     const names = "unordered" in expected ? expected.unordered : expected;
     if ("unordered" in expected) observed.sort();
     let matched = 0;
@@ -2649,7 +2657,7 @@ export function evaluate(
       else if (!applied.has(n)) issues.push(`unexposed-${n}`);
     }
   }
-  const mismatch = plan.script !== null && diverged(plan.script, events);
+  const mismatch = plan.script !== null && diverged(plan.script, events, options.treatment);
   if (mismatch) issues.push("diverged");
   if (verdicts.includes(false)) return ["Failed", issues];
   if (verdicts.includes(null) || mismatch) return ["Inconclusive", issues];

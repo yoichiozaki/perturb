@@ -943,7 +943,7 @@ public sealed partial record Run(string ApiVersion, string Name, string Target, 
             if (ok != true) expectedIssues.Add(ok == false ? $"check-{i + 1}" : $"missing-{i + 1}");
         }
         if (row.Arm == "treatment") expectedIssues.AddRange(Runner.RuleIssues(plan, row.Events));
-        if (plan.Script?.Diverged(row.Events) == true) expectedIssues.Add("diverged");
+        if (plan.Script?.Diverged(row.Arm, row.Events) == true) expectedIssues.Add("diverged");
         var declared = new List<string>();
         bool seenMiss = false;
         int lastCheck = 0, lastMiss = 0;

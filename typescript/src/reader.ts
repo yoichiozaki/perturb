@@ -73,6 +73,7 @@ import {
   type Fault,
   type JsonObject,
   type Outcome,
+  type RecordedTurn,
 } from "./model.js";
 import { decide, readDecisions, readFacts, type Fact } from "./obligations.js";
 
@@ -826,7 +827,7 @@ export function withinStructure(data: Uint8Array): void {
   const declared = 32 * 6 + 32 * 4;
   const facts = 64;
   const decisions = 32;
-  const script = 1 + 256;
+  const script = 1 + 2 * (1 + 256);
   const objects = 64 + 32 + text + script + rows * (events + 2 + facts + decisions);
   const arrays = 64 + declared + text + script + rows * 4;
   // Per row: 10 commas per fact (#78) and 4 per decision.
@@ -849,7 +850,15 @@ export function readRecord(path: string): Run {
   return readDocument(document);
 }
 
-/** Verify a run record and project a non-passing treatment onto exact fault sites and tool labels only. */
+function decisionsOf(row: Trial, operation: string, stopped?: ReadonlySet<number>): RecordedTurn[] {
+  return modelTurns(row.events, operation, stopped).map((tools): RecordedTurn => {
+    if (tools === null) return { error: "provider" };
+    const names = tools.map((e) => e.name);
+    return tools.some((e) => e.gather) ? { unordered: names.sort() } : names;
+  });
+}
+
+/** Verify a run and project one pair onto its exact fault sites and payload-free model turns. */
 export function distill(path: string, trial: number, operation = "model"): Experiment {
   const record = readRecord(path);
   if (record.apiVersion === LEGACY) refuse("Distillation needs a v1 or v3alpha1 run record");
@@ -902,15 +911,17 @@ export function distill(path: string, trial: number, operation = "model"): Exper
       ...(source.calls === null ? {} : { calls: source.calls }),
     });
   }
-  const turns = modelTurns(row.events, operation, stopped).map((tools) => {
-    const names = tools.map((e) => e.name);
-    return tools.some((e) => e.gather) ? { unordered: names.sort() } : names;
-  });
-  if (turns.length === 0) refuse("The treatment has no answered model request");
+  // The verified treatment always follows the passing control of this trial.
+  const paired = record.results.find((r) => r.trial === trial && r.arm === "control")!;
+  const control = decisionsOf(paired, operation);
+  const treatment = decisionsOf(row, operation, stopped);
+  if (treatment.every((turn) => "error" in turn)) refuse("The treatment has no answered model request");
   const doc = record.design.definition();
   delete doc["tolerance"];
   delete doc["confidence"];
-  Object.assign(doc, { apiVersion: V3, trials: 1, sampling: "scripted", faults, script: { operation, turns } });
+  Object.assign(doc, {
+    apiVersion: V3, trials: 1, sampling: "scripted", faults, script: { operation, control, treatment },
+  });
   const plan = Experiment.parse(doc, { custom });
   if (record.registered !== null) fits(plan, record.registered);
   return plan;

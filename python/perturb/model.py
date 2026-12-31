@@ -694,14 +694,17 @@ def _items(value: object, maximum: int) -> list[object]:
 
 @dataclass(frozen=True)
 class RecordedTurn:
-    """Tools in one model answer. An empty turn requests a synthetic text reply."""
+    """One model request: tool calls, synthetic text, or a provider error."""
 
     tools: tuple[str, ...]
     unordered: bool = False
+    error: Literal["provider"] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.tools, tuple) or len(self.tools) > 16:
             raise ValueError("A recorded turn names at most 16 tools")
+        if self.error is not None and (self.error != "provider" or self.tools):
+            raise ValueError("A recorded error can only be a tool-free provider error")
         for tool in self.tools:
             label(tool)
         if not isinstance(self.unordered, bool):
@@ -711,45 +714,60 @@ class RecordedTurn:
         ):
             raise ValueError("An unordered turn lists 1..16 tools in ordinal order")
 
+    @classmethod
+    def _parse(cls, value: object) -> Self:
+        if isinstance(value, dict) and "error" in value:
+            if _fields(value, "error")["error"] != "provider":
+                raise ValueError("Expected a provider error")
+            return cls((), error="provider")
+        unordered = isinstance(value, dict)
+        tools = _fields(value, "unordered")["unordered"] if unordered else value
+        if not isinstance(tools, list) or len(tools) > 16:
+            raise ValueError("Expected an array of at most 16 tools")
+        return cls(tuple(tools), unordered)
+
+    def _document(self) -> object:
+        if self.error is not None:
+            return {"error": self.error}
+        return {"unordered": list(self.tools)} if self.unordered else list(self.tools)
+
 
 @dataclass(frozen=True)
 class RecordedScript:
-    """Model decisions from a trace, without the conversation or tool arguments."""
+    """Model decisions from both arms, without conversations or tool arguments."""
 
     operation: str
-    turns: tuple[RecordedTurn, ...]
+    control: tuple[RecordedTurn, ...]
+    treatment: tuple[RecordedTurn, ...]
 
     def __post_init__(self) -> None:
         label(self.operation)
-        if (
-            not isinstance(self.turns, tuple)
-            or len(self.turns) > 256
-            or not all(isinstance(turn, RecordedTurn) for turn in self.turns)
-        ):
-            raise ValueError("A script has at most 256 recorded turns")
+        for turns in (self.control, self.treatment):
+            if (
+                not isinstance(turns, tuple)
+                or len(turns) > 256
+                or not all(isinstance(turn, RecordedTurn) for turn in turns)
+            ):
+                raise ValueError("A script has at most 256 recorded turns per arm")
 
     @classmethod
     def parse(cls, value: object) -> Self:
-        obj = _fields(value, "operation turns")
-        raw = obj["turns"]
-        if not isinstance(raw, list) or len(raw) > 256:
-            raise ValueError("Expected an array of at most 256 turns")
-        turns = []
-        for turn in raw:
-            unordered = isinstance(turn, dict)
-            tools = _fields(turn, "unordered")["unordered"] if unordered else turn
-            if not isinstance(tools, list) or len(tools) > 16:
-                raise ValueError("Expected an array of at most 16 tools")
-            turns.append(RecordedTurn(tuple(tools), unordered))
-        return cls(label(obj["operation"]), tuple(turns))
+        obj = _fields(value, "operation control treatment")
+
+        def turns(raw: object) -> tuple[RecordedTurn, ...]:
+            if not isinstance(raw, list) or len(raw) > 256:
+                raise ValueError("Expected an array of at most 256 turns")
+            return tuple(RecordedTurn._parse(turn) for turn in raw)
+
+        return cls(
+            label(obj["operation"]), turns(obj["control"]), turns(obj["treatment"])
+        )
 
     def document(self) -> dict[str, object]:
         return {
             "operation": self.operation,
-            "turns": [
-                {"unordered": list(t.tools)} if t.unordered else list(t.tools)
-                for t in self.turns
-            ],
+            "control": [turn._document() for turn in self.control],
+            "treatment": [turn._document() for turn in self.treatment],
         }
 
 
@@ -1152,9 +1170,10 @@ class Experiment:
                         "operation before running"
                     )
         if self.script is not None:
+            turns = self.script.control + self.script.treatment
             for operation in (
                 self.script.operation,
-                *(tool for turn in self.script.turns for tool in turn.tools),
+                *(tool for turn in turns for tool in turn.tools),
             ):
                 if operation not in operations:
                     raise ValueError(

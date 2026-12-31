@@ -81,7 +81,7 @@ try
     experiment = runner.Parse(File.ReadAllText(options.Experiment));
     if (experiment.Script is { } recorded && (options.Model != "scripted" || options.Tools != "function"
         || options.Transcript is not null || options.Explore || recorded.Operation != "model"
-        || recorded.Turns.Any(t => t.Tools.Contains("model"))))
+        || recorded.Control.Concat(recorded.Treatment).Any(t => t.Tools.Contains("model"))))
         throw new FormatException("A recorded script requires an offline function-tool run " +
             "with model as the model operation and no transcript.");
 }
@@ -667,7 +667,8 @@ static class Clients
             return trial =>
             {
                 // A fresh model per arm: the Responses stand-in keeps server-side state.
-                HttpMessageHandler inner = recorded is not null ? ScriptedModel.Recorded(recorded, RefundScenario.Arguments)
+                HttpMessageHandler inner = recorded is not null
+                    ? ScriptedModel.Recorded(recorded, RefundScenario.Arguments, trial.Arm)
                     : api == "responses" ? new ScriptedResponses(script) : new Scripted(script);
                 var (transport, meter, http) = Pipeline(trial, inner);
                 if (api == "responses")

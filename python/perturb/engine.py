@@ -2150,9 +2150,11 @@ def _exhausted(plan: Experiment, events: tuple[Event, ...]) -> tuple[str, ...]:
     )
 
 
-def _model_turns(events: tuple[Event, ...], operation: str) -> list[tuple[Event, ...]]:
-    """The tools of each answered model request, ending at the next request.
-    A failed request does not advance a recorded script. For v1 the reader
+def _model_turns(
+    events: tuple[Event, ...], operation: str
+) -> list[tuple[Event, ...] | None]:
+    """The tools of each model request, or None for a provider error.
+    Only a request stopped by an injection skips a turn. For v1 the reader
     supplies injection ownership and only delays and deferrals are known to
     continue the request."""
     ended = {
@@ -2162,25 +2164,34 @@ def _model_turns(events: tuple[Event, ...], operation: str) -> list[tuple[Event,
         and (e.stop or (e.stop is None and e.name not in ("delay", "defer")))
     }
     requests = [e.seq for e in events if e.kind == "call" and e.name == operation]
-    turns = []
+    turns: list[tuple[Event, ...] | None] = []
     for i, request in enumerate(requests):
+        if request in ended:
+            continue
         end = requests[i + 1] - 1 if i + 1 < len(requests) else len(events)
         following = events[request:end]
-        if request not in ended and not any(
-            e.kind == "note" and e.name == "provider_error" for e in following
-        ):
+        if any(e.kind == "note" and e.name == "provider_error" for e in following):
+            turns.append(None)
+        else:
             turns.append(tuple(e for e in following if e.kind == "call"))
     return turns
 
 
-def _diverged(script: RecordedScript, events: tuple[Event, ...]) -> bool:
+def _diverged(
+    script: RecordedScript, events: tuple[Event, ...], treatment: bool
+) -> bool:
     turns = _model_turns(events, script.operation)
-    if len(turns) > len(script.turns):
+    recorded = script.treatment if treatment else script.control
+    if len(turns) > len(recorded):
         return True
-    # Only a subsequent request demands the preceding tools. Stopping before
-    # the next request (for example to hand off) is a valid recovery.
-    for index, tools in enumerate(turns[:-1]):
-        expected = script.turns[index]
+    for index, tools in enumerate(turns):
+        expected = recorded[index]
+        if (tools is None) != (expected.error is not None):
+            return True
+        # Only a subsequent request demands the preceding tools. Stopping
+        # before the next request (e.g. to hand off) is a valid recovery.
+        if tools is None or index + 1 == len(turns):
+            continue
         actual = (e.name for e in tools)
         if expected.unordered:
             if not Counter(expected.tools) <= Counter(actual):
@@ -2247,7 +2258,7 @@ def evaluate(
                 issues.append(f"miss-{n}")
             elif n not in applied:
                 issues.append(f"unexposed-{n}")
-    if plan.script is not None and _diverged(plan.script, events):
+    if plan.script is not None and _diverged(plan.script, events, treatment):
         issues.append("diverged")
         verdicts.append(None)
     if False in verdicts:

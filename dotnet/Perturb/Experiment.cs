@@ -375,11 +375,8 @@ public sealed partial class Experiment
         (Sampling, Tolerance, Confidence) = ReadSampling(root, version);
         if (root.TryGetProperty("script", out var script))
         {
-            Fields(script, "operation", "turns");
-            if (!script.TryGetProperty("turns", out var turns) || turns.ValueKind != JsonValueKind.Array
-                || turns.GetArrayLength() > 256)
-                throw new FormatException("A script lists up to 256 turns.");
-            Script = new RecordedScript(Label(script, "operation"), turns.EnumerateArray().Select(ReadTurn));
+            Fields(script, "operation", "control", "treatment");
+            Script = new RecordedScript(Label(script, "operation"), ReadTurns(script, "control"), ReadTurns(script, "treatment"));
         }
         Profile = ReadProfile(root, version);
         // Before any host binds operations: replace needs a read, and response_loss, late, redeliver and a committed or
@@ -396,11 +393,25 @@ public sealed partial class Experiment
                 "committed or reconciled).");
     }
 
+    private static IEnumerable<RecordedTurn> ReadTurns(JsonElement script, string arm)
+    {
+        if (!script.TryGetProperty(arm, out var turns) || turns.ValueKind != JsonValueKind.Array
+            || turns.GetArrayLength() > 256)
+            throw new FormatException("A script lists up to 256 turns per arm.");
+        return turns.EnumerateArray().Select(ReadTurn);
+    }
+
     private static RecordedTurn ReadTurn(JsonElement turn)
     {
         bool unordered = turn.ValueKind == JsonValueKind.Object;
         if (unordered)
         {
+            if (turn.TryGetProperty("error", out _))
+            {
+                Fields(turn, "error");
+                if (Text(turn, "error") != "provider") throw new FormatException("Expected a provider error.");
+                return new([], false) { ProviderError = true };
+            }
             Fields(turn, "unordered");
             if (!turn.TryGetProperty("unordered", out turn))
                 throw new FormatException("An unordered turn states its tools.");

@@ -251,14 +251,42 @@ def distilled_trials(python, native, output):
     def score(case):
         language, api, path, trial = trials[case]
         definition = distill(path, trial).definition()
-        return replay(language, api, case, definition, "broken")
+        run = replay(language, api, case, definition, "broken")
+        fixed = replay(language, api, case, definition, "fixed")
+        fixed_exit = exit_code(fixed)
+        reproduced_trial = reproduced(run) and fixed_exit == 0
+        if len(run.results) != 2:
+            reason = (
+                f"control {run.results[0].outcome} "
+                f"{','.join(run.results[0].issues)}; treatment suppressed"
+            )
+        elif reproduced(run):
+            reason = (
+                "control passed; applied faults caused a second refund and check-2; "
+                f"fixed exit {fixed_exit}"
+            )
+        else:
+            control, treatment = run.results
+            reason = (
+                f"control {control.outcome}/{control.metrics.get('refunds')} refunds; "
+                f"treatment {treatment.outcome} {','.join(treatment.issues)} "
+                f"{treatment.metrics.get('refunds')} refunds; "
+                f"{sum(e.kind == 'inject' and e.exposure == 'applied' for e in treatment.events)} "
+                "applied injections"
+            )
+            reason += f"; fixed exit {fixed_exit}"
+        return path.relative_to(ROOT).as_posix(), trial, reproduced_trial, reason, run
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        runs = list(pool.map(score, trials))
-    for case, run in zip(trials, runs, strict=True):
-        print(case, evidence(run))
-    total = sum(map(reproduced, runs))
-    print(f"Distilled double refunds: {total}/{len(trials)}", flush=True)
+        scored = list(pool.map(score, trials))
+    print("record\ttrial\treproduced\treason")
+    for record, trial, success, reason, _ in scored:
+        print(f"{record}\t{trial}\t{'yes' if success else 'no'}\t{reason}")
+    total = sum(success for _, _, success, _, _ in scored)
+    print(
+        f"Distilled broken failures with fixed-host exit 0: {total}/{len(trials)}",
+        flush=True,
+    )
 
     vector = json.loads((ROOT / "conformance/distill.json").read_bytes())
     outage = distill(ROOT / vector["record"], vector["trial"]).definition()

@@ -14,11 +14,16 @@ Each runtime states the same release: the version of the newest released heading
 
 ## Contract versions
 
-Distilled scripts are opt-in `v3alpha1` definitions. Older readers reject
+Distilled scripts are opt-in `v3alpha1` definitions with separate required
+`control` and `treatment` turn lists. A provider-error turn is
+`{"error":"provider"}`; it contains no provider message. Older readers reject
 `script` and the `diverged` issue; upgrade all writers and readers before
 sharing a distilled definition or its records. Existing definitions and
 records without a script keep their meaning. The TypeScript preview validates
-scripts but does not yet provide a recorded-model adapter.
+scripts but does not yet provide a recorded-model adapter. `[]` represents a
+text response regardless of finality; adapters synthesize text from turn
+position rather than retaining the original reply, and the host controls
+whether another request follows.
 
 The wire format has its own version, separate from the package version:
 

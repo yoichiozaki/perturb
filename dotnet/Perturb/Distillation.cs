@@ -22,13 +22,23 @@ public sealed partial record Run
         // v1 names no source call. Recover it with the reader's own schedule, including post-commit losses.
         var sources = new Dictionary<int, int>();
         if (run.ApiVersion == Experiment.Version) Trace(row, plan, false, sources);
-        var script = new RecordedScript(model, RecordedScript.Answers(model, row.Events, sources).Select(tools =>
+        var control = run.Results.Single(r => r.Trial == trial && r.Arm == "control");
+        var script = new RecordedScript(model, Turns(control), Turns(row));
+        IEnumerable<RecordedTurn> Turns(Result arm)
         {
-            bool unordered = tools.Any(t => t.Gather == true);
-            var names = tools.Select(t => t.Name);
-            return new RecordedTurn((unordered ? names.Order(StringComparer.Ordinal) : names).ToArray(), unordered);
-        }));
-        if (script.Turns.Count == 0)
+            foreach (var (tools, providerError) in RecordedScript.Answers(model, arm.Events, sources))
+            {
+                if (providerError)
+                {
+                    yield return new RecordedTurn([], false) { ProviderError = true };
+                    continue;
+                }
+                bool unordered = tools.Any(t => t.Gather == true);
+                var names = tools.Select(t => t.Name);
+                yield return new RecordedTurn((unordered ? names.Order(StringComparer.Ordinal) : names).ToArray(), unordered);
+            }
+        }
+        if (script.Treatment.All(t => t.ProviderError))
             throw new FormatException("The treatment had no answer from the selected model operation.");
         var faults = ExactFaults(row, plan, sources);
         using var bytes = new MemoryStream();

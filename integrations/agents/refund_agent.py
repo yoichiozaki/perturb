@@ -733,11 +733,16 @@ def client_factory(
 ) -> Factory:
     if model == "scripted":
 
-        def inner() -> httpx2.AsyncBaseTransport:
+        def inner(session: Session) -> httpx2.AsyncBaseTransport:
             # A fresh model per arm: the Responses stand-in keeps server-side state.
             if recorded is not None:
                 return cast(
-                    httpx2.AsyncBaseTransport, RecordedModel(recorded, refund_arguments)
+                    httpx2.AsyncBaseTransport,
+                    RecordedModel(
+                        recorded,
+                        refund_arguments,
+                        arm="treatment" if session.treatment else "control",
+                    ),
                 )
             return httpx2.MockTransport(
                 functools.partial(scripted_model, script=script)
@@ -756,14 +761,16 @@ def client_factory(
         token = get_bearer_token_provider(
             AzureCliCredential(), "https://cognitiveservices.azure.com/.default"
         )
-        inner = httpx2.AsyncHTTPTransport
+
+        def inner(session: Session) -> httpx2.AsyncBaseTransport:
+            return httpx2.AsyncHTTPTransport()
 
     def create(
         session: Session,
     ) -> tuple[
         OpenAIChatClient | OpenAIChatCompletionClient, Meter, openai.AsyncOpenAI
     ]:
-        meter = Meter(inner())
+        meter = Meter(inner(session))
         # FaultTransport is structurally an async transport for httpx and httpx2.
         transport = cast(
             httpx2.AsyncBaseTransport,
@@ -1008,7 +1015,10 @@ async def main() -> int:
             or args.transcript is not None
             or args.explore
             or plan.script.operation != "model"
-            or any("model" in turn.tools for turn in plan.script.turns)
+            or any(
+                "model" in turn.tools
+                for turn in plan.script.control + plan.script.treatment
+            )
         ):
             raise ValueError(
                 "A recorded script requires an offline function-tool run "

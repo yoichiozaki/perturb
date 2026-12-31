@@ -111,7 +111,7 @@ public sealed partial class ScenarioRegistry
                 if (!target.Operations.ContainsKey(member))
                     throw new FormatException($"Domain '{domain.Name}' names '{member}'; register that operation before running.");
         if (experiment.Script is { } script)
-            foreach (string operation in script.Turns.SelectMany(t => t.Tools).Prepend(script.Operation))
+            foreach (string operation in script.Control.Concat(script.Treatment).SelectMany(t => t.Tools).Prepend(script.Operation))
                 if (!target.Operations.ContainsKey(operation))
                     throw new FormatException($"The script names '{operation}'; register that operation before running.");
         int n = 0;

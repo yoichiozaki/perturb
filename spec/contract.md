@@ -409,27 +409,33 @@ The built-in target `parallel` (`stock` read, `hold` write) and [`experiments/pa
 
 ### Distilled model decisions
 
-A `v3alpha1` definition may state `script` as an object with `operation` and
-`turns`. The operation and each name in the turns must be registered
-operations. There are at most 256 turns, each with at most 16 names. An array
-names the calls of an ordered turn; `{"unordered": [...]}` names an unordered
-turn in sorted order. An empty array is a final text turn. Earlier definition
+A `v3alpha1` definition may state `script` as an object with `operation`,
+`control` and `treatment`. The operation and each name in either arm's turns
+must be registered operations. Each arm has at most 256 turns, each with at
+most 16 names. An array names the calls of an ordered turn; `{"unordered":
+[...]}` names an unordered turn in sorted order. An empty array is a text
+answer, whether or not it is the last turn. `{"error":"provider"}` names a
+payload-free request that ended in a real provider error. Earlier definition
 versions refuse `script`.
 
 The `distill` command verifies a `v1` or `v3alpha1` record before selecting its
-treatment trial. It refuses a passing trial, an absent trial, a trial with
+treatment trial. It takes each arm's decisions from that same trial. It refuses
+a passing trial, an absent trial, a trial with
 `miss-N` or `unexposed-N`, or one without a decision. It writes one
 `v3alpha1` trial with only the faults that applied, at their exact operation,
 agent and invocation, preserving `ms` or `value` when applicable. It refuses
 more than 16 faults. The model operation defaults to `model`; `--model`
 selects another registered operation.
 
-Each decision is a call of the model operation that no injection ended and
-that no `provider_error` note follows. Its tools are calls before the next
-model call. A turn whose calls carry `gather` is unordered; otherwise their
-recorded order is retained. The script stores operation names, not prompts,
-arguments, replies, endpoints or model-generated text. The recorded model
-uses synthetic arguments supplied by the host.
+Each decision is a model-operation call that no injection ended. A following
+`provider_error` note becomes `{"error":"provider"}`; the error turn preserves
+the request position but not its text. Otherwise its tools are calls before
+the next model call, and a turn whose calls carry `gather` is unordered.
+Recorded models use the selected arm's list and host-supplied synthetic
+arguments. For a text turn with later recorded turns, the adapter may return
+synthetic empty text; a terminal text turn uses a synthetic completion. The
+host decides whether to request another turn. Scripts store operation names
+only, not prompts, arguments, replies, endpoints or model-generated text.
 
 When a recorded model is asked for another turn, the calls since its previous
 turn must contain that turn's tools in order, or as a set for an unordered

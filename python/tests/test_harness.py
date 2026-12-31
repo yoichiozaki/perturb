@@ -778,7 +778,11 @@ def _saved(tmp_path, document, name="drifted.json"):
 @pytest.mark.parametrize("from_file", [False, True])
 def test_reproduce_refuses_a_script_before_constructing_the_agent(tmp_path, from_file):
     _, document = _lost_reply(tmp_path)
-    document["script"] = {"operation": "model", "turns": [["charge"], []]}
+    document["script"] = {
+        "operation": "model",
+        "control": [["charge"], []],
+        "treatment": [["charge"], []],
+    }
     source = _saved(tmp_path, document) if from_file else Experiment.parse(document)
 
     def unexpected(*args):

@@ -45,6 +45,8 @@ public readonly record struct ScriptStep
 
     public string? Answer { get; }
 
+    internal bool ProviderError { get; init; }
+
     public static implicit operator ScriptStep(ToolCall call) =>
         new([call ?? throw new ArgumentNullException(nameof(call))], null);
 
@@ -78,20 +80,26 @@ public sealed class ScriptedModel(Func<Turn, ScriptStep> script, string model = 
     public int Requests => Volatile.Read(ref requests);
 
     /// <summary>
-    /// Answer each request with the next recorded decision. Create one per arm. Only <paramref name="arguments"/>
-    /// supplies tool arguments. Unlike a conversation script, this model never reads or stores the request body.
+    /// Answer each request with the next recorded turn for <paramref name="arm"/> (control or treatment).
+    /// Provider errors return a retryable HTTP 503. Only <paramref name="arguments"/> supplies tool arguments.
+    /// Unlike a conversation script, this model never reads or stores the request body.
     /// </summary>
-    public static ScriptedModel Recorded(RecordedScript script, Func<string, JsonObject?> arguments)
+    public static ScriptedModel Recorded(RecordedScript script, Func<string, JsonObject?> arguments, string arm)
     {
         ArgumentNullException.ThrowIfNull(script);
         ArgumentNullException.ThrowIfNull(arguments);
+        var turns = script.ForArm(arm);
         int next = 0;
         return new ScriptedModel(_ =>
         {
             int index = Interlocked.Increment(ref next) - 1;
             // Finish even on overrun: the runner judges divergence from the recorded calls, not an adapter error.
-            if (index >= script.Turns.Count || script.Turns[index].Tools.Count == 0) return "Done.";
-            return script.Turns[index].Tools.Select(name => new ToolCall(name, arguments(name))).ToArray();
+            if (index >= turns.Count) return "Done.";
+            var turn = turns[index];
+            if (turn.ProviderError) return new ScriptStep { ProviderError = true };
+            // An intermediate text turn can settle a conversation without supplying a final reply.
+            if (turn.Tools.Count == 0) return index + 1 < turns.Count ? "" : "Done.";
+            return turn.Tools.Select(name => new ToolCall(name, arguments(name))).ToArray();
         })
         { RecordedOnly = true };
     }
@@ -108,7 +116,22 @@ public sealed class ScriptedModel(Func<Turn, ScriptStep> script, string model = 
             lock (stored)
             {
                 int requestNumber = Interlocked.Increment(ref requests);
-                var step = Step(new Turn("", "", [], []));
+                var step = script(new Turn("", "", [], []));
+                if (step.ProviderError)
+                {
+                    var error = Json(request, HttpStatusCode.ServiceUnavailable, new JsonObject
+                    {
+                        ["error"] = new JsonObject
+                        {
+                            ["message"] = "Recorded provider error",
+                            ["type"] = "server_error",
+                            ["code"] = "503"
+                        }
+                    });
+                    error.Headers.RetryAfter = new(TimeSpan.Zero);
+                    error.Headers.TryAddWithoutValidation("retry-after-ms", "1");
+                    return error;
+                }
                 var answer = chat ? ChatAnswer(step, requestNumber, recordedCalls)
                     : ResponsesAnswer(step, requestNumber, recordedCalls, null);
                 recordedCalls += step.Calls.Count;

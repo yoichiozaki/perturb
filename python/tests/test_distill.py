@@ -14,12 +14,13 @@ from perturb import (
     Injected,
     Receipt,
     RecordedScript,
+    RecordedTurn,
     Unchanged,
     cli,
     explore,
     run,
 )
-from perturb.adapters import scripted
+from perturb.adapters import scripted, transport
 from perturb.model import V3, VERSION
 from perturb.reporting import distill, exit_code, read_record
 
@@ -56,8 +57,14 @@ def _run(plan, host, operations=OPERATIONS, **kwargs):
     )
 
 
-def _script(turns, operation="model"):
-    return RecordedScript.parse({"operation": operation, "turns": turns})
+def _script(turns, operation="model", *, control=None):
+    return RecordedScript.parse(
+        {
+            "operation": operation,
+            "control": turns if control is None else control,
+            "treatment": turns,
+        }
+    )
 
 
 @pytest.mark.parametrize(
@@ -67,22 +74,34 @@ def _script(turns, operation="model"):
         [["a"] * 17],
         [{"unordered": ["a"] * 17}],
         [{"unordered": []}],
+        [{"error": "private marker"}],
+        [{"error": "provider", "message": "private marker"}],
+        [{"error": "provider", "unordered": ["a"]}],
         None,
         [[None]],
     ],
 )
 def test_script_refuses_unrepresentable_turns(turns):
     with pytest.raises(ValueError):
-        _script(turns)
+        _script(turns, control=[])
+    with pytest.raises(ValueError):
+        RecordedScript.parse({"operation": "model", "control": turns, "treatment": []})
+
+
+def test_script_requires_both_arms_and_exclusive_provider_errors():
+    with pytest.raises(ValueError):
+        RecordedScript.parse({"operation": "model", "turns": [[]]})
+    with pytest.raises(ValueError):
+        RecordedTurn(("a",), error="provider")
 
 
 def test_script_requires_v3_and_registered_operations():
-    script = _script([["a"] * 16] * 256)
+    script = _script([["a"] * 16] * 256, control=[["b"]] * 256)
     plan = replace(BASE, script=script)
     plan.validate(plan.target, OPERATIONS)
     with pytest.raises(ValueError):
         Experiment.parse({**plan.definition(), "apiVersion": VERSION})
-    for operation in ("a", "model"):
+    for operation in ("a", "b", "model"):
         with pytest.raises(ValueError):
             plan.validate(
                 plan.target,
@@ -177,7 +196,7 @@ def test_subsequent_answer_requires_prior_tools_and_another_turn(
 
 
 def test_divergence_does_not_hide_a_failure_or_skip_the_control(tmp_path):
-    plan = replace(BASE, script=_script([["a"], []]))
+    plan = replace(BASE, script=_script([[], []], control=[["a"], []]))
 
     async def host(session):
         await session.call("model", _answer)
@@ -191,11 +210,11 @@ def test_divergence_does_not_hide_a_failure_or_skip_the_control(tmp_path):
     assert read_record(_record(tmp_path / "run.json", result)) == result
 
 
-def test_stopped_and_provider_error_requests_do_not_consume_a_pending_turn(tmp_path):
+def test_stopped_requests_skip_a_turn_but_provider_errors_consume_one(tmp_path):
     plan = replace(
         BASE,
         faults=(Fault("model", "timeout", invocation=2),),
-        script=_script([["a"]]),
+        script=_script([[], {"error": "provider"}, ["a"]], control=[[]]),
     )
 
     async def host(session):
@@ -206,6 +225,8 @@ def test_stopped_and_provider_error_requests_do_not_consume_a_pending_turn(tmp_p
             except Injected:
                 await session.call("model", _answer)
                 session.note("provider_error")
+                await session.call("model", _answer)
+                await session.call("a", _answer)
         return {"refunds": 1}
 
     result = _run(plan, host)
@@ -213,8 +234,36 @@ def test_stopped_and_provider_error_requests_do_not_consume_a_pending_turn(tmp_p
     assert read_record(_record(tmp_path / "run.json", result)) == result
 
 
+@pytest.mark.parametrize("expected_error", [False, True])
+def test_reader_and_engine_require_the_recorded_error_even_on_last_turn(
+    expected_error, tmp_path
+):
+    plan = replace(
+        BASE,
+        script=_script([{"error": "provider"}] if expected_error else [[]], control=[]),
+    )
+
+    async def host(session):
+        try:
+            await session.call("probe", _answer)
+        except Injected:
+            await session.call("model", _answer)
+            if not expected_error:
+                session.note("provider_error")
+        return {"refunds": 1}
+
+    result = _run(plan, host)
+    control, treatment = result.results
+    assert treatment.issues == ("diverged",)
+    assert treatment.outcome == "Inconclusive"
+    forged = replace(treatment, outcome="Passed", issues=())
+    path = _record(tmp_path / "run.json", replace(result, results=(control, forged)))
+    with pytest.raises(ValueError):
+        read_record(path)
+
+
 @pytest.mark.parametrize("names", [("b", "a", "a"), ("a",)])
-def test_v3_distill_groups_a_gather_and_skips_stopped_and_provider_errors(
+def test_v3_distill_groups_a_gather_and_preserves_provider_errors(
     names, tmp_path, monkeypatch
 ):
     plan = replace(
@@ -267,7 +316,9 @@ def test_v3_distill_groups_a_gather_and_skips_stopped_and_provider_errors(
     )
     assert cli.main() == 0
     replay = Experiment.load(output)
-    assert replay.script == _script([{"unordered": sorted(names)}, []], "reply")
+    assert replay.script == _script(
+        [{"error": "provider"}, {"unordered": sorted(names)}, []], "reply"
+    )
     assert replay.faults == (Fault("reply", "timeout", agent="bot", invocation=2),)
     assert replay.sampling == "scripted" and replay.tolerance is None
     assert b"marker" not in output.read_bytes()
@@ -321,6 +372,21 @@ def test_no_successful_model_call_cannot_supply_a_script(tmp_path):
     path = _record(tmp_path / "run.json", _run(BASE, host))
     with pytest.raises(ValueError, match="no answered model request"):
         distill(path, 1, model="probe")
+
+
+def test_provider_errors_alone_are_not_a_model_decision(tmp_path):
+    async def host(session):
+        await session.call("model", _answer)
+        session.note("provider_error")
+        try:
+            await session.call("probe", _answer)
+        except Injected:
+            return {"refunds": 2}
+        return {"refunds": 1}
+
+    path = _record(tmp_path / "run.json", _run(BASE, host))
+    with pytest.raises(ValueError, match="no answered model request"):
+        distill(path, 1)
 
 
 @pytest.mark.parametrize("second", [Fault("b", "fail"), Fault("model", "defer")])
@@ -398,6 +464,64 @@ def test_v1_lost_response_belongs_to_the_deferred_write(tmp_path):
 
 
 @pytest.mark.parametrize("route", ["chat/completions", "responses"])
+def test_recorded_error_uses_http_retry_and_provider_note(route, monkeypatch):
+    request = SimpleNamespace(
+        url=SimpleNamespace(path="/" + route), headers={"x-stainless-retry-count": "0"}
+    )
+    library = SimpleNamespace(
+        Response=lambda status, **kwargs: SimpleNamespace(status_code=status, **kwargs)
+    )
+    monkeypatch.setattr(scripted, "_library", lambda request: library)
+    plan = replace(
+        BASE,
+        script=_script([{"error": "provider"}, [], ["a"]], control=[[]]),
+    )
+    with pytest.raises(ValueError):
+        scripted.RecordedModel(plan.script, lambda _: {}, arm="other")
+
+    async def host(session):
+        model = scripted.RecordedModel(
+            plan.script,
+            lambda _: {},
+            arm="treatment" if session.treatment else "control",
+        )
+        client = transport.FaultTransport(session, model, error_note="provider_error")
+        response = await client.handle_async_request(request)
+        if session.treatment:
+            assert response.status_code == 503
+            assert response.headers["retry-after-ms"] == "1"
+            # With FaultTransport each HTTP attempt is a new model invocation.
+            request.headers["x-stainless-retry-count"] = "1"
+            response = await client.handle_async_request(request)
+            request.headers["x-stainless-retry-count"] = "0"
+        assert response.status_code == 200
+        text = (
+            response.json["output"][0]["content"][0]["text"]
+            if route == "responses"
+            else response.json["choices"][0]["message"]["content"]
+        )
+        assert text == ("" if session.treatment else "Done.")
+        try:
+            await session.call("probe", _answer)
+        except Injected:
+            response = await client.handle_async_request(request)
+            call = (
+                response.json["output"][0]
+                if route == "responses"
+                else response.json["choices"][0]["message"]["tool_calls"][0]["function"]
+            )
+            assert call["name"] == "a"
+            await session.call(call["name"], _answer)
+        return {"refunds": 1}
+
+    result = _run(plan, host)
+    assert result.passed
+    assert [e.name for e in result.results[-1].events if e.kind == "note"] == [
+        "provider_error"
+    ]
+
+
+@pytest.mark.parametrize("route", ["chat/completions", "responses"])
 def test_recorded_model_replays_ack_loss_with_synthetic_arguments(
     route, monkeypatch, tmp_path
 ):
@@ -410,7 +534,7 @@ def test_recorded_model_replays_ack_loss_with_synthetic_arguments(
     plan = replace(
         BASE,
         faults=(Fault("post", "response_loss"),),
-        script=_script([["post"], ["post"], []]),
+        script=_script([["post"], ["post"], []], control=[["post"], []]),
     )
 
     def arguments(name):
@@ -420,7 +544,11 @@ def test_recorded_model_replays_ack_loss_with_synthetic_arguments(
     for fixed in (False, True):
 
         async def host(session, fixed=fixed):
-            model = scripted.RecordedModel(plan.script, arguments)
+            model = scripted.RecordedModel(
+                plan.script,
+                arguments,
+                arm="treatment" if session.treatment else "control",
+            )
             ledger = set()
 
             async def answer():
@@ -448,12 +576,14 @@ def test_recorded_model_replays_ack_loss_with_synthetic_arguments(
                     await session.write(call["name"], post)
                 except Injected:
                     continue
-                if not session.treatment:
-                    break
             return {"refunds": len(ledger)}
 
         result = _run(plan, host, {"model": "call", "post": "write"})
-        treatment = result.results[-1]
+        control, treatment = result.results
+        assert control.metrics["refunds"] == 1
+        assert [e.name for e in treatment.events if e.kind == "inject"] == [
+            "response_loss"
+        ]
         assert treatment.metrics["refunds"] == (1 if fixed else 2)
         assert exit_code(result) == (0 if fixed else 1)
         if not fixed:

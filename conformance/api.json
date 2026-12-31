@@ -32,7 +32,7 @@
     "Perturb.Adapters.ScriptStep: System.ValueType System.IEquatable`1[Perturb.Adapters.ScriptStep]",
     "Perturb.Adapters.ScriptedModel.Int32 Requests read:True write:",
     "Perturb.Adapters.ScriptedModel.Int32 get_Requests()",
-    "Perturb.Adapters.ScriptedModel.Perturb.Adapters.ScriptedModel Recorded(Perturb.RecordedScript, System.Func`2[System.String,System.Text.Json.Nodes.JsonObject]) script,arguments",
+    "Perturb.Adapters.ScriptedModel.Perturb.Adapters.ScriptedModel Recorded(Perturb.RecordedScript, System.Func`2[System.String,System.Text.Json.Nodes.JsonObject], System.String) script,arguments,arm",
     "Perturb.Adapters.ScriptedModel.Void .ctor(System.Func`2[Perturb.Adapters.Turn,Perturb.Adapters.ScriptStep], System.String) script,model=scripted",
     "Perturb.Adapters.ScriptedModel: System.Net.Http.HttpMessageHandler System.IDisposable",
     "Perturb.Adapters.ToolCall.System.String Name read:True write:True",
@@ -489,9 +489,11 @@
     "Perturb.Receipt`1[T].T Value read:True write:True",
     "Perturb.Receipt`1[T].Void .ctor(T, Boolean) Value,Committed",
     "Perturb.Receipt`1[T]: System.ValueType System.IEquatable`1[Perturb.Receipt`1[T]]",
-    "Perturb.RecordedScript.System.Collections.Generic.IReadOnlyList`1[Perturb.RecordedTurn] Turns read:True write:",
+    "Perturb.RecordedScript.System.Collections.Generic.IReadOnlyList`1[Perturb.RecordedTurn] Control read:True write:",
+    "Perturb.RecordedScript.System.Collections.Generic.IReadOnlyList`1[Perturb.RecordedTurn] Treatment read:True write:",
     "Perturb.RecordedScript.System.String Operation read:True write:",
     "Perturb.RecordedScript: System.Object ",
+    "Perturb.RecordedTurn.Boolean ProviderError read:True write:True",
     "Perturb.RecordedTurn.Boolean Unordered read:True write:True",
     "Perturb.RecordedTurn.System.Collections.Generic.IReadOnlyList`1[System.String] Tools read:True write:True",
     "Perturb.RecordedTurn.Void .ctor(System.Collections.Generic.IReadOnlyList`1[System.String], Boolean) Tools,Unordered",
@@ -1033,13 +1035,15 @@
     "Receipt.unknown": "@classmethod\ndef unknown(cls, value: T) -> Receipt[T]",
     "RecordedScript": [
       "operation: str",
-      "turns: tuple[RecordedTurn, ...]"
+      "control: tuple[RecordedTurn, ...]",
+      "treatment: tuple[RecordedTurn, ...]"
     ],
     "RecordedScript.document": "def document(self) -> dict[str, object]",
     "RecordedScript.parse": "@classmethod\ndef parse(cls, value: object) -> Self",
     "RecordedTurn": [
       "tools: tuple[str, ...]",
-      "unordered: bool = False"
+      "unordered: bool = False",
+      "error: Literal['provider'] | None = None"
     ],
     "Registered": [
       "operations: Mapping[str, Capability]",
@@ -1200,7 +1204,8 @@
     "adapters.mcp.operations": "def operations(tools: object, *, registered: Mapping[str, Capability] | None=None) -> dict[str, Capability]",
     "adapters.pytest_plugin.perturb_report": "@pytest.fixture\ndef perturb_report(request: pytest.FixtureRequest, tmp_path: Path) -> Callable[..., Path]",
     "adapters.pytest_plugin.pytest_addoption": "def pytest_addoption(parser: pytest.Parser) -> None",
-    "adapters.scripted.RecordedModel.__init__": "def __init__(self, script: RecordedScript, arguments: Callable[[str], Mapping[str, object]]) -> None",
+    "adapters.scripted.RecordedModel.__init__": "def __init__(self, script: RecordedScript, arguments: Callable[[str], Mapping[str, object]], *, arm: Literal['control', 'treatment']) -> None",
+    "adapters.scripted.RecordedModel.handle_async_request": "async def handle_async_request(self, request: Any) -> Any",
     "adapters.scripted.ScriptedModel.__init__": "def __init__(self, script: Script, *, model: str='scripted') -> None",
     "adapters.scripted.ScriptedModel.aclose": "async def aclose(self) -> None",
     "adapters.scripted.ScriptedModel.handle_async_request": "async def handle_async_request(self, request: Any) -> Any",
@@ -1495,10 +1500,10 @@
       "export declare class Receipt<T> { readonly value: T; readonly committed: boolean | null; readonly error?: Error | undefined; constructor(value: T, committed: boolean | null, error?: Error | undefined); static unknown<T>(value: T): Receipt<T>; static failed<T = never>(error: Error, committed: boolean | null): Receipt<T>; }"
     ],
     "RecordedScript": [
-      "export interface RecordedScript { readonly operation: string; readonly turns: readonly RecordedTurn[]; }"
+      "export interface RecordedScript { readonly operation: string; readonly control: readonly RecordedTurn[]; readonly treatment: readonly RecordedTurn[]; }"
     ],
     "RecordedTurn": [
-      "export type RecordedTurn = readonly string[] | { readonly unordered: readonly string[]; };"
+      "export type RecordedTurn = readonly string[] | { readonly unordered: readonly string[]; } | { readonly error: \"provider\"; };"
     ],
     "Registered": [
       "export declare class Registered { readonly operations: ReadonlyMap<string, Capability>; readonly kinds: ReadonlyMap<string, CustomPhase>; constructor(operations: ReadonlyMap<string, Capability>, kinds: ReadonlyMap<string, CustomPhase>); document(): JsonObject; equals(other: Registered): boolean; }"

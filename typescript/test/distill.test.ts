@@ -31,6 +31,10 @@ const vectors = JSON.parse(readFileSync(join(ROOT, "conformance", "distill.json"
   outOfRangeTrials: number[];
   script: unknown;
   faults: unknown[];
+  providerErrorRecord: string;
+  providerErrorTrial: number;
+  providerErrorScript: unknown;
+  providerErrorFaults: unknown[];
   scripts: { name: string; value: unknown; accepted: boolean }[];
 };
 const live = join(ROOT, vectors.record);
@@ -111,13 +115,21 @@ test("distill help states the required options and the optional model operation"
   assert.ok(help.stdout.includes("distill PATH --trial N --out FILE [--model OP]"));
 });
 
-test("text can end one exchange before the host asks for another decision", () => {
-  const path = join(ROOT, "integrations/agents/results/python/gpt-6-luna/model-outage/broken/run.json");
-  const plan = distill(path, 10);
-  assert.deepEqual(plan.script?.turns, [
-    ["lookup_order", "refund_status"], ["issue_refund"], [], ["lookup_order"], ["issue_refund"], [],
+test("provider errors and intermediate text preserve each arm's exact request positions", () => {
+  const path = join(ROOT, vectors.providerErrorRecord);
+  const sites = (plan: Experiment) =>
+    plan.faults.map(({ operation, agent, kind, invocation }) => ({ operation, agent, kind, invocation }));
+  const plan = distill(path, vectors.providerErrorTrial);
+  assert.deepEqual(plan.script, vectors.providerErrorScript);
+  assert.deepEqual(sites(plan), vectors.providerErrorFaults);
+  const later = distill(path, 12);
+  assert.deepEqual(later.script?.control, [
+    ["lookup_order", "refund_status"], { error: "provider" }, ["issue_refund"], [],
   ]);
-  assert.deepEqual(plan.faults.map((fault) => fault.invocation), [4, 5, 6]);
+  assert.deepEqual(later.script?.treatment, [
+    ["lookup_order"], { error: "provider" }, ["issue_refund"], [], ["lookup_order"], ["issue_refund"], [],
+  ]);
+  assert.deepEqual(sites(later), vectors.providerErrorFaults);
 });
 
 for (const item of vectors.scripts) {
@@ -131,23 +143,30 @@ for (const item of vectors.scripts) {
 }
 
 test("scripts are v3 only, bounded and bound to registered operations", () => {
-  const script = { operation: "model", turns: [["lookup_order"], []] };
+  const script = { operation: "model", control: [["lookup_order"]], treatment: [[]] };
   assert.throws(() => Experiment.parse({ ...base, apiVersion: VERSION, script }), ValidationError);
-  for (const turns of [
-    Array(257).fill(["lookup_order"]),
-    [Array(17).fill("lookup_order")],
-    [{ unordered: Array(17).fill("lookup_order") }],
-    [{ unordered: [] }],
-  ]) {
-    assert.throws(() => Experiment.parse({ ...base, script: { ...script, turns } }), ValidationError);
-  }
-  for (const [operation, turns] of [
-    ["unregistered", [[]]],
-    ["model", [["unregistered"]]],
-    ["model", [{ unordered: ["unregistered"] }]],
-  ]) {
-    const plan = Experiment.parse({ ...base, script: { operation, turns } });
-    assert.throws(() => plan.validate(base.target, operations), ValidationError);
+  const unknown = Experiment.parse({ ...base, script: { ...script, operation: "unregistered" } });
+  assert.throws(() => unknown.validate(base.target, operations), ValidationError);
+  const limit = Array(256).fill(Array(16).fill("lookup_order"));
+  const full = Experiment.parse({ ...base, script: { ...script, control: limit, treatment: limit } });
+  full.validate(base.target, operations);
+  for (const arm of ["control", "treatment"]) {
+    for (const turns of [
+      Array(257).fill({ error: "provider" }),
+      [Array(17).fill("lookup_order")],
+      [{ unordered: Array(17).fill("lookup_order") }],
+      [{ unordered: [] }],
+      [{ unordered: ["refund_status", "lookup_order"] }],
+      [{ error: "provider", message: "PrivateErrorMarker" }],
+      [{ error: "provider", unordered: ["lookup_order"] }],
+      [{ error: "other" }],
+    ]) {
+      assert.throws(() => Experiment.parse({ ...base, script: { ...script, [arm]: turns } }), ValidationError);
+    }
+    for (const turns of [[["unregistered"]], [{ unordered: ["unregistered"] }]]) {
+      const plan = Experiment.parse({ ...base, script: { ...script, [arm]: turns } });
+      assert.throws(() => plan.validate(base.target, operations), ValidationError);
+    }
   }
 });
 
@@ -169,11 +188,12 @@ test("a decided Inconclusive treatment can include one tool from a multi-member 
   }, { target: base.target, operations });
   const path = save("singleton.json", result.document());
   assert.equal(result.results[1]!.outcome, "Inconclusive");
-  assert.deepEqual(distill(path, 1).script?.turns[0], { unordered: ["lookup_order"] });
+  assert.deepEqual(distill(path, 1).script?.treatment[0], { unordered: ["lookup_order"] });
 });
 
 test("TypeScript cannot run or explore a script without the recorded adapter", async () => {
-  const plan = Experiment.parse({ ...base, script: { operation: "model", turns: [[]] } });
+  const script = { operation: "model", control: [[]], treatment: [{ error: "provider" }] };
+  const plan = Experiment.parse({ ...base, script });
   let started = false;
   const scenario = () => {
     started = true;
@@ -183,13 +203,13 @@ test("TypeScript cannot run or explore a script without the recorded adapter", a
   await assert.rejects(run(plan, scenario, options), /recorded script/);
   await assert.rejects(explore(plan, scenario, options), /recorded script/);
   assert.equal(started, false);
-  const path = save("unsupported.json", { ...base, target: "refund", script: { operation: "lookup", turns: [[]] } });
+  const path = save("unsupported.json", { ...base, target: "refund", script: { ...script, operation: "lookup" } });
   const dry = perturb("run", path, "--dry-run");
   assert.equal(dry.status, 2);
   assert.match(dry.stderr, /recorded script/);
 });
 
-test("distill only answered calls, exact agent invocations and applied effects, never private text", async () => {
+test("distill real errors, exact agent invocations and applied effects, never private text", async () => {
   const plan = Experiment.parse({
     ...base,
     sampling: "independent",
@@ -203,6 +223,8 @@ test("distill only answered calls, exact agent invocations and applied effects, 
   const record = await run(plan, async (s) => {
     const ask = (agent: string) => s.call("ask", async () => "PrivateModelReplyMarker", { agent });
     const ledger = ["initial"];
+    await s.call("model", async () => undefined);
+    s.note("provider_error");
     await ask("other");
     s.note("provider_error");
     await ask("planner");
@@ -233,12 +255,20 @@ test("distill only answered calls, exact agent invocations and applied effects, 
   const text = readFileSync(join(folder, "custom-offline.json"), "utf8");
   assert.doesNotMatch(text, /Private|manifest|tolerance|confidence/);
   const doc = JSON.parse(text);
-  assert.deepEqual(doc.script, { operation: "ask", turns: [{ unordered: ["lookup", "status"] }, []] });
+  const errors = [{ error: "provider" }, { error: "provider" }];
+  assert.deepEqual(doc.script, {
+    operation: "ask",
+    control: [...errors, [], { unordered: ["lookup", "status"] }, []],
+    treatment: [...errors, { unordered: ["lookup", "status"] }, []],
+  });
   assert.deepEqual(doc.faults, [
     { operation: "ask", agent: "planner", invocation: 2, kind: "fail" },
     { operation: "ask", agent: "planner", invocation: 3, kind: "delay", ms: 1 },
     { operation: "status", agent: "agent", invocation: 1, kind: "replace", value: "missing" },
   ]);
+  const replay = record.document();
+  (replay["design"] as Json)["script"] = doc.script;
+  assert.equal(readDocument(replay).verdict, "violation");
 });
 
 test("a failed check cannot rescue a missed or ineffective rule or an unrepresentable fault list", async () => {
@@ -291,7 +321,7 @@ test("an unhandled fault or call cap is not a decision, even with a successful m
 });
 
 /** A real duplicate commit after the first refund lost its reply, or an idempotent retry. */
-async function refund(broken: boolean, askAgain = true): Promise<Json> {
+async function refund(broken: boolean, next: "answer" | "provider" | "stop" = "answer"): Promise<Json> {
   const result = await run(Experiment.parse(base), async (s) => {
     const ledger = new Set<string>();
     const issue = (id: string) => s.write("issue_refund", async () => {
@@ -308,7 +338,8 @@ async function refund(broken: boolean, askAgain = true): Promise<Json> {
     } catch (error) {
       if (!(error instanceof Injected)) throw error;
       await issue(broken ? "duplicate" : "original");
-      if (askAgain) await ask();
+      if (next !== "stop") await ask();
+      if (next === "provider") s.note("provider_error");
     }
     return { refunds: ledger.size };
   }, { target: base.target, operations });
@@ -316,8 +347,8 @@ async function refund(broken: boolean, askAgain = true): Promise<Json> {
   return result.document();
 }
 
-function attach(record: Json, turns: RecordedTurn[]): Json {
-  (record["design"] as Json)["script"] = { operation: "model", turns };
+function attach(record: Json, treatment: RecordedTurn[], control: RecordedTurn[] = [["lookup_order"]]): Json {
+  (record["design"] as Json)["script"] = { operation: "model", control, treatment };
   return (record["results"] as Json[])[1]!;
 }
 
@@ -337,11 +368,41 @@ test("replay checks subsequences and unordered multiplicities only on the next r
     row["outcome"] = "Passed";
     rec["verdict"] = "passed";
   }
-  const stopped = await refund(false, false);
+  const stopped = await refund(false, "stop");
   attach(stopped, [["issue_refund", "lookup_order"], []]);
   assert.equal(readDocument(stopped).verdict, "passed");
   attach(stopped, [["not_registered"], []]);
   assert.throws(() => readDocument(stopped), ValidationError);
+});
+
+test("the control must match its own script even when the treatment matches", async () => {
+  const rec = await refund(false);
+  attach(rec, [["lookup_order"], []], []);
+  assert.throws(() => readDocument(rec), ValidationError);
+  attach(rec, [["lookup_order"], []], [{ error: "provider" }]);
+  assert.throws(() => readDocument(rec), ValidationError);
+});
+
+test("a provider error consumes a request and requires the preceding tools even without a retry", async () => {
+  const rec = await refund(false, "provider");
+  const error = { error: "provider" } as const;
+  const matched: RecordedTurn[] = [["lookup_order", "issue_refund"], error];
+  const row = attach(rec, matched);
+  assert.equal(readDocument(rec).verdict, "passed");
+  for (const turns of [
+    [["lookup_order"]],
+    [["lookup_order"], []],
+    [["issue_refund", "lookup_order"], error],
+  ]) {
+    attach(rec, turns);
+    assert.throws(() => readDocument(rec), ValidationError);
+  }
+  row["issues"] = ["diverged"];
+  row["outcome"] = "Inconclusive";
+  rec["verdict"] = "incomplete";
+  assert.equal(readDocument(rec).verdict, "incomplete");
+  attach(rec, matched);
+  assert.throws(() => readDocument(rec), ValidationError);
 });
 
 test("a missing, reordered or extra decision cannot pass, but a duplicate refund still fails", async () => {
@@ -349,6 +410,7 @@ test("a missing, reordered or extra decision cannot pass, but a duplicate refund
     [["issue_refund", "lookup_order"], []],
     [{ unordered: ["issue_refund", "issue_refund", "issue_refund"] }, []],
     [["lookup_order"]],
+    [["lookup_order"], { error: "provider" } as const],
   ]) {
     const rec = await refund(false);
     const row = attach(rec, turns);

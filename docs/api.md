@@ -30,29 +30,35 @@ Perturb rejects a fault that the operation cannot express before any trial runs.
 
 ### Distil a failing trial
 
-This unreleased feature must not ship: offline replay reproduced 2 of 11
-failures, below its acceptance threshold (ADR 0075).
+The source-SDK acceptance corpus reproduces 11 of 11 failing trials offline;
+fixed hosts exit 0 and the divergent replay remains Inconclusive (ADR 0075).
+This measurement does not claim that a Python trace replays identically on
+.NET, which stops at the settlement turn.
 
 `perturb distill run.json --trial 3 --out distilled.json` verifies the record
-and writes a single-trial `v3alpha1` definition with the faults and model
-operation names from the failing treatment. Use `--model NAME` when the model
-operation is not `model`. The definition contains no conversation or tool
-arguments; the host supplies synthetic arguments to its recorded model.
+and writes a single-trial `v3alpha1` definition with the treatment's applied
+faults and both arms' model operation names from that trial. Use `--model NAME`
+when the model operation is not `model`. The definition contains no
+conversation or tool arguments; the host supplies synthetic arguments to its
+recorded model.
 
-In Python, construct a fresh `perturb.adapters.scripted.RecordedModel(plan.script, arguments)`
-inside each arm. The `arguments` callback maps a tool name to synthetic arguments.
-Bind that same script explicitly with
-`await perturb.run(plan, scenario, target=target, operations=operations, recorded=plan.script)`.
+In Python, construct a fresh `perturb.adapters.scripted.RecordedModel(plan.script, arguments, arm=arm)`
+inside each arm, where `arm` is `"control"` or `"treatment"`. The `arguments`
+callback maps a tool name to synthetic arguments. Bind the script explicitly
+with `await perturb.run(plan, scenario, target=target, operations=operations, recorded=plan.script)`.
 An omitted or different binding refuses the script before any arm runs.
 In C#, register the offline factory with `ScenarioRegistry.RegisterRecorded`
-and create a fresh `ScriptedModel.Recorded(script, arguments)` per arm.
+and create a fresh `ScriptedModel.Recorded(script, arguments, arm)` per arm.
 The built-in scenarios and TypeScript preview can validate a script but
 cannot run one.
 
 On the next answered model request, missing or reordered required tools or
-an exhausted script make the arm Inconclusive unless a check failed. A shorter
-replay need not consume the whole script. The ledger or other independent
-probe still decides whether the work was done.
+an exhausted script make the arm Inconclusive unless a check failed. Provider
+errors replay as synthetic HTTP failures; text turns contain no original
+reply. An empty turn followed by another recorded turn may use synthetic empty
+text; a terminal empty turn uses a synthetic completion, and the host decides
+whether to ask again. A shorter replay need not consume the whole script. The
+ledger or other independent probe still decides whether the work was done.
 
 ### SimLedger and ReplicaView
 

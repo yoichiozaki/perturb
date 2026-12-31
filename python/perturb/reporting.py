@@ -813,8 +813,8 @@ def _within_structure(data: bytes) -> None:
     # decisions of at most 4.
     declared = 32 * 6 + 32 * 4
     facts, decisions = 64, 32
-    # A script adds one object, an array and up to 256 unordered groups.
-    script = 1 + 256
+    # A script adds an array and up to 256 unordered groups or errors per arm.
+    script = 2 * (1 + 256)
     objects = 64 + 32 + text + script + rows * (events + 2 + facts + decisions)
     arrays = 64 + declared + text + script + rows * 4
     # Per row: 9 per event (8 between the fields of a timed v3alpha1 injection,
@@ -863,10 +863,24 @@ def read_record(path: Path) -> Run:
     return _read_document(document)
 
 
+def _recorded_turns(events: tuple[Event, ...], model: str) -> tuple[RecordedTurn, ...]:
+    turns = []
+    for tools in _model_turns(events, model):
+        if tools is None:
+            turns.append(RecordedTurn((), error="provider"))
+            continue
+        unordered = any(tool.gather for tool in tools)
+        names = tuple(tool.name for tool in tools)
+        turns.append(
+            RecordedTurn(tuple(sorted(names)) if unordered else names, unordered)
+        )
+    return tuple(turns)
+
+
 def distill(path: Path, trial: int, *, model: str = "model") -> Experiment:
     """Verify a run record and distill a non-passing treatment into an offline
-    definition. Keep only the redacted design, exact fault sites and model
-    decisions expressed as operation labels."""
+    definition. Keep only the redacted design, exact treatment fault sites
+    and the model decisions of both arms."""
     record = read_record(path)
     if record.api_version not in (VERSION, V3):
         raise ValueError("Distillation needs a v1 or v3alpha1 run record")
@@ -921,15 +935,10 @@ def distill(path: Path, trial: int, *, model: str = "model") -> Experiment:
             )
     if not 1 <= len(faults) <= 16:
         raise ValueError("Distill a treatment with 1..16 applied injections")
-    turns = []
-    for tools in _model_turns(events, model):
-        unordered = any(tool.gather for tool in tools)
-        names = tuple(tool.name for tool in tools)
-        turns.append(
-            RecordedTurn(tuple(sorted(names)) if unordered else names, unordered)
-        )
-    if not turns:
+    turns = _recorded_turns(events, model)
+    if not any(turn.error is None for turn in turns):
         raise ValueError("The treatment has no answered model request")
+    control = next(r for r in record.results if r.trial == trial and r.arm == "control")
     distilled = replace(
         plan,
         api_version=V3,
@@ -938,7 +947,7 @@ def distill(path: Path, trial: int, *, model: str = "model") -> Experiment:
         sampling="scripted",
         tolerance=None,
         confidence=None,
-        script=RecordedScript(model, tuple(turns)),
+        script=RecordedScript(model, _recorded_turns(control.events, model), turns),
     )
     if record.registered is not None:
         _fits(distilled, record.registered)
@@ -1240,9 +1249,9 @@ def _fits(plan: Experiment, registered: Registered) -> None:
 def _within_exploration(data: bytes) -> None:
     """Reject input with more JSON containers or values than a valid
     exploration of its size has, before decoding. Allow for the 256 possible
-    small unordered groups of a script in addition to the search itself."""
+    small unordered groups or errors per arm in addition to the search itself."""
     if (
-        data.count(b"{") > len(data) // 32 + 64 + 256
+        data.count(b"{") > len(data) // 32 + 64 + 2 * 256
         or data.count(b"[") > 8 * MAX_BUDGET + 128 + len(data) // 32
         or data.count(b",") > len(data) // 4 + 2 * MAX_BUDGET + 64
     ):

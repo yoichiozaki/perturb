@@ -321,9 +321,9 @@ def _caught(verify, caught):
     return result if caught(result) else verify()
 
 
-# Distillation (#86): accept only a v3 script of registered operations, keep
-# the selected treatment's exact sites and turn boundaries, and never pass
-# divergence, even when reading a forged record.
+# Distillation (#86): keep each arm's decisions and the treatment's exact
+# fault sites. A provider error consumes a turn and counts as an invocation.
+# Divergence must never pass, even when reading a forged record.
 DISTILL_PYTHON = [
     (
         "model.py",
@@ -337,9 +337,9 @@ DISTILL_PYTHON = [
     ),
     (
         "model.py",
-        "*(tool for turn in self.script.turns for tool in turn.tools),\n"
+        "*(tool for turn in turns for tool in turn.tools),\n"
         "            ):\n                if operation not in operations:",
-        "*(tool for turn in self.script.turns for tool in turn.tools),\n"
+        "*(tool for turn in turns for tool in turn.tools),\n"
         "            ):\n                if operation in operations:",
     ),
     (
@@ -359,6 +359,17 @@ DISTILL_PYTHON = [
     ),
     (
         "reporting.py",
+        "counts[key] = counts.get(key, 0) + 1",
+        "counts[key] = counts.get(key, 0) + "
+        'int(event.seq == len(events) or events[event.seq].name != "provider_error")',
+    ),
+    (
+        "reporting.py",
+        'turns.append(RecordedTurn((), error="provider"))',
+        "turns.append(RecordedTurn(()))",
+    ),
+    (
+        "reporting.py",
         "    if not 1 <= len(faults) <= 16:",
         "    if 1 <= len(faults) <= 16:",
     ),
@@ -369,22 +380,35 @@ DISTILL_PYTHON = [
     ),
     (
         "reporting.py",
-        'if not turns:\n        raise ValueError("The treatment has no answered model request")',
-        'if turns:\n        raise ValueError("The treatment has no answered model request")',
+        "if not any(turn.error is None for turn in turns):",
+        "if any(turn.error is None for turn in turns):",
     ),
     (
         "reporting.py",
         "trials=1,\n        faults=tuple(faults),",
         "trials=plan.trials,\n        faults=tuple(faults),",
     ),
-    ("engine.py", "if request not in ended and not any(", "if not any("),
+    ("engine.py", "if request in ended:", "if False:"),
     (
         "engine.py",
         'e.name == "provider_error" for e in following',
         'e.name == "provider_error-" for e in following',
     ),
-    ("engine.py", "if len(turns) > len(script.turns):", "if False:"),
-    ("engine.py", "enumerate(turns[:-1])", "enumerate(turns)"),
+    (
+        "engine.py",
+        "recorded = script.treatment if treatment else script.control",
+        "recorded = script.control",
+    ),
+    (
+        "engine.py",
+        "if len(turns) > len(recorded):\n        return True",
+        "if len(turns) > len(recorded):\n        return False",
+    ),
+    (
+        "engine.py",
+        "if tools is None or index + 1 == len(turns):",
+        "if tools is None:",
+    ),
     (
         "engine.py",
         "elif not all(name in actual for name in expected.tools):",
@@ -392,7 +416,7 @@ DISTILL_PYTHON = [
     ),
     (
         "engine.py",
-        "if plan.script is not None and _diverged(plan.script, events):",
+        "if plan.script is not None and _diverged(plan.script, events, treatment):",
         "if False:",
     ),
     (
@@ -407,8 +431,8 @@ DISTILL_PYTHON = [
     ),
     (
         "adapters/scripted.py",
-        "turns = iter(script.turns)",
-        "turns = iter(script.turns[1:])",
+        'turns = iter(script.control if arm == "control" else script.treatment)',
+        'turns = iter((script.control if arm == "control" else script.treatment)[1:])',
     ),
     (
         "adapters/scripted.py",
@@ -4639,7 +4663,7 @@ DISTILL_DOTNET = [
     ),
     (
         "ScenarioRegistry.cs",
-        "script.Turns.SelectMany(t => t.Tools).Prepend(script.Operation)",
+        "script.Control.Concat(script.Treatment).SelectMany(t => t.Tools).Prepend(script.Operation)",
         "new[] { script.Operation }",
     ),
     (
@@ -4652,8 +4676,23 @@ DISTILL_DOTNET = [
         " || Runner.RuleIssues(plan, row.Events).Any()",
         "",
     ),
-    ("Distillation.cs", "if (script.Turns.Count == 0)", "if (script.Turns.Count < 0)"),
+    (
+        "Distillation.cs",
+        "if (script.Treatment.All(t => t.ProviderError))",
+        "if (script.Treatment.Count == 0)",
+    ),
     ("Distillation.cs", "Invocation: ordinal[source]", "Invocation: 1"),
+    (
+        "Distillation.cs",
+        "invocations.GetValueOrDefault(site) + 1;",
+        "invocations.GetValueOrDefault(site) + "
+        '(e.Seq < row.Events.Count && row.Events[e.Seq].Name == "provider_error" ? 0 : 1);',
+    ),
+    (
+        "Distillation.cs",
+        "yield return new RecordedTurn([], false) { ProviderError = true };",
+        "yield return new RecordedTurn([], false);",
+    ),
     (
         "Distillation.cs",
         'if (faults.Count == 16) throw new FormatException("A definition can hold at most 16 applied faults.");',
@@ -4671,10 +4710,11 @@ DISTILL_DOTNET = [
         "answered = !stopped.Contains(-1);",
     ),
     ("RecordedScript.cs", 'e.Name == "provider_error"', 'e.Name == "provider_error-"'),
+    ("RecordedScript.cs", '"treatment" => Treatment,', '"treatment" => Control,'),
     (
         "RecordedScript.cs",
-        "if (index >= Turns.Count) return true;",
-        "if (index >= Turns.Count) return false;",
+        "if (index >= turns.Count) return true;",
+        "if (index >= turns.Count) return false;",
     ),
     (
         "RecordedScript.cs",
@@ -4683,7 +4723,7 @@ DISTILL_DOTNET = [
     ),
     (
         "Runner.cs",
-        'if (experiment.Script?.Diverged(observation.Events) == true) issues.Add("diverged");',
+        'if (experiment.Script?.Diverged(observation.Arm, observation.Events) == true) issues.Add("diverged");',
         "",
     ),
     (
@@ -4693,7 +4733,7 @@ DISTILL_DOTNET = [
     ),
     (
         "Run.cs",
-        "if (plan.Script?.Diverged(row.Events) == true)",
+        "if (plan.Script?.Diverged(row.Arm, row.Events) == true)",
         'if (row.Issues.Contains("diverged"))',
     ),
     (
@@ -7811,14 +7851,24 @@ DISTILL_TYPESCRIPT = [
     ("reader.ts", "invocation: invocations.get(call.seq)", "invocation: 1"),
     (
         "reader.ts",
+        "counts.set(key, n);",
+        'counts.set(key, row.events[event.seq]?.name === "provider_error" ? n - 1 : n);',
+    ),
+    (
+        "reader.ts",
+        'if (tools === null) return { error: "provider" };',
+        "if (tools === null) return [];",
+    ),
+    (
+        "reader.ts",
         'if (faults.length === 16) refuse("Distill a treatment with 1..16 applied injections");',
         "if (faults.length === 16) break;",
     ),
     ("reader.ts", "tools.some((e) => e.gather)", "tools.some(() => false)"),
     (
         "reader.ts",
-        '  if (turns.length === 0) refuse("The treatment has no answered model request");',
-        "",
+        'if (treatment.every((turn) => "error" in turn))',
+        "if (treatment.length === 0)",
     ),
     (
         "reader.ts",
@@ -7835,8 +7885,17 @@ DISTILL_TYPESCRIPT = [
         'event.name === "provider_error"',
         'event.name === "provider_error-"',
     ),
-    ("engine.ts", "if (turns.length > script.turns.length) return true;", ""),
-    ("engine.ts", "i + 1 < turns.length; i += 1", "i < turns.length; i += 1"),
+    (
+        "engine.ts",
+        'const recorded = script[treatment ? "treatment" : "control"];',
+        'const recorded = script[treatment && false ? "treatment" : "control"];',
+    ),
+    (
+        "engine.ts",
+        "if (turns.length > recorded.length) return true;",
+        "if (turns.length > recorded.length) return false;",
+    ),
+    ("engine.ts", "if (i + 1 === turns.length) break;", ""),
     (
         "engine.ts",
         "if (matched !== names.length) return true;",
@@ -7844,8 +7903,8 @@ DISTILL_TYPESCRIPT = [
     ),
     (
         "engine.ts",
-        "const mismatch = plan.script !== null && diverged(plan.script, events);",
-        "const mismatch = plan.script !== null && diverged(plan.script, events) && false;",
+        "const mismatch = plan.script !== null && diverged(plan.script, events, options.treatment);",
+        "const mismatch = plan.script !== null && diverged(plan.script, events, options.treatment) && false;",
     ),
     (
         "engine.ts",

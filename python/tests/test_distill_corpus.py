@@ -119,7 +119,7 @@ def test_dotnet_trial_three_contains_the_double_refund_trace():
     ]
 
 
-def test_distill_v1_owns_the_injections_and_keeps_only_the_answers(
+def test_distill_v1_owns_the_injections_and_keeps_each_arms_decisions(
     tmp_path, monkeypatch
 ):
     source = ROOT / VECTOR["record"]
@@ -158,21 +158,21 @@ def test_all_prespecified_failures_keep_two_refund_requests():
     for source in json.loads(CORPUS.read_bytes())["records"]:
         for trial in source["trials"]:
             plan = distill(ROOT / source["path"], trial)
-            tools = [name for turn in plan.script.turns for name in turn.tools]
-            assert tools.count("issue_refund") == 2
+            for turns, count in ((plan.script.control, 1), (plan.script.treatment, 2)):
+                tools = [name for turn in turns for name in turn.tools]
+                assert tools.count("issue_refund") == count
 
 
-def test_provider_error_is_not_a_turn_but_still_counts_as_an_invocation():
-    source = json.loads(CORPUS.read_bytes())["records"][1]
-    plan = distill(ROOT / source["path"], 10)
+def test_provider_error_and_intermediate_text_are_distinct_turns():
+    source = ROOT / VECTOR["providerErrorRecord"]
+    plan = distill(source, VECTOR["providerErrorTrial"])
     assert [f.invocation for f in plan.faults] == [4, 5, 6]
     # The first model request left a provider_error note. The tool-free
     # answer after the three injections did not; it is a distinct decision.
-    assert plan.script.document()["turns"] == [
+    assert plan.script.document() == VECTOR["providerErrorScript"]
+    assert distill(source, 12).script.document()["control"] == [
         ["lookup_order", "refund_status"],
-        ["issue_refund"],
-        [],
-        ["lookup_order"],
+        {"error": "provider"},
         ["issue_refund"],
         [],
     ]

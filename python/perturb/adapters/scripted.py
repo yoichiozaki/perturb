@@ -13,10 +13,12 @@ from __future__ import annotations
 import importlib
 import json
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from ..model import RecordedScript
+from ._wire import _MODEL_ATTEMPT
 
 
 @dataclass(frozen=True)
@@ -279,28 +281,76 @@ class ScriptedModel:
         }
 
 
+class _ProviderError(Exception):
+    """A recorded provider failure instead of a successful model answer."""
+
+
 class RecordedModel(ScriptedModel):
     """One offline transport per arm. Only the tool name reaches ``arguments``;
     no prompt, tool output or conversation is kept. After the last answer,
-    return synthetic text so the engine can judge divergence from the trace."""
+    return synthetic text so the engine can judge divergence from the trace.
+    An SDK retry repeats a provider error unless the host records the retry
+    as a separate model invocation through ``FaultTransport``."""
 
     def __init__(
         self,
         script: RecordedScript,
         arguments: Callable[[str], Mapping[str, object]],
+        *,
+        arm: Literal["control", "treatment"],
     ) -> None:
         if not isinstance(script, RecordedScript) or not callable(arguments):
             raise TypeError("Pass a RecordedScript and a synthetic argument builder")
-        turns = iter(script.turns)
+        if arm not in ("control", "treatment"):
+            raise ValueError("A recorded model needs a control or treatment arm")
+        turns = iter(script.control if arm == "control" else script.treatment)
+        pending = next(turns, None)
 
         def answer(_: Turn) -> tuple[ToolCall, ...] | str:
-            turn = next(turns, None)
-            if turn is None or not turn.tools:
+            nonlocal pending
+            if pending is None:
                 return "Done."
+            turn, pending = pending, next(turns, None)
+            if turn.error is not None:
+                raise _ProviderError
+            if not turn.tools:
+                # Leave continuation to the host. Only the final text turn
+                # stands for a delivered reply rather than silence.
+                return "" if pending is not None else "Done."
             return tuple(ToolCall(name, arguments(name)) for name in turn.tools)
 
         super().__init__(answer)
         self._offset = 0
+        self._failed: ContextVar[int | None] = ContextVar(
+            "recorded_failure", default=None
+        )
+
+    async def handle_async_request(self, request: Any) -> Any:
+        # The SDK resets this counter on each new request. A host that
+        # instruments HTTP also supplies a distinct attempt per retry.
+        retry = getattr(request, "headers", {}).get("x-stainless-retry-count", "0")
+        attempt = _MODEL_ATTEMPT.get() or 0
+        if self._failed.get() == attempt and retry != "0":
+            self.requests += 1
+        else:
+            if self._failed.get() is not None:
+                self._failed.set(None)
+            try:
+                return await super().handle_async_request(request)
+            except _ProviderError:
+                self._failed.set(attempt)
+        return _library(request).Response(
+            503,
+            headers={"retry-after": "0", "retry-after-ms": "1"},
+            json={
+                "error": {
+                    "message": "Recorded provider error",
+                    "type": "server_error",
+                    "code": "503",
+                }
+            },
+            request=request,
+        )
 
     async def _request_body(self, request: Any) -> Mapping[str, Any]:
         # A recorded decision does not need the prompt or the conversation.

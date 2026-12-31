@@ -1187,22 +1187,28 @@ function profileCase(
   return new ProfileCase(name, value);
 }
 
-/** Tool decisions only; an empty array requests a final text answer. */
-export type RecordedTurn = readonly string[] | { readonly unordered: readonly string[] };
+/** An empty array is a text answer. A provider failure carries no response payload. */
+export type RecordedTurn =
+  | readonly string[]
+  | { readonly unordered: readonly string[] }
+  | { readonly error: "provider" };
 
 export interface RecordedScript {
   readonly operation: string;
-  readonly turns: readonly RecordedTurn[];
+  readonly control: readonly RecordedTurn[];
+  readonly treatment: readonly RecordedTurn[];
 }
 
-function recordedScript(value: unknown): RecordedScript {
-  const obj = fields(value, "operation turns");
-  const raw = obj["turns"];
-  if (!Array.isArray(raw) || raw.length > 256) refuse("A script has at most 256 recorded turns");
-  const turns = Array.from(raw, (turn): RecordedTurn => {
+function recordedTurns(raw: unknown): RecordedTurn[] {
+  if (!Array.isArray(raw) || raw.length > 256) refuse("Each arm has at most 256 recorded turns");
+  return Array.from(raw, (turn): RecordedTurn => {
     if (Array.isArray(turn)) {
       if (turn.length > 16) refuse("A recorded turn has at most 16 tools");
       return Array.from(turn, label);
+    }
+    if (isObject(turn) && has(turn, "error")) {
+      if (fields(turn, "error")["error"] !== "provider") refuse("A recorded error must be provider");
+      return { error: "provider" };
     }
     const group = fields(turn, "unordered");
     const unordered = Array.from(items(group["unordered"], 16), label);
@@ -1211,7 +1217,15 @@ function recordedScript(value: unknown): RecordedScript {
     }
     return { unordered };
   });
-  return { operation: label(obj["operation"]), turns };
+}
+
+function recordedScript(value: unknown): RecordedScript {
+  const obj = fields(value, "operation control treatment");
+  return {
+    operation: label(obj["operation"]),
+    control: recordedTurns(obj["control"]),
+    treatment: recordedTurns(obj["treatment"]),
+  };
 }
 
 export interface ValidateOptions {
@@ -1548,7 +1562,9 @@ export class Experiment {
       }
     }
     if (this.script !== null) {
-      const tools = this.script.turns.flatMap((turn) => "unordered" in turn ? turn.unordered : turn);
+      const tools = [...this.script.control, ...this.script.treatment].flatMap((turn) =>
+        "error" in turn ? [] : "unordered" in turn ? turn.unordered : turn,
+      );
       for (const name of [this.script.operation, ...tools]) {
         if (!operations.has(name)) refuse(`Script names '${name}'; register that operation before running`);
       }

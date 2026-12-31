@@ -342,7 +342,7 @@ public sealed partial class Runner
             else if (!passed.Value) issues.Add($"check-{i + 1}");
         }
         if (observation.Arm == "treatment") issues.AddRange(RuleIssues(experiment, observation.Events));
-        if (experiment.Script?.Diverged(observation.Events) == true) issues.Add("diverged");
+        if (experiment.Script?.Diverged(observation.Arm, observation.Events) == true) issues.Add("diverged");
         string outcome = issues.Any(i => i.StartsWith("check-", StringComparison.Ordinal)) ? "Failed"
             : issues.Any(i => i == "diverged" || i.StartsWith("missing-", StringComparison.Ordinal)) ? "Inconclusive"
             : issues.Count > 0 ? "Not Exercised" : "Passed";
