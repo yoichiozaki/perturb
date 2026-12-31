@@ -1016,12 +1016,13 @@ public sealed class AdapterTests
         // nothing and does not throw (ADR 0072). The disposal races the end of the arm, so ten arms must hold the body
         // when their deadline comes. On a loaded runner a deadline can pass before the response arrives, or the
         // control's before it ends, and the runner ends a run at an aborted control, so that no treatment runs; such an
-        // attempt never holds a body, does not count and another runs. Python and TypeScript end the arm before they cancel it, as the leftover body of
-        // ACutIsAppliedOnlyWhenTheClientReadsUpToIt shows.
+        // attempt never holds a body, does not count and another runs. Python and TypeScript end the arm before they
+        // cancel it, as the leftover body of ACutIsAppliedOnlyWhenTheClientReadsUpToIt shows.
         int reached = 0;
         for (int attempt = 0; attempt < 50 && reached < 10; attempt++)
         {
             var held = false;
+            Exception? thrown = null;
             var disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var registry = new ScenarioRegistry();
             registry.Register("adapters", new Dictionary<string, OperationKind> { ["model"] = OperationKind.Call },
@@ -1031,12 +1032,17 @@ public sealed class AdapterTests
                     if (trial.Arm == "treatment")
                     {
                         Volatile.Write(ref held, true);
-                        using var registration = ct.Register(() =>
+                        // The arm waits for the disposal itself. Awaiting a delay on the token instead would let the
+                        // delay's callback, which the token runs first, resume the arm and remove this registration
+                        // before it ran.
+                        ct.Register(() =>
                         {
-                            response.Dispose();
-                            disposed.TrySetResult();
+                            try { response.Dispose(); }
+                            catch (Exception error) { thrown = error; }
+                            finally { disposed.TrySetResult(); }
                         });
-                        await Task.Delay(Timeout.Infinite, ct);
+                        await disposed.Task;
+                        ct.ThrowIfCancellationRequested();
                     }
                     return new Dictionary<string, int> { ["done"] = 1 };
                 }));
@@ -1045,8 +1051,9 @@ public sealed class AdapterTests
                 customFaults: FaultHttpHandler.Faults.Keys.ToHashSet(), apiVersion: Experiment.V3);
             var run = await new Runner(registry, FaultHttpHandler.Faults).RunAsync(plan);
             if (!Volatile.Read(ref held)) continue;
-            // A held body's token is cancelled at the deadline, so its disposal comes, if on the timer's thread.
+            // A held body's token is cancelled at the deadline, so its disposal comes, if on another thread.
             await disposed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Null(thrown);
             reached++;
             var treated = run.Results[1];
             Assert.Equal(["unknown"], treated.Events.Where(e => e.Kind == "inject").Select(e => e.Exposure));
