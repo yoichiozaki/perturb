@@ -1014,33 +1014,27 @@ public sealed class AdapterTests
     {
         // At its deadline the arm cancels its token before it ends, and a body disposed as the token cancels reports
         // nothing and does not throw (ADR 0072). The disposal races the end of the arm, so ten arms must hold the body
-        // when their deadline comes. On a loaded runner the deadline can pass before the response arrives; that arm
-        // never holds a body, so it does not count and another runs. Python and TypeScript end the arm before they
-        // cancel it, as the leftover body of ACutIsAppliedOnlyWhenTheClientReadsUpToIt shows.
+        // when their deadline comes. On a loaded runner a deadline can pass before the response arrives, or the
+        // control's before it ends, so that no treatment runs; such an attempt never holds a body, does not count and
+        // another runs. Python and TypeScript end the arm before they cancel it, as the leftover body of
+        // ACutIsAppliedOnlyWhenTheClientReadsUpToIt shows.
         int reached = 0;
         for (int attempt = 0; attempt < 50 && reached < 10; attempt++)
         {
-            var disposed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var held = false;
+            var disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var registry = new ScenarioRegistry();
             registry.Register("adapters", new Dictionary<string, OperationKind> { ["model"] = OperationKind.Call },
                 _ => new Lambda(async (trial, ct) =>
                 {
-                    HttpResponseMessage response;
-                    try
-                    {
-                        response = await SendCut(trial, ct);
-                    }
-                    catch (OperationCanceledException) when (trial.Arm == "treatment")
-                    {
-                        disposed.TrySetResult(false);
-                        throw;
-                    }
+                    var response = await SendCut(trial, ct);
                     if (trial.Arm == "treatment")
                     {
+                        Volatile.Write(ref held, true);
                         using var registration = ct.Register(() =>
                         {
                             response.Dispose();
-                            disposed.TrySetResult(true);
+                            disposed.TrySetResult();
                         });
                         await Task.Delay(Timeout.Infinite, ct);
                     }
@@ -1050,7 +1044,9 @@ public sealed class AdapterTests
                 [new Fault("model", "cut")], [new Check("min", "done", 1)], deadlineMs: 200,
                 customFaults: FaultHttpHandler.Faults.Keys.ToHashSet(), apiVersion: Experiment.V3);
             var run = await new Runner(registry, FaultHttpHandler.Faults).RunAsync(plan);
-            if (!await disposed.Task.WaitAsync(TimeSpan.FromSeconds(10))) continue;
+            if (!Volatile.Read(ref held)) continue;
+            // A held body's token is cancelled at the deadline, so its disposal comes, if on the timer's thread.
+            await disposed.Task.WaitAsync(TimeSpan.FromSeconds(10));
             reached++;
             var treated = run.Results[1];
             Assert.Equal(["unknown"], treated.Events.Where(e => e.Kind == "inject").Select(e => e.Exposure));
