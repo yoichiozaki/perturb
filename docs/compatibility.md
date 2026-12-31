@@ -560,8 +560,15 @@ A `perturb.dev/v3alpha1` run record and exploration now have one byte representa
 - **Schemas.** The order of `properties` in `spec/experiment.schema.json` and `spec/run.schema.json` changed to state the field order. JSON Schema gives that order no meaning, so what they accept is the same.
 - **Numbers.** Rates and intervals in the derived `v3alpha1` files use ECMAScript's form (`1`, `1e-7`), where they used Python's (`1.0`, `1e-07`); every number in a run or an exploration is an integer. Printed lines and files derived from `v1` records keep Python's form.
 
-## Migrating from 0.1.0
+### SARIF logs (1.21.0)
 
+`run`, `report`, `compare`, `explore` and `compare-search` take `--sarif`, and the writers an optional SARIF path ([ADR 0082](adr/0082-sarif.md), [#96](https://github.com/yoichiozaki/perturb/issues/96)). Definitions, records and readers keep their shape, and a command without the flag writes the files it wrote before.
+
+- **Output folders.** Every writer removes a `report.sarif`, `explore.sarif` or `changes.sarif` it does not write, as it removes `comparison.json`, so a file of that name kept in an output folder goes with the next report.
+- **API.** Python `report`, `report_exploration` and `report_search_comparison` gain the keyword `sarif`; C# `Reports.Write`, `WriteExploration` and `WriteSearchComparison` gain overloads that take `string? sarif`; TypeScript `report`, `reportExploration` and `reportSearchComparison` gain an optional `SarifOptions`. Existing calls compile and behave as before.
+- **Usage.** The usage text lists `[--sarif]` and a paragraph on it, in the three command lines.
+
+## Migrating from 0.1.0
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.
 2. To move a definition to v1, change `apiVersion` to `perturb.dev/v1`. Add `deadline_ms` if an arm can take more than five minutes.
 3. Old records stay valid evidence. `replay`, `report` and `compare` read them, and re-emitting a record keeps its original version, because relabelling would alter evidence.
