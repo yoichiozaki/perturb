@@ -1,0 +1,10 @@
+{
+  "apiVersion": "perturb.dev/v1",
+  "name": "fallback-v1",
+  "target": "retrieval",
+  "hypothesis": "Judged only by the cap the employee is told, the stale archive does no harm, because last year's revision states the same cap.",
+  "trials": 1,
+  "seed": 1,
+  "faults": [{"kind":"replace","operation":"archive","invocation":1,"value":"expired"}],
+  "checks": [{"kind":"min","metric":"cap","limit":5000}, {"kind":"max","metric":"cap","limit":5000}]
+}
