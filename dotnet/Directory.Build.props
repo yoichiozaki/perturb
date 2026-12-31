@@ -8,5 +8,11 @@
     <Authors>Perturb contributors</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageTags>chaos-engineering;fault-injection;ai-agents;resilience;testing</PackageTags>
+    <!-- Reproducible packages (#41): every file of a .nupkg carries one fixed time unless DeterministicTimestamp or
+         SOURCE_DATE_EPOCH names another, and a Release build in a git checkout writes the checkout's path as /_/ in
+         the assembly and its symbols, so one commit packs to the same bytes in any checkout with the same SDK. A copy
+         without .git, as the mutation tests make, builds as before. -->
+    <DeterministicTimestamp Condition="'$(DeterministicTimestamp)' == '' and '$(SOURCE_DATE_EPOCH)' == ''">946684800</DeterministicTimestamp>
+    <ContinuousIntegrationBuild Condition="'$(ContinuousIntegrationBuild)' == '' and '$(Configuration)' == 'Release' and Exists('$(MSBuildThisFileDirectory)../.git')">true</ContinuousIntegrationBuild>
   </PropertyGroup>
 </Project>
