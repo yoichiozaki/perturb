@@ -734,11 +734,20 @@ export function exitCode(result: { readonly verdict: Verdict }): number {
   return { passed: 0, violation: 1, incomplete: 3 }[result.verdict];
 }
 
+/** Where a writer's SARIF log locates its results (ADR 0082); without sarif it writes none. */
+export interface SarifOptions {
+  /** The path the command line was given, as the artifact of every result. */
+  readonly sarif?: string;
+}
+
 /**
  * Files a writer removes when its own set lacks them, so a folder reused for
  * another kind of output keeps no stale comparison.
  */
 const DERIVED = ["comparison.json", "pool.json", "changes.json", "changes.xml", "changes.html"];
+
+/** The SARIF logs, which a writer writes only when asked and removes otherwise (ADR 0082). */
+const SARIF_LOGS = ["report.sarif", "explore.sarif", "changes.sarif"];
 
 const PLACEHOLDER = "__PERTURB_DATA__";
 
@@ -825,7 +834,7 @@ function publish(directory: string, outputs: ReadonlyMap<string, string>, remove
       writeFileSync(temporary, content.replaceAll("\n", EOL), "utf8");
       staged.push([temporary, join(directory, name)]);
     }
-    for (const derived of DERIVED) {
+    for (const derived of [...DERIVED, ...SARIF_LOGS]) {
       if (!outputs.has(derived)) rmSync(join(directory, derived), { force: true });
     }
     for (const [temporary, final] of staged) renameSync(temporary, final);
@@ -970,11 +979,17 @@ export function reportSemantic(directory: string, outputs: Map<string, string>, 
 
 /**
  * Write report.html, junit.xml, stats.json, run.json and, with before,
- * comparison.json. Each file is replaced whole; a stale comparison or pool is
- * removed. A folder that holds an exploration or a semantic run is refused
- * rather than mixed.
+ * comparison.json, and with options.sarif, report.sarif with each result
+ * located at that path. Each file is replaced whole; a stale comparison, pool
+ * or SARIF log is removed. A folder that holds an exploration or a semantic
+ * run is refused rather than mixed.
  */
-export function report(after: Run, directory: string, before: Run | null = null): void {
+export function report(
+  after: Run,
+  directory: string,
+  before: Run | null = null,
+  options: SarifOptions = {},
+): void {
   const change = before === null ? null : comparison(before, after);
   claim(directory, "report");
   mkdirSync(directory, { recursive: true });
@@ -994,6 +1009,7 @@ export function report(after: Run, directory: string, before: Run | null = null)
     ["stats.json", statisticsJson(statistics(after), "indented")],
   ]);
   if (change !== null) outputs.set("comparison.json", comparisonJson(change, "indented"));
+  if (options.sarif !== undefined) outputs.set("report.sarif", sarif(runSarif(after), options.sarif));
   // The record goes last: it is the evidence the other files are derived from.
   outputs.set("run.json", pythonJson(document, "compact"));
   publish(directory, outputs);
@@ -1046,9 +1062,10 @@ function findingJson(plan: Experiment, number: number): string {
  * earlier exploration are removed. A folder that holds a run record, a pool or
  * a semantic search is refused rather than mixed, and a finding that run could
  * not read is refused before anything is written. A perturb.dev/v3alpha1
- * explore.json is compact (#62).
+ * explore.json is compact (#62). With options.sarif, explore.sarif states the
+ * same with each result located at that path.
  */
-export function reportExploration(exploration: Exploration, directory: string): void {
+export function reportExploration(exploration: Exploration, directory: string, options: SarifOptions = {}): void {
   claim(directory, "exploration");
   const page = template("explore.html");
   const outputs = new Map(exploration.findings.map((plan, n) => [`finding-${n + 1}.json`, findingJson(plan, n + 1)]));
@@ -1057,6 +1074,7 @@ export function reportExploration(exploration: Exploration, directory: string): 
   const compact = pythonJson(document, "compact");
   outputs.set("explore.html", page.replace(PLACEHOLDER, () => compact.replaceAll("<", "\\u003c")));
   outputs.set("junit.xml", explorationJunit(exploration));
+  if (options.sarif !== undefined) outputs.set("explore.sarif", sarif(explorationSarif(exploration), options.sarif));
   outputs.set("explore.json", exploration.design.apiVersion === V3 ? compact : pythonJson(document, "indented"));
   const stale = readdirSync(directory)
     .filter((name) => /^finding-[0-9]+\.json$/.test(name) && !outputs.has(name))
@@ -1712,6 +1730,46 @@ function place(call: LostCall): string {
   return `${call.operation} #${String(call.invocation)} by ${call.agent}${after}`;
 }
 
+/**
+ * Each finding and lost call of a search comparison: its class and the line
+ * the command lines print for it, in their order.
+ */
+function searchEntries(change: SearchComparison): [string, string][] {
+  const entries: [string, string][] = [];
+  for (const c of change.new) {
+    entries.push(["new", `new finding-${c.finding}: ${trigger(c.faults)} (before: ${c.before}): ${c.issues.join(" ")}`]);
+  }
+  for (const c of change.persisting) {
+    entries.push(["persisting", `persisting finding-${c.finding}: ${trigger(c.faults)}: ${c.issues.join(" ")}`]);
+  }
+  for (const c of change.moved) {
+    const earlier = c.earlier as { finding: number; faults: readonly JsonObject[] };
+    entries.push([
+      "moved",
+      `moved finding-${c.finding}: ${trigger(c.faults)} ` +
+        `(from finding-${earlier.finding}: ${trigger(earlier.faults)}): ${c.issues.join(" ")}`,
+    ]);
+  }
+  for (const c of change.masked) {
+    entries.push([
+      "masked",
+      `masked finding-${c.finding}: ${trigger(c.faults)} (by ${by(c)} before): ${c.issues.join(" ")}`,
+    ]);
+  }
+  for (const c of change.unsearched) {
+    entries.push([
+      "unsearched",
+      `unsearched finding-${c.finding}: ${trigger(c.faults)} (before: ${c.before}): ${c.issues.join(" ")}`,
+    ]);
+  }
+  for (const c of change.fixed) entries.push(["fixed", `fixed: ${trigger(c.faults)} (finding-${c.finding} before)`]);
+  for (const c of change.unresolved) entries.push(["unresolved", `unresolved: ${trigger(c.faults)} (after: ${c.after})`]);
+  for (const call of change.lost) {
+    entries.push(["lost", `lost: ${place(call)} (made in only ${plural(call.trials, "later trial", "later trials")})`]);
+  }
+  return entries;
+}
+
 /** A search comparison in a few lines, as the command lines print it. */
 export function searchLines(change: SearchComparison): string[] {
   const lines = [
@@ -1720,32 +1778,7 @@ export function searchLines(change: SearchComparison): string[] {
       `${change.moved.length} moved, ${change.masked.length} masked, ${change.unsearched.length} unsearched, ` +
       `${change.fixed.length} fixed, ${change.unresolved.length} unresolved, ${change.lost.length} lost`,
   ];
-  for (const c of change.new) {
-    lines.push(`  new finding-${c.finding}: ${trigger(c.faults)} (before: ${c.before}): ${c.issues.join(" ")}`);
-  }
-  for (const c of change.persisting) {
-    lines.push(`  persisting finding-${c.finding}: ${trigger(c.faults)}: ${c.issues.join(" ")}`);
-  }
-  for (const c of change.moved) {
-    const earlier = c.earlier as { finding: number; faults: readonly JsonObject[] };
-    lines.push(
-      `  moved finding-${c.finding}: ${trigger(c.faults)} ` +
-        `(from finding-${earlier.finding}: ${trigger(earlier.faults)}): ${c.issues.join(" ")}`,
-    );
-  }
-  for (const c of change.masked) {
-    lines.push(`  masked finding-${c.finding}: ${trigger(c.faults)} (by ${by(c)} before): ${c.issues.join(" ")}`);
-  }
-  for (const c of change.unsearched) {
-    lines.push(
-      `  unsearched finding-${c.finding}: ${trigger(c.faults)} (before: ${c.before}): ${c.issues.join(" ")}`,
-    );
-  }
-  for (const c of change.fixed) lines.push(`  fixed: ${trigger(c.faults)} (finding-${c.finding} before)`);
-  for (const c of change.unresolved) lines.push(`  unresolved: ${trigger(c.faults)} (after: ${c.after})`);
-  for (const call of change.lost) {
-    lines.push(`  lost: ${place(call)} (made in only ${plural(call.trials, "later trial", "later trials")})`);
-  }
+  for (const [, text] of searchEntries(change)) lines.push(`  ${text}`);
   for (const reason of change.reasons) lines.push(`  ${reason}`);
   lines.push(...registeredLines(change.registered));
   for (const m of change.manifest) {
@@ -1842,6 +1875,216 @@ function explorationJunit(e: Exploration): string {
   return suite(e.design.name, e.design.target, cases);
 }
 
+/** The schema every SARIF file Perturb writes names. */
+export const SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json";
+
+/**
+ * The rules of every SARIF file Perturb writes, in this order, as id, default
+ * level, short and full description (ADR 0082). The three runtimes hold the
+ * same table, so the files are byte for byte the same.
+ */
+const SARIF_RULES: readonly (readonly [string, string, string, string])[] = [
+  [
+    "violation",
+    "error",
+    "A check was violated",
+    "An arm of the run, or the control of the search, violated a check of the definition: the agent broke an " +
+      "obligation under the faults the definition injects.",
+  ],
+  [
+    "finding",
+    "error",
+    "A set of faults makes the agent violate a check",
+    "The search found a set of faults under which the agent violates a check while the control passes. " +
+      "finding-N.json beside this file is a definition that reproduces it with perturb run.",
+  ],
+  [
+    "new",
+    "error",
+    "A finding the earlier search did not have",
+    "compare-search found a finding whose fault set the earlier search ran without breaking the same checks: the " +
+      "change introduced it.",
+  ],
+  [
+    "incomplete",
+    "warning",
+    "The evidence cannot decide",
+    "An arm or a search ended without the evidence to pass or fail: a check left open, a fault that never fired " +
+      "or never applied, a stop, a deadline, an error in the host, or a search that cannot vouch for what it did " +
+      "not find.",
+  ],
+  [
+    "unsearched",
+    "warning",
+    "A finding the earlier search could not cover",
+    "compare-search found a finding whose fault set the earlier search could not cover: it has more faults than " +
+      "its depth or a kind it did not register, or the budget, a stop or an incomplete candidate ended it there.",
+  ],
+  [
+    "lost",
+    "warning",
+    "A call the later search explored no more",
+    "compare-search found a call the earlier search placed faults on that the later search made in only some of " +
+      "its arms after the same faults, so it explored it no more.",
+  ],
+  [
+    "unresolved",
+    "warning",
+    "An earlier finding the later search did not confirm fixed",
+    "compare-search found an earlier finding whose fault set the later search left incomplete, changed nothing " +
+      "with or did not run: the fix is not confirmed.",
+  ],
+  [
+    "persisting",
+    "note",
+    "A finding the earlier search had too",
+    "compare-search found a finding whose fault set broke the same checks in the earlier search: it is known and " +
+      "does not fail the comparison.",
+  ],
+  [
+    "masked",
+    "note",
+    "A finding the earlier search skipped as a superset of its findings",
+    "compare-search found a finding whose fault set the earlier search skipped because it contains earlier " +
+      "findings: it is known and does not fail the comparison.",
+  ],
+  [
+    "assurance",
+    "warning",
+    "The treatments cannot bound the failure rate",
+    "A run that declares independent sampling states whether its treatments rule out the failure rate the " +
+      "definition tolerates. A warning means too few treatments or no tolerance; a note means the arms already " +
+      "show the failure or the missing treatments.",
+  ],
+  [
+    "moved",
+    "note",
+    "A finding shifted from an earlier invocation",
+    "compare-search matched a finding to an earlier finding at shifted invocations: it is known and does not " +
+      "fail the comparison.",
+  ],
+];
+
+const SARIF_HELP = "https://github.com/yoichiozaki/perturb/blob/main/docs/guide/ci.md#sarif";
+
+/** A SARIF result before it is located: rule, level and message. */
+type SarifEntry = readonly [string, string, string];
+
+/**
+ * The SARIF artifact URI of a path as a command line was given it (ADR
+ * 0082): its segments split at / and \, without empty and . segments, joined
+ * by / after a / when the path began with a separator, with every UTF-8 byte
+ * outside A-Z a-z 0-9 - . _ ~ / percent-encoded. A path relative to the
+ * repository's root is what code scanning matches against its files.
+ */
+export function artifactUri(path: string): string {
+  const segments = path.split(/[/\\]/).filter((s) => s !== "" && s !== ".");
+  const joined = (path.startsWith("/") || path.startsWith("\\") ? "/" : "") + segments.join("/");
+  let uri = "";
+  for (const byte of Buffer.from(joined, "utf8")) {
+    const ch = String.fromCharCode(byte);
+    uri += /[A-Za-z0-9\-._~/]/.test(ch) ? ch : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
+  return uri;
+}
+
+/** A SARIF 2.1.0 log with one result per entry, each located at the first line of path. */
+function sarif(entries: readonly SarifEntry[], path: string): string {
+  const location = {
+    physicalLocation: { artifactLocation: { uri: artifactUri(path) }, region: { startLine: 1 } },
+  };
+  const index = new Map(SARIF_RULES.map(([rule], n) => [rule, n]));
+  const document = {
+    $schema: SARIF_SCHEMA,
+    version: "2.1.0",
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: "Perturb",
+            informationUri: "https://github.com/yoichiozaki/perturb",
+            rules: SARIF_RULES.map(([rule, level, short, full]) => ({
+              id: rule,
+              shortDescription: { text: short },
+              fullDescription: { text: full },
+              help: { text: `${full} See ${SARIF_HELP}.` },
+              defaultConfiguration: { level },
+            })),
+          },
+        },
+        results: entries.map(([rule, level, text]) => ({
+          ruleId: rule,
+          ruleIndex: index.get(rule) as number,
+          level,
+          message: { text },
+          locations: [location],
+        })),
+      },
+    ],
+  };
+  return pythonJson(document, "indented");
+}
+
+/**
+ * A run's SARIF results: an error for each Failed arm, a warning for each
+ * other arm that did not pass, and the assurance as a warning where it is a
+ * gate the arms cannot show and as a note where they already show it, as
+ * junit.xml has them.
+ */
+function runSarif(after: Run): SarifEntry[] {
+  const entries: SarifEntry[] = after.results
+    .filter((row) => row.outcome !== "Passed")
+    .map((row) => [
+      row.outcome === "Failed" ? "violation" : "incomplete",
+      row.outcome === "Failed" ? "error" : "warning",
+      `${after.name}: ${explain(row, after.design)}`,
+    ]);
+  const value = after.assurance;
+  if (value !== null && value.verdict !== "passed") {
+    const gate = value.reason === "no_tolerance" || value.reason === "too_few";
+    entries.push(["assurance", gate ? "warning" : "note", `${after.name}: ${assuranceText(value)}`]);
+  }
+  return entries;
+}
+
+/**
+ * An exploration's SARIF results: the search as an error when its control
+ * violated a check and as a warning when it cannot vouch for what it did not
+ * find, and an error for each finding, as junit.xml has them.
+ */
+function explorationSarif(e: Exploration): SarifEntry[] {
+  const name = e.design.name;
+  const reasons = explorationReasons(e).join("; ");
+  const entries: SarifEntry[] = [];
+  if (e.control === "violation") entries.push(["violation", "error", `${name}: ${reasons}`]);
+  else if (reasons) entries.push(["incomplete", "warning", `${name}: ${reasons}`]);
+  e.candidates
+    .filter((c) => c.verdict === "violation")
+    .forEach((c, i) => {
+      const faults = trigger(c.faults.map(exact));
+      entries.push(["finding", "error", `${name}: finding-${i + 1}.json: ${faults}: ${c.issues.join(" ")}`]);
+    });
+  return entries;
+}
+
+/**
+ * A search comparison's SARIF results: the later search as junit.xml has it,
+ * then each finding and lost call but the fixed ones at its rule's level,
+ * with the line the command lines print for it.
+ */
+function searchSarif(change: SearchComparison): SarifEntry[] {
+  const name = change.name;
+  const reasons = change.reasons.join("; ");
+  const entries: SarifEntry[] = [];
+  if (change.after.control === "violation") entries.push(["violation", "error", `${name}: ${reasons}`]);
+  else if (reasons) entries.push(["incomplete", "warning", `${name}: ${reasons}`]);
+  const levels = new Map(SARIF_RULES.map(([rule, level]) => [rule, level]));
+  for (const [kind, text] of searchEntries(change)) {
+    if (kind !== "fixed") entries.push([kind, levels.get(kind) as string, `${name}: ${text}`]);
+  }
+  return entries;
+}
+
 /** A JUnit suite of named testcases, each passed or with its tag, message and text. */
 function suite(name: string, target: string, cases: readonly [string, [string, string, string] | null][]): string {
   const tags = cases.flatMap(([, outcome]) => (outcome === null ? [] : [outcome[0]]));
@@ -1879,22 +2122,27 @@ function suite(name: string, target: string, cases: readonly [string, [string, s
 /**
  * Write changes.json, the compareSearches document, changes.xml, a JUnit
  * report in which a new finding fails, and changes.html, a standalone page
- * that states what the command lines print. A folder that holds a run record,
- * a pool or an exploration is refused rather than mixed.
+ * that states what the command lines print, and with options.sarif,
+ * changes.sarif with each result located at that path. A folder that holds a
+ * run record, a pool or an exploration is refused rather than mixed.
  */
-export function reportSearchComparison(before: Exploration, after: Exploration, directory: string): SearchComparison {
+export function reportSearchComparison(
+  before: Exploration,
+  after: Exploration,
+  directory: string,
+  options: SarifOptions = {},
+): SearchComparison {
   const change = compareSearches(before, after);
   claim(directory, "comparison");
   const page = template("changes.html");
   mkdirSync(directory, { recursive: true });
   const compact = pythonJson(change, "compact");
-  publish(
-    directory,
-    new Map([
-      ["changes.json", pythonJson(change, "indented")],
-      ["changes.xml", searchJunit(change)],
-      ["changes.html", page.replace(PLACEHOLDER, () => compact.replaceAll("<", "\\u003c"))],
-    ]),
-  );
+  const outputs = new Map([
+    ["changes.json", pythonJson(change, "indented")],
+    ["changes.xml", searchJunit(change)],
+    ["changes.html", page.replace(PLACEHOLDER, () => compact.replaceAll("<", "\\u003c"))],
+  ]);
+  if (options.sarif !== undefined) outputs.set("changes.sarif", sarif(searchSarif(change), options.sarif));
+  publish(directory, outputs);
   return change;
 }

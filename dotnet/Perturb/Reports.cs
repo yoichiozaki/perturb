@@ -13,7 +13,15 @@ public static class Reports
     /// invocation is removed, so a reused directory never mixes evidence from two invocations.
     /// </summary>
     /// <exception cref="ArgumentException">The records come from different executable definitions.</exception>
-    public static void Write(Run after, string directory, Run? before = null)
+    public static void Write(Run after, string directory, Run? before = null) => Write(after, directory, before, null);
+
+    /// <summary>
+    /// As <see cref="Write(Run, string, Run?)"/>; with <paramref name="sarif"/>, the path of the definition or record
+    /// the run came from, report.sarif also holds the junit.xml testcases that did not pass as SARIF 2.1.0 results
+    /// located there (ADR 0082).
+    /// </summary>
+    /// <exception cref="ArgumentException">The records come from different executable definitions.</exception>
+    public static void Write(Run after, string directory, Run? before, string? sarif)
     {
         ArgumentNullException.ThrowIfNull(after);
         ArgumentException.ThrowIfNullOrEmpty(directory);
@@ -32,9 +40,25 @@ public static class Reports
         };
         if (comparison is not null)
             outputs.Add(("comparison.json", Lines(PythonJson.Write(comparison.ToJson(), PythonJson.Layout.Indented))));
+        if (sarif is not null) outputs.Add(("report.sarif", Lines(Sarif.Write(RunEntries(after), sarif))));
         // The record goes last: it is the evidence the other files are derived from.
         outputs.Add(("run.json", record));
         Publish(directory, outputs);
+    }
+
+    // A run's SARIF results: an error for each Failed arm, a warning for each other arm that did not pass, and the
+    // assurance as a warning where it is a gate the arms cannot show and as a note where they already show it.
+    private static List<(string Rule, string Level, string Text)> RunEntries(Run after)
+    {
+        var entries = after.Results.Where(r => r.Outcome != "Passed")
+            .Select(row => row.Outcome == "Failed"
+                ? ("violation", "error", $"{after.Name}: {Explain(row, after)}")
+                : ("incomplete", "warning", $"{after.Name}: {Explain(row, after)}"))
+            .ToList();
+        if (after.Assurance is { Verdict: not "passed" } assurance)
+            entries.Add(("assurance", assurance.Reason is "no_tolerance" or "too_few" ? "warning" : "note",
+                $"{after.Name}: {assurance.Text()}"));
+        return entries;
     }
 
     /// <summary>
@@ -82,7 +106,17 @@ public static class Reports
     /// </summary>
     /// <exception cref="ArgumentException">The directory holds run.json, pool.json or a semantic explore.json, or a
     /// finding takes more than 65,536 bytes even compact.</exception>
-    public static void WriteExploration(Exploration exploration, string directory)
+    public static void WriteExploration(Exploration exploration, string directory) =>
+        WriteExploration(exploration, directory, null);
+
+    /// <summary>
+    /// As <see cref="WriteExploration(Exploration, string)"/>; with <paramref name="sarif"/>, the path of the
+    /// definition, explore.sarif also holds the junit.xml testcases that did not pass as SARIF 2.1.0 results located
+    /// there (ADR 0082).
+    /// </summary>
+    /// <exception cref="ArgumentException">The directory holds run.json, pool.json or a semantic explore.json, or a
+    /// finding takes more than 65,536 bytes even compact.</exception>
+    public static void WriteExploration(Exploration exploration, string directory, string? sarif)
     {
         ArgumentNullException.ThrowIfNull(exploration);
         ArgumentException.ThrowIfNullOrEmpty(directory);
@@ -95,6 +129,8 @@ public static class Reports
             .Replace(Placeholder, compact.Replace("<", "\\u003c", StringComparison.Ordinal), StringComparison.Ordinal);
         outputs.Add(("explore.html", page));
         outputs.Add(("junit.xml", SearchComparison.ExplorationJUnit(exploration)));
+        if (sarif is not null)
+            outputs.Add(("explore.sarif", Lines(Sarif.Write(SearchComparison.ExplorationSarif(exploration), sarif))));
         outputs.Add(("explore.json", exploration.Design.ApiVersion == Experiment.V3 ? compact : exploration.ToJson()));
         var staleFindings = new List<string>();
         if (Directory.Exists(directory))
@@ -117,7 +153,20 @@ public static class Reports
     /// The explorations come from different executable definitions, or the directory holds run.json, pool.json or
     /// explore.json.
     /// </exception>
-    public static SearchComparison WriteSearchComparison(Exploration before, Exploration after, string directory)
+    public static SearchComparison WriteSearchComparison(Exploration before, Exploration after, string directory) =>
+        WriteSearchComparison(before, after, directory, null);
+
+    /// <summary>
+    /// As <see cref="WriteSearchComparison(Exploration, Exploration, string)"/>; with <paramref name="sarif"/>, the
+    /// path of the later exploration, changes.sarif also holds the comparison as SARIF 2.1.0 results located there
+    /// (ADR 0082).
+    /// </summary>
+    /// <exception cref="ArgumentException">
+    /// The explorations come from different executable definitions, or the directory holds run.json, pool.json or
+    /// explore.json.
+    /// </exception>
+    public static SearchComparison WriteSearchComparison(Exploration before, Exploration after, string directory,
+        string? sarif)
     {
         ArgumentException.ThrowIfNullOrEmpty(directory);
         var comparison = SearchComparison.Compute(before, after);
@@ -126,8 +175,10 @@ public static class Reports
         // Python writes text with the platform's line endings, so the page has them too and the files are identical.
         string page = Template("changes.html").ReplaceLineEndings()
             .Replace(Placeholder, compact.Replace("<", "\\u003c", StringComparison.Ordinal), StringComparison.Ordinal);
-        Publish(directory,
-            [("changes.json", comparison.ToJson()), ("changes.xml", comparison.JUnit()), ("changes.html", page)]);
+        List<(string Name, string Content)> outputs =
+            [("changes.json", comparison.ToJson()), ("changes.xml", comparison.JUnit()), ("changes.html", page)];
+        if (sarif is not null) outputs.Add(("changes.sarif", Lines(Sarif.Write(comparison.SarifEntries(), sarif))));
+        Publish(directory, outputs);
         return comparison;
     }
 
@@ -209,6 +260,9 @@ public static class Reports
     private static readonly string[] Derived =
         ["comparison.json", "pool.json", "changes.json", "changes.xml", "changes.html"];
 
+    // The SARIF logs, which a writer writes only with --sarif and removes otherwise (ADR 0082).
+    private static readonly string[] SarifLogs = ["report.sarif", "explore.sarif", "changes.sarif"];
+
     private static string Template(string name)
     {
         using var stream = typeof(Reports).Assembly.GetManifestResourceStream(name)
@@ -265,7 +319,7 @@ public static class Reports
                 File.WriteAllText(temporary, content);
                 staged.Add((temporary, Path.Combine(directory, name)));
             }
-            foreach (var derived in Derived)
+            foreach (var derived in Derived.Concat(SarifLogs))
                 if (!outputs.Any(o => o.Name == derived)) File.Delete(Path.Combine(directory, derived));
             foreach (var (temporary, final) in staged) File.Move(temporary, final, overwrite: true);
             if (remove is not null)

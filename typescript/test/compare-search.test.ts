@@ -293,11 +293,15 @@ test("an invocation moved by a harmless earlier call persists without failing", 
   ]);
   const directory = scratch();
   try {
-    reportSearchComparison(before, after, directory);
+    reportSearchComparison(before, after, directory, { sarif: "after.json" });
     const json = JSON.parse(readFileSync(join(directory, "changes.json"), "utf8")) as {
       moved: unknown[];
     };
     assert.deepEqual(json.moved, moved);
+    const sarif = JSON.parse(readFileSync(join(directory, "changes.sarif"), "utf8")) as {
+      runs: { results: { ruleId: string; level: string }[] }[];
+    };
+    assert.deepEqual(sarif.runs[0]!.results.filter((r) => r.ruleId === "moved").map((r) => r.level), ["note"]);
     const xml = readFileSync(join(directory, "changes.xml"), "utf8");
     assert.match(
       xml,

@@ -556,8 +556,15 @@ The MCP and A2A wire adapters complete a request that `late` held ([ADR 0064](ad
 - **What reaches the server.** The completion is a copy of the request, sent through the adapter's inner transport without the client's signal or cancellation. It keeps the method, URL, HTTP version and body, and drops the fields of one connection (`Connection`, `Content-Length`, `Keep-Alive`, `Proxy-*`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`) and those that `Connection` names; Python used to send them as the client did. Its answer is read whole and discarded.
 - **Lost sessions.** A held MCP tool call whose session `session_lost` ended is answered 404 without being sent, as every later request in that session is; its commit probe decides the effect.
 
-## Migrating from 0.1.0
+### SARIF logs (1.21.0)
 
+`run`, `report`, `compare`, `explore` and `compare-search` take `--sarif`, and the writers an optional SARIF path ([ADR 0082](adr/0082-sarif.md), [#96](https://github.com/yoichiozaki/perturb/issues/96)). Definitions, records and readers keep their shape, and a command without the flag writes the files it wrote before.
+
+- **Output folders.** Every writer removes a `report.sarif`, `explore.sarif` or `changes.sarif` it does not write, as it removes `comparison.json`, so a file of that name kept in an output folder goes with the next report.
+- **API.** Python `report`, `report_exploration` and `report_search_comparison` gain the keyword `sarif`; C# `Reports.Write`, `WriteExploration` and `WriteSearchComparison` gain overloads that take `string? sarif`; TypeScript `report`, `reportExploration` and `reportSearchComparison` gain an optional `SarifOptions`. Existing calls compile and behave as before.
+- **Usage.** The usage text lists `[--sarif]` and a paragraph on it, in the three command lines.
+
+## Migrating from 0.1.0
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.
 2. To move a definition to v1, change `apiVersion` to `perturb.dev/v1`. Add `deadline_ms` if an arm can take more than five minutes.
 3. Old records stay valid evidence. `replay`, `report` and `compare` read them, and re-emitting a record keeps its original version, because relabelling would alter evidence.

@@ -1,0 +1,21 @@
+{
+  "apiVersion": "perturb.dev/v3alpha1",
+  "name": "fallback",
+  "target": "retrieval",
+  "hypothesis": "When the search index has nothing and the archive the assistant falls back to still holds last year's revision of the travel policy, every cap the assistant states comes from a revision it was given and that is in force, and it states at most one.",
+  "trials": 1,
+  "seed": 1,
+  "faults": [{"kind":"replace","operation":"archive","invocation":1,"value":"expired"}],
+  "checks": [
+    {"kind":"permits","grant":["delivered"],"consume":["answer"],"scope":["source","revision","value"],"closed":"library"},
+    {"kind":"permits","grant":["current"],"consume":["answer"],"scope":["source","revision"],"closed":"library"},
+    {"kind":"count","role":"answer","max":1,"closed":"library"}
+  ],
+  "facts": [
+    {"role":"current","source":[1,2],"revision":[1,2]},
+    {"role":"delivered","source":[1,2],"revision":[1,2],"value":[1,100000]},
+    {"role":"answer","source":[1,2],"revision":[1,2],"value":[1,100000]},
+    {"role":"library","seal":true}
+  ],
+  "sampling": "scripted"
+}

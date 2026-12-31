@@ -46,11 +46,11 @@ namespace Perturb.Cli
               validate PATH          check definitions in a file or directory
               run PATH               run a definition against a built-in simulation
                   [--variant {fixed,broken}] [--dry-run] [--stop-file PATH]
-                  [--manifest KEY=VALUE] [--seed N] [--out DIR]
+                  [--manifest KEY=VALUE] [--seed N] [--out DIR] [--sarif]
               replay PATH            verify a record and print its trace without re-running
-              report PATH [--out DIR]
+              report PATH [--out DIR] [--sarif]
                                      write HTML, JUnit and statistics for a record
-              compare BEFORE PATH [--out DIR]
+              compare BEFORE PATH [--out DIR] [--sarif]
                                      compare two records of the same definition
               pool RECORD [RECORD ...] [--before RECORD [RECORD ...]] [--out DIR]
                   [--bound BP] [--confidence BP]
@@ -62,11 +62,15 @@ namespace Perturb.Cli
                   [--variant {fixed,broken}] [--depth N] [--budget N] [--out DIR]
                   [--stop-file PATH] [--manifest KEY=VALUE] that violate it
                   [--alone OP]       try faults on OP only by themselves
+                  [--sarif]
               verify-search PATH     verify a perturb.dev/v3alpha1 explore.json and print
                                      the space it searched
-              compare-search BEFORE PATH [--out DIR]
+              compare-search BEFORE PATH [--out DIR] [--sarif]
                                      compare the findings of two explorations of one
                                      definition; exit 1 on a new finding
+
+            --sarif also writes report.sarif, explore.sarif or changes.sarif beside the
+            JUnit file: SARIF 2.1.0 for code scanning, with each result located at PATH.
 
             Exit codes: 0 passed, 1 a check was violated, 2 invalid input, 3 evidence incomplete.
             """;
@@ -348,7 +352,7 @@ namespace Perturb.Cli
                     Console.WriteLine($"Change: {Spaced(change.ToJson())}");
                 }
             }
-            Reports.Write(after, directory, before);
+            Reports.Write(after, directory, before, options.Sarif ? options.Path : null);
             Console.WriteLine($"{after.Name} {after.Variant} {(after.Passed ? "Passed" : "Not passed")} {Spaced(Statistics.Compute(after).ToJson())}");
             foreach (var row in after.Results.Where(r => r.Outcome != "Passed"))
                 Console.WriteLine($"  {Reports.Explain(row, after)}");
@@ -384,7 +388,7 @@ namespace Perturb.Cli
             runner.Validate(experiment);
             var exploration = await runner.ExploreAsync(experiment, variant, depth, budget, token, manifest,
                 options.Alone);
-            Reports.WriteExploration(exploration, directory);
+            Reports.WriteExploration(exploration, directory, options.Sarif ? options.Path : null);
             foreach (var line in Findings(exploration)) Console.WriteLine(line);
             Console.WriteLine(Path.Combine(directory, "explore.html"));
             return exploration.ExitCode;
@@ -434,7 +438,8 @@ namespace Perturb.Cli
             Reports.Claim(directory, "comparison");
             var comparison = Reports.WriteSearchComparison(
                 Exploration.Parse(Read(options.Positional[0], Exploration.ByteLimit)),
-                Exploration.Parse(Read(options.Path, Exploration.ByteLimit)), directory);
+                Exploration.Parse(Read(options.Path, Exploration.ByteLimit)), directory,
+                options.Sarif ? options.Path : null);
             foreach (var line in comparison.Lines()) Console.WriteLine(line);
             Console.WriteLine(Path.Combine(directory, "changes.json"));
             return comparison.ExitCode;

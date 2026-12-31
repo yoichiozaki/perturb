@@ -509,10 +509,14 @@ public sealed class SearchComparisonTests
         string directory = Path.Combine(AppContext.BaseDirectory, $"moved-{Guid.NewGuid():N}");
         try
         {
-            Reports.WriteSearchComparison(before, after, directory);
+            Reports.WriteSearchComparison(before, after, directory, "after.json");
             var suite = XDocument.Load(Path.Combine(directory, "changes.xml")).Root!;
             var skipped = Assert.Single(suite.Descendants("skipped"), e => (string?)e.Attribute("message") == "moved");
             Assert.Contains("from finding-1", skipped.Value, StringComparison.Ordinal);
+            using var sarif = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "changes.sarif")));
+            var result = Assert.Single(sarif.RootElement.GetProperty("runs")[0].GetProperty("results").EnumerateArray(),
+                e => e.GetProperty("ruleId").GetString() == "moved");
+            Assert.Equal("note", result.GetProperty("level").GetString());
         }
         finally
         {

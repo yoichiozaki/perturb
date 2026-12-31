@@ -650,7 +650,9 @@ def test_a_finding_that_moves_to_another_invocation_is_reported(tmp_path):
         ["issue_refund", "issue_refund"],
     )
 
-    change = report_search_comparison(before, after, tmp_path / "moved")
+    change = report_search_comparison(
+        before, after, tmp_path / "moved", sarif="after.json"
+    )
 
     assert change["verdict"] == "passed"
     assert change["new"] == change["persisting"] == []
@@ -676,6 +678,11 @@ def test_a_finding_that_moves_to_another_invocation_is_reported(tmp_path):
     ]
     written = json.loads((tmp_path / "moved" / "changes.json").read_bytes())
     assert written["moved"] == change["moved"]
+    sarif = json.loads((tmp_path / "moved" / "changes.sarif").read_bytes())
+    results = sarif["runs"][0]["results"]
+    assert [(r["ruleId"], r["level"]) for r in results if r["ruleId"] == "moved"] == [
+        ("moved", "note")
+    ]
     suite = ET.parse(tmp_path / "moved" / "changes.xml").getroot()
     assert [
         case.find("skipped").get("message")

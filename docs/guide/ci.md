@@ -17,6 +17,35 @@ In `junit.xml`, a Failed arm is a `<failure>` and every other non-passing arm is
 
 `run.json` states the same result as a word in its top-level `verdict` field: `passed` (0), `violation` (1) or `incomplete` (3). With independent sampling it is the verdict of the record's `assurance`. A CI step or dashboard can read it instead of re-deriving the result from the rows, for example `jq -r .verdict out/run.json` or `(Get-Content out\run.json | ConvertFrom-Json).verdict`. `run.verdict` / `run.Verdict` give it for SDK runs. Both readers recompute it and reject a record whose verdict does not match its rows. Records written by 1.0.0 have no `verdict`; the readers derive it, and re-emitting such a record adds it without changing the evidence.
 
+## SARIF
+
+With `--sarif`, `run`, `report`, `compare`, `explore` and `compare-search` also write a SARIF 2.1.0 log beside the JUnit file: `report.sarif`, `explore.sarif` or `changes.sarif` ([ADR 0082](../adr/0082-sarif.md)). Code scanning then shows each result on the file the command read: the definition for `run` and `explore`, the record for `report` and `compare`, and the later exploration for `compare-search`, at its first line. Give that path relative to the repository's root, as code scanning matches it against the checkout; the log writes it with `/` separators and percent-encodes what a URI cannot hold. Without `--sarif` the command writes no log and removes one an earlier invocation left in the folder. The SDK writers take the same choice: `report(run, out, sarif="experiments/refund.json")`, `Reports.Write(run, out, null, "experiments/refund.json")`, `report(run, out, null, { sarif: "experiments/refund.json" })`.
+
+| Rule | Level | A result for |
+|---|---|---|
+| `violation` | error | a Failed arm, or a search whose control violated a check |
+| `finding` | error | each finding of an exploration, with its `finding-N.json` |
+| `new` | error | a finding the earlier search did not have |
+| `incomplete` | warning | an arm or a search that ended without the evidence to decide |
+| `unsearched` | warning | a finding the earlier search could not cover |
+| `lost` | warning | a call the earlier search covered that the later one explored no more |
+| `unresolved` | warning | an earlier finding the later search did not confirm fixed |
+| `persisting` | note | a finding the earlier search had too |
+| `masked` | note | a finding the earlier search skipped as a superset of its findings |
+| `assurance` | warning, or note | independent treatments that cannot bound the failure rate; a note when the arms already show it |
+| `moved` | note | a finding matched to an earlier finding at shifted invocations |
+
+The results mirror the JUnit testcases that did not pass, so a violated check is an error and missing evidence a warning, as `<failure>` and `<error>` are in JUnit; an unresolved finding is a warning, though JUnit skips it and the comparison can still exit 0. The three command lines write the same bytes. On GitHub, upload the log after the step, even when it fails:
+
+```yaml
+      - run: perturb run experiments/refund.json --out perturb-out --sarif
+      - uses: github/codeql-action/upload-sarif@<commit>
+        if: always()
+        with:
+          sarif_file: perturb-out/report.sarif
+          category: perturb
+```
+
 ## Command-line arguments
 
 The Python, C# and TypeScript command lines read arguments by one grammar, argparse's, and write the same bytes ([ADR 0046](../adr/0046-one-command-line.md)). Options go before or after the paths, as `--seed 7` or `--seed=7`; `--` ends them. `-h` or `--help` after any command prints the usage and exits 0, and `perturb --version` prints the SDK's version. An integer option takes an optional minus sign and ASCII digits only, so `--seed +5` is a usage error. A value that starts with `-` is read as a value only when it is a negative number or holds a space, so write `--out=-x` for an output folder named `-x`. Unknown options and extra arguments are reported together, as `unrecognized arguments:`. `validate <folder>` checks the regular `*.json` files of the folder in the order of their names' code points.
