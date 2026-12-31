@@ -1,6 +1,6 @@
 import pytest
 
-from conformance.compare import file_evidence, same_files
+from conformance.compare import assert_search_injected, file_evidence, same_files
 
 
 def _write(path, document):
@@ -59,6 +59,25 @@ def test_embedded_v3_comparison_preserves_host_manifest_and_evidence():
 def test_v3_finding_bytes_have_no_manifest():
     value = b'{"apiVersion":"perturb.dev/v3alpha1","name":"finding"}'
     assert file_evidence(value, "finding-1.json") == value
+
+
+def test_search_must_show_an_applied_injection():
+    search = {
+        "candidates": [
+            {
+                "evidence": [
+                    {"events": [{"kind": "inject", "rule": 1, "exposure": "applied"}]}
+                ]
+            }
+        ]
+    }
+    assert_search_injected(search)
+    search["candidates"][0]["evidence"][0]["events"][0]["exposure"] = "ineffective"
+    with pytest.raises(AssertionError):
+        assert_search_injected(search)
+    del search["candidates"][0]["evidence"][0]["events"][0]["exposure"]
+    with pytest.raises(AssertionError):
+        assert_search_injected(search)
 
 
 def test_legacy_comparison_retains_existing_behavior(tmp_path):

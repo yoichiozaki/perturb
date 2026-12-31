@@ -2906,6 +2906,17 @@ def verify_manifest():
     )
 
 
+def assert_search_injected(document):
+    assert any(
+        event["kind"] == "inject"
+        and event["rule"] > 0
+        and event.get("exposure") == "applied"
+        for candidate in document["candidates"]
+        for row in candidate["evidence"]
+        for event in row["events"]
+    ), "A canonical search must still show an applied injection"
+
+
 def verify_canonical_bytes():
     """Native v3 writers agree on raw JSON bytes, including hostile punctuation."""
     manifest = 'host=value "} ,"manifest": inside'
@@ -2972,6 +2983,11 @@ def verify_canonical_bytes():
                             for row in record.results
                             for event in row.events
                         ), "A canonical record must still show the injection"
+                    else:
+                        search = json.loads((folders[0] / "explore.json").read_bytes())
+                        assert_search_injected(search)
+                        if variant == "broken":
+                            assert search["verdict"] == "violation"
     print("Canonical bytes: fact and timed run/search JSON from three native CLIs")
 
 
