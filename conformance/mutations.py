@@ -327,6 +327,84 @@ def check():
             "result = await asyncio.to_thread(fn, session)",
             "result = fn(session)",
         ),
+        # The bridge of the def tools (#90): the worker finds the arm's loop, a call
+        # on the loop's thread and a nested or lazy one latch a defect, the body
+        # runs in the calling thread and context until the call has ended, and
+        # the arm's cancellation ends the operation.
+        ("engine.py", "_ARM.set(_running_arm())", "_ARM.set(None)"),
+        (
+            "adapters/_wire.py",
+            "self._arm = _ARM.get() or _running_arm()",
+            "self._arm = _running_arm() or _ARM.get()",
+        ),
+        # A synchronous client's request goes through the bridge and its faults, a
+        # body read elsewhere reports on the loop, and a cancelled one is abandoned.
+        (
+            "adapters/transport.py",
+            "            return self._bridge.run(exchange)\n",
+            "            return cast(Resp, self._inner.handle_request(request))\n",
+        ),
+        (
+            "adapters/transport.py",
+            "                bridge.report(lambda: report(False))\n",
+            "                report(False)\n",
+        ),
+        (
+            "adapters/transport.py",
+            "        except BaseException:\n            io.abandon()\n            raise\n",
+            "        except BaseException:\n            raise\n",
+        ),
+        (
+            "adapters/_wire.py",
+            "raise self._port.defect(\n                RuntimeError(\n"
+            '                    "A synchronous call on',
+            "raise (\n                RuntimeError(\n"
+            '                    "A synchronous call on',
+        ),
+        (
+            "adapters/_wire.py",
+            "self._context.run(_outcome, self._body)",
+            "_outcome(self._body)",
+        ),
+        (
+            "adapters/_wire.py",
+            "                variable.set(value)",
+            "                pass",
+        ),
+        ("adapters/_wire.py", "        if self._waiting:", "        if True:"),
+        ("adapters/_wire.py", "        if self._waiting:", "        if False:"),
+        (
+            "adapters/_wire.py",
+            "            if self._cancelled():\n                task.cancel()",
+            "            if False:\n                task.cancel()",
+        ),
+        (
+            "adapters/tools.py",
+            "        @functools.wraps(tool)\n        def wait(",
+            "        def wait(",
+        ),
+        (
+            "adapters/tools.py",
+            "raise port.defect(\n                        TypeError(",
+            "raise (\n                        TypeError(",
+        ),
+        (
+            "adapters/tools.py",
+            "        or inspect.isgeneratorfunction(tool)\n",
+            "",
+        ),
+        # The wrapper returns once it has submitted the call, without waiting.
+        (
+            "adapters/_wire.py",
+            "        future.add_done_callback(lambda _: caller.jobs.put(None))\n",
+            "        return cast(T, None)\n",
+        ),
+        # A call on the loop's own thread goes undetected and blocks the loop.
+        (
+            "adapters/_wire.py",
+            "        if here is not None and here.loop is arm.loop:\n            raise",
+            "        if False:\n            raise",
+        ),
         (
             "harness.py",
             "await _value(await asyncio.to_thread(self._send, agent, prompt))",
@@ -2695,6 +2773,8 @@ def check():
             "goals",
             "escapes",
             "tools",
+            "sync",
+            "sync_http",
             "latched",
             "cancellation",
             "claims",

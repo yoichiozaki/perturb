@@ -13,8 +13,8 @@ The `perturb-agents` wheel and the `Perturb`, `Perturb.Cli` and `Perturb.Extensi
 Python adds `perturb.adapters.sync.scenario` for manually written synchronous
 scenarios ([ADR 0076](adr/0076-synchronous-python-agents.md)). Existing APIs,
 definitions and records are unchanged. Python's `attach` also accepts a plain
-`send` in a worker thread. Synchronous tools and HTTP clients remain
-unsupported.
+`send` in a worker thread; the plain-tool and HTTP adapters support synchronous
+tools and clients.
 
 Each runtime states the same release: the version of the newest released heading of [`CHANGELOG.md`](../CHANGELOG.md), with `-preview` in the TypeScript package until it is supported. Completing a milestone raises the SDK constants and package files of all three together with a new heading, and `conformance/fitness.py` fails when one differs ([ADR 0049](adr/0049-release-hygiene.md)). `perturb.version` in a record's manifest is that version.
 

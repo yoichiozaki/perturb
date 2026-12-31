@@ -8,7 +8,8 @@ invocation of the operation.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
+from contextlib import suppress
 from contextvars import ContextVar
 from copy import deepcopy
 from types import TracebackType
@@ -20,7 +21,9 @@ from typing import (
     NamedTuple,
     Protocol,
     TypeGuard,
+    TypeVar,
     cast,
+    overload,
 )
 
 from ..engine import FaultContext, Injected, Intervention, Port, Session, phased
@@ -33,12 +36,16 @@ from ._wire import (
     RequestT,
     Resp,
     ResponseT,
+    _Bridge,
+    _Caller,
     _constant,
     _library,
 )
 
 if TYPE_CHECKING:
     from ..harness import Wiring
+
+_T = TypeVar("_T")
 
 STATUS: Mapping[str, int] = {
     "fail": 500,
@@ -234,14 +241,90 @@ _PROMPT_FILTERED: Mapping[str, object] = {
 }
 
 
+_DROPPED = "Perturb cut the response body: the connection closed early"
+
+
 class AsyncTransport(Protocol[RequestT, ResponseT]):
     async def handle_async_request(self, request: RequestT) -> ResponseT: ...
 
     async def aclose(self) -> None: ...
 
 
+class SyncTransport(Protocol[RequestT, ResponseT]):
+    def handle_request(self, request: RequestT) -> ResponseT: ...
+
+    def close(self) -> None: ...
+
+
+class _Awaited:
+    """The I/O of an async client's exchange, awaited on the arm's loop."""
+
+    handler = "handle_async_request"
+
+    async def send(self, inner: Any, request: Any) -> Any:
+        return await inner.handle_async_request(request)
+
+    async def read(self, message: Any) -> bytes:
+        return cast(bytes, await message.aread())
+
+    async def raw(self, response: Any) -> bytes:
+        return b"".join([chunk async for chunk in response.stream])
+
+    async def close(self, response: Any) -> None:
+        await response.aclose()
+
+
+class _Called:
+    """The I/O of a synchronous client's exchange: each step blocks the client's
+    own thread, never the arm's loop, which runs the rest of the exchange."""
+
+    handler = "handle_request"
+
+    def __init__(self) -> None:
+        self.caller: _Caller | None = None
+        self._open: Any = None
+
+    async def _run(self, body: Callable[[], _T]) -> _T:
+        assert self.caller is not None
+        return await self.caller.run(body)
+
+    async def send(self, inner: Any, request: Any) -> Any:
+        def send() -> Any:
+            self._open = inner.handle_request(request)
+            return self._open
+
+        return await self._run(send)
+
+    async def read(self, message: Any) -> bytes:
+        return cast(bytes, await self._run(message.read))
+
+    async def raw(self, response: Any) -> bytes:
+        return await self._run(lambda: b"".join(response.stream))
+
+    async def close(self, response: Any) -> None:
+        await self._run(response.close)
+
+    def abandon(self) -> None:
+        """Close the response of an exchange that failed: a cancelled arm runs
+        nothing more in this thread, which may have received one meanwhile. A
+        failed close must not replace the error, which may be the cancellation."""
+        if self._open is not None:
+            with suppress(Exception):
+                self._open.close()
+
+
+_IO = _Awaited | _Called
+
+
 class FaultTransport(Generic[Req, Resp]):
-    """Wrap an async httpx-compatible transport; register ``operation`` as ``call``.
+    """Wrap an httpx-compatible transport; register ``operation`` as ``call``.
+
+    An async client calls ``handle_async_request`` and needs an async ``inner``;
+    a synchronous client calls ``handle_request`` from a worker thread, such as
+    that of :func:`perturb.adapters.sync.scenario`, and needs a synchronous one.
+    Both meet the same faults and leave the same record. A synchronous request
+    from the arm's own event loop would block it: the arm ends as Infrastructure
+    Error. A thread cannot be cancelled, so a deadline abandons its request.
 
     ``timeout`` raises the library's ``ReadTimeout``. ``fail`` and
     ``server_error`` return 500, ``rate_limit`` 429 and ``overloaded`` 503, each
@@ -289,13 +372,14 @@ class FaultTransport(Generic[Req, Resp]):
     not affect rules or checks, so a report can show the provider's own failures
     without the observation changing a verdict.
     The class has no httpx dependency, so a typed client that expects the
-    library's ``AsyncBaseTransport`` needs ``typing.cast`` at that boundary.
+    library's ``AsyncBaseTransport`` or ``BaseTransport`` needs ``typing.cast``
+    at that boundary.
     """
 
     def __init__(
         self,
         session: Session,
-        inner: AsyncTransport[Req, Resp],
+        inner: AsyncTransport[Req, Resp] | SyncTransport[Req, Resp],
         *,
         operation: str = "model",
         agent: str = "agent",
@@ -307,7 +391,8 @@ class FaultTransport(Generic[Req, Resp]):
             raise ValueError(f"Register {operation!r} as a call operation")
         self._session = session
         self._port = Port(session)
-        self._inner = inner
+        self._bridge = _Bridge(self._port)
+        self._inner: Any = inner
         self._operation = operation
         self._agent = label(agent)
         self._error_note = None if error_note is None else label(error_note)
@@ -317,9 +402,9 @@ class FaultTransport(Generic[Req, Resp]):
         # service never stored (ADR 0071).
         self._copies: list[dict[str, str]] = []
 
-    async def _send(self, request: Req) -> Resp:
+    async def _send(self, request: Req, io: _IO) -> Resp:
         try:
-            response = await self._inner.handle_async_request(request)
+            response = await io.send(self._inner, request)
         except Exception:
             if self._error_note is not None:
                 self._session.note(self._error_note, agent=self._agent)
@@ -327,16 +412,38 @@ class FaultTransport(Generic[Req, Resp]):
         status = getattr(response, "status_code", 200)
         if self._error_note is not None and isinstance(status, int) and status >= 400:
             self._session.note(self._error_note, agent=self._agent)
-        return response
+        return cast(Resp, response)
 
     async def handle_async_request(self, request: Req) -> Resp:
+        return await self._exchange(request, _Awaited())
+
+    def handle_request(self, request: Req) -> Resp:
+        """``handle_async_request`` for a synchronous client: the exchange runs
+        on the arm's loop, and its I/O in the calling thread."""
+        io = _Called()
+
+        def exchange(caller: _Caller) -> Awaitable[Resp]:
+            io.caller = caller
+            return self._exchange(request, io)
+
+        try:
+            return self._bridge.run(exchange)
+        except BaseException:
+            io.abandon()
+            raise
+
+    async def _exchange(self, request: Req, io: _IO) -> Resp:
+        if not callable(getattr(self._inner, io.handler, None)):
+            raise self._port.defect(
+                TypeError(f"The inner transport of this client needs {io.handler}")
+            )
         url = getattr(request, "url", None)
         flight = _Flight(
             self._operation, _api(str(getattr(url, "path", ""))), self._proposal
         )
         if self._proposal is not None:
             try:
-                payload = await cast(Any, request).aread()
+                payload = await io.read(request)
                 stream = _fixture(payload.decode("utf-8")).get("stream", False)
                 if (
                     flight.api is None
@@ -349,13 +456,13 @@ class FaultTransport(Generic[Req, Resp]):
                     RuntimeError("Expected a model request")
                 ) from None
         if self._copies and flight.api == "responses":
-            request = await self._restate(request)
+            request = await self._restate(request, io)
         token = _SENDING.set(flight)
         try:
             try:
                 response = await self._port.call(
                     self._operation,
-                    lambda: self._send(request),
+                    lambda: self._send(request, io),
                     agent=self._agent,
                     offers=(
                         frozenset()
@@ -370,9 +477,9 @@ class FaultTransport(Generic[Req, Resp]):
                 self._expose(flight, False)
                 raise
             if flight.effect == "cut":
-                return await self._cut(request, response, flight)
+                return await self._cut(request, response, flight, io)
             if flight.effect == "swap_subject" or flight.effect in _REWRITES:
-                rewritten, changed = await self._rewrite(request, response, flight)
+                rewritten, changed = await self._rewrite(request, response, flight, io)
                 self._expose(flight, changed)
                 return rewritten
             return response
@@ -430,6 +537,27 @@ class FaultTransport(Generic[Req, Resp]):
     async def aclose(self) -> None:
         await self._inner.aclose()
 
+    def __enter__(self) -> FaultTransport[Req, Resp]:
+        enter = getattr(self._inner, "__enter__", None)
+        if enter is not None:
+            enter()
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None = None,
+        value: BaseException | None = None,
+        traceback: TracebackType | None = None,
+    ) -> None:
+        leave = getattr(self._inner, "__exit__", None)
+        if leave is not None:
+            leave(kind, value, traceback)
+        else:
+            self._inner.close()
+
+    def close(self) -> None:
+        self._inner.close()
+
     def _expose(self, flight: _Flight, changed: bool) -> None:
         """Report each continued effect: only the last one acts, and it is
         applied when it changed the response."""
@@ -439,7 +567,7 @@ class FaultTransport(Generic[Req, Resp]):
         flight.injections.clear()
 
     async def _rewrite(
-        self, request: Req, response: Resp, flight: _Flight
+        self, request: Req, response: Resp, flight: _Flight, io: _IO
     ) -> tuple[Resp, bool]:
         """The real response, rewritten by the flight's fault, and whether the
         rewrite changed what the client parses. A real error passes unchanged."""
@@ -449,18 +577,18 @@ class FaultTransport(Generic[Req, Resp]):
                 try:
                     flight.proposal._record("non-success")
                 except BaseException:
-                    await real.aclose()
+                    await io.close(real)
                     raise
             return response, False
         try:
             try:
-                await real.aread()
+                await io.read(real)
             except Exception:
                 if self._error_note is not None:
                     self._session.note(self._error_note, agent=self._agent)
                 raise
         finally:
-            await real.aclose()
+            await io.close(real)
         media = real.headers.get("content-type", "")
         try:
             body = _rewritten(
@@ -506,14 +634,14 @@ class FaultTransport(Generic[Req, Resp]):
             changed,
         )
 
-    async def _restate(self, request: Req) -> Req:
+    async def _restate(self, request: Req, io: _IO) -> Req:
         """A Responses request whose input answers a call repeated_call added
         without stating it, as a client that continues a stored response sends
         it, with that call stated before its first answer; any other passes
         unchanged (ADR 0071)."""
         real: Any = request
         try:
-            document = json.loads(await real.aread())
+            document = json.loads(await io.read(real))
         except (ValueError, RecursionError):
             return request
         items = document.get("input") if isinstance(document, dict) else None
@@ -539,7 +667,9 @@ class FaultTransport(Generic[Req, Resp]):
             ),
         )
 
-    async def _cut(self, request: Req, response: Resp, flight: _Flight) -> Resp:
+    async def _cut(
+        self, request: Req, response: Resp, flight: _Flight, io: _IO
+    ) -> Resp:
         """The real response, whose raw body stops halfway with a dropped
         connection. The cut is applied when the client reads up to it and
         ineffective when the client closes the body first; the effects before
@@ -548,19 +678,19 @@ class FaultTransport(Generic[Req, Resp]):
         real: Any = response
         try:
             try:
-                body = b"".join([chunk async for chunk in real.stream])
+                body = await io.raw(real)
             except Exception:
                 if self._error_note is not None:
                     self._session.note(self._error_note, agent=self._agent)
                 raise
         finally:
-            await real.aclose()
+            await io.close(real)
         kept = body[: len(body) // 2]
         *earlier, (attempt, rule) = flight.injections
         for before in earlier:
             self._session.expose(*before, False)
         flight.injections.clear()
-        port = self._port
+        port, bridge = self._port, self._bridge
         reported = False
 
         def report(applied: bool) -> None:
@@ -575,35 +705,67 @@ class FaultTransport(Generic[Req, Resp]):
                     yield kept
                 report(True)
                 raise lib.RemoteProtocolError(
-                    "Perturb cut the response body: the connection closed early",
+                    _DROPPED,
                     request=request,
                 )
 
             async def aclose(self) -> None:
                 report(False)
 
+        # The client reads or closes this body in its own thread, so the report
+        # crosses to the arm's loop.
+        class SyncCut(lib.SyncByteStream):  # type: ignore[misc,name-defined]
+            def __iter__(self) -> Any:
+                if kept:
+                    yield kept
+                bridge.report(lambda: report(True))
+                raise lib.RemoteProtocolError(_DROPPED, request=request)
+
+            def close(self) -> None:
+                bridge.report(lambda: report(False))
+
         return cast(
             Resp,
             lib.Response(
                 real.status_code,
                 headers=real.headers,
-                stream=Cut(),
+                stream=Cut() if isinstance(io, _Awaited) else SyncCut(),
                 request=request,
                 extensions=real.extensions,
             ),
         )
 
 
+@overload
 def wire_model(
     wiring: Wiring[Any],
     inner: AsyncTransport[Req, Resp],
     *,
     operation: str = "model",
     retry_after: bool = True,
-) -> AsyncTransport[Req, Resp]:
-    """Wrap the async httpx or httpx2 transport that reaches the model, so the
-    model's requests are the ``operation`` call of a harness arm and the HTTP
-    faults of :class:`FaultTransport` apply; a real error records the
+) -> AsyncTransport[Req, Resp]: ...
+
+
+@overload
+def wire_model(
+    wiring: Wiring[Any],
+    inner: SyncTransport[Req, Resp],
+    *,
+    operation: str = "model",
+    retry_after: bool = True,
+) -> SyncTransport[Req, Resp]: ...
+
+
+def wire_model(
+    wiring: Wiring[Any],
+    inner: AsyncTransport[Req, Resp] | SyncTransport[Req, Resp],
+    *,
+    operation: str = "model",
+    retry_after: bool = True,
+) -> AsyncTransport[Req, Resp] | SyncTransport[Req, Resp]:
+    """Wrap the async or synchronous httpx or httpx2 transport that reaches the
+    model, so the model's requests are the ``operation`` call of a harness arm and the
+    HTTP faults of :class:`FaultTransport` apply; a real error records the
     ``provider_error`` note. Build the model client on the returned transport.
     While the harness discovers the agent the transport is ``inner`` itself.
     ``retry_after=False`` sends retried statuses without retry headers."""

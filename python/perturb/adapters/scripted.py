@@ -1,17 +1,19 @@
 """A scripted model for offline experiments (ADR 0037).
 
-:class:`ScriptedModel` is an async httpx- or httpx2-compatible transport that
-answers Chat Completions and Responses requests as a model would, from a script:
-a function of what the model has seen so far that returns its next tool call,
-several tool calls in one answer, or its final answer. A client of the real SDK built on it runs the SDK's own
-parsing, retries and error handling, so faults on its HTTP traffic reach the
-agent as a real model's would. It imports neither library.
+:class:`ScriptedModel` is an httpx- or httpx2-compatible transport, for async
+and synchronous clients, that answers Chat Completions and Responses requests as
+a model would, from a script: a function of what the model has seen so far that
+returns its next tool call, several tool calls in one answer, or its final
+answer. A client of the real SDK built on it runs the SDK's own parsing, retries
+and error handling, so faults on its HTTP traffic reach the agent as a real
+model's would. It imports neither library.
 """
 
 from __future__ import annotations
 
 import importlib
 import json
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -89,9 +91,27 @@ class ScriptedModel:
         self._model = model
         self._stored: dict[str, list[dict[str, Any]]] = {}
         self.requests = 0
+        # Synchronous clients may ask from several worker threads at once.
+        self._answering = threading.Lock()
 
     async def handle_async_request(self, request: Any) -> Any:
-        body = json.loads(await request.aread())
+        return self._answer(request, await request.aread())
+
+    async def aclose(self) -> None:
+        return None
+
+    def handle_request(self, request: Any) -> Any:
+        """Answer a synchronous client as ``handle_async_request`` answers an
+        async one, from the same script and stored conversations."""
+        content = request.read()
+        with self._answering:
+            return self._answer(request, content)
+
+    def close(self) -> None:
+        return None
+
+    def _answer(self, request: Any, content: bytes) -> Any:
+        body = json.loads(content)
         self.requests += 1
         path = str(request.url.path)
         if path.endswith("/chat/completions"):
@@ -105,9 +125,6 @@ class ScriptedModel:
                 request=request,
             )
         return _library(request).Response(200, json=document, request=request)
-
-    async def aclose(self) -> None:
-        return None
 
     def _step(self, turn: Turn) -> tuple[ToolCall, ...] | str:
         """The script's next step: a final answer, or the tool calls of one

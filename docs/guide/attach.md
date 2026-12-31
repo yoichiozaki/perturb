@@ -9,8 +9,9 @@ When the agent already exists, you do not write the scenario: the harness writes
 Python accepts an async or plain `send`. A plain `send` runs in a worker thread
 with the current context. A deadline abandons the worker, not the underlying
 thread: its external effects may continue after the arm ends, so isolate them
-per arm. The plain-tool and HTTP adapters still require asynchronous tools and
-clients.
+per arm. Synchronous plain tools and HTTP clients run their blocking work in
+the worker thread; the adapter submits the operation to the arm's event loop
+and waits for the result.
 
 Then you register the tools and state the rules:
 

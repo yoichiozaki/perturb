@@ -10,7 +10,7 @@ You write a **scenario** and, optionally, wrap your framework with adapters. A s
 | `write` | Changes a system of record; the host can observe whether it committed | `fail`, `timeout`, `delay`, `defer`, `response_loss`, and in `v3alpha1` `late` and `redeliver` |
 | `call` | Anything else, such as a model request | `fail`, `timeout`, `delay`, `defer` |
 
-In Python, `perturb.adapters.sync.scenario` wraps a synchronous scenario in a worker thread; see [scenarios](guide/scenarios.md#python) for its limits.
+In Python, `perturb.adapters.sync.scenario` wraps a synchronous scenario in a worker thread; `attach` also accepts a synchronous send. Plain-tool adapters and `FaultTransport` accept synchronous tools and HTTP clients from a worker. See [scenarios](guide/scenarios.md#python) for their limits.
 
 Perturb rejects a fault that the operation cannot express before any trial runs. For example, `response_loss` on a `read` fails validation, because losing a reply only matters after a commit. `defer` acts only on work run at once through a gather ([concurrent calls](guide/scenarios.md#concurrent-calls)).
 

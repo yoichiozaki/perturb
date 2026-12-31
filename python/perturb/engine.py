@@ -15,6 +15,7 @@ from typing import (
     Any,
     Generic,
     Literal,
+    NamedTuple,
     ParamSpec,
     Protocol,
     TypedDict,
@@ -2212,7 +2213,38 @@ def evaluate(
     return ("Not Exercised" if issues else "Passed"), tuple(issues)
 
 
+class _Arm(NamedTuple):
+    """The event loop that runs an arm, and the task whose cancellation ends it."""
+
+    loop: asyncio.AbstractEventLoop
+    task: asyncio.Task[Any] | None
+
+
+# The arm that the running code belongs to. A worker thread that copies the
+# context finds the loop here, where no event loop runs (ADR 0076).
+_ARM: ContextVar[_Arm | None] = ContextVar("perturb_arm", default=None)
+
+
+def _running_arm() -> _Arm | None:
+    """The arm of the calling code, when it runs on an event loop."""
+    try:
+        return _Arm(asyncio.get_running_loop(), asyncio.current_task())
+    except RuntimeError:
+        return None
+
+
 async def _execute(
+    scenario: Scenario, session: Session
+) -> tuple[Mapping[str, int], tuple[Event, ...]]:
+    """An arm's own task, which its deadline cancels, named to the arm's work."""
+    token = _ARM.set(_running_arm())
+    try:
+        return await _observe(scenario, session)
+    finally:
+        _ARM.reset(token)
+
+
+async def _observe(
     scenario: Scenario, session: Session
 ) -> tuple[Mapping[str, int], tuple[Event, ...]]:
     """The scenario and the joining of its managed work, under one deadline."""

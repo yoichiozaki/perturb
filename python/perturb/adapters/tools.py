@@ -1,4 +1,4 @@
-"""Framework-neutral tool wrapping for agents whose tools are plain async functions.
+"""Framework-neutral tool wrapping for agents whose tools are plain functions.
 
 LangGraph and LangChain (``@tool``, ``StructuredTool``), the OpenAI Agents SDK
 (``function_tool``) and hand-written function-calling loops build a tool from a
@@ -7,6 +7,10 @@ functions with the same metadata, so each framework builds the same tool, and ev
 call becomes a Perturb operation named after the tool. It is the Python counterpart
 of the C# ``trial.Instrument`` and follows the rules of the Agent Framework
 middleware.
+
+An ``async def`` tool stays one, and a ``def`` tool stays a ``def``: its wrapper
+waits in the calling thread, where the body also runs, while the arm's event loop
+decides the operation (ADR 0076).
 """
 
 from __future__ import annotations
@@ -21,23 +25,26 @@ from ..engine import ExperimentStopped, Port, Receipt, Session
 from ..harness import Tool as Offered
 from ..harness import Wiring
 from ..model import label
+from ._wire import _Bridge, _Caller
 
 Probe = Callable[[], object]
 Fixture = Callable[[str, Mapping[str, Any]], object]
-Tool = Callable[..., Awaitable[Any]]
+Tool = Callable[..., Any]
 
 
 def wire_tools(
     wiring: Wiring[Any], functions: Iterable[Tool], *, agent: str | None = None
 ) -> list[Tool]:
-    """Offer plain async tool functions to a harness arm and return them wired
-    through it with :func:`instrument`, with their names, signatures and
+    """Offer plain tool functions, ``async def`` or ``def``, to a harness arm and
+    return them wired through it with :func:`instrument`, with their names, signatures and
     docstrings, for frameworks that build tools from functions. The arm's commit
     probes and stale fixtures apply. ``agent`` names the agent of a multi-agent
     system that calls these tools, when it is not the harness's agent; the
     capabilities show it and each call records it. While the harness discovers
     the agent, the tools are the functions themselves."""
     functions = list(functions)
+    for function in functions:
+        _blocking(function)
     wiring.offer(
         Offered(getattr(f, "__name__", ""), inspect.getdoc(f) or "", agent=agent)
         for f in functions
@@ -61,7 +68,17 @@ def instrument(
     fixtures: Mapping[str, Fixture] | None = None,
     agent: str = "agent",
 ) -> list[Tool]:
-    """Wrap each async tool function so its calls become operations of ``session``.
+    """Wrap each tool function so its calls become operations of ``session``.
+
+    An ``async def`` tool gets an async wrapper. A ``def`` tool gets a ``def``
+    wrapper that the agent calls from a worker thread, such as that of
+    ``perturb.adapters.sync.scenario`` or of a synchronous ``attach`` send; the
+    body runs in that thread. A call on the event loop's own thread would block
+    the arm and ends it as Infrastructure Error. A thread cannot be cancelled: a
+    deadline abandons a body that is running, and its result is dropped. A
+    request that a ``late`` fault held runs in a thread of its own. A ``def``
+    tool that returns an awaitable or a generator, whose work would run
+    unobserved, ends the arm as Infrastructure Error.
 
     A tool's operation is its ``__name__``, and every tool must be registered; an
     unregistered tool is refused here rather than run unobserved. Every registered
@@ -95,11 +112,10 @@ def instrument(
     tool_list = list(tools)
     names: list[str] = []
     for tool in tool_list:
+        _blocking(tool)
         name = tool.__name__
         if name not in session.operations:
             raise ValueError(f"Register tool {name!r} with the Perturb scenario")
-        if not inspect.iscoroutinefunction(tool):
-            raise TypeError(f"Tool {name!r} must be an async function")
         names.append(name)
     missing = sorted(
         {
@@ -122,6 +138,22 @@ def instrument(
     ]
 
 
+def _blocking(tool: Tool) -> bool:
+    """Whether the tool is a ``def`` function. A tool whose call does not run its
+    body to the end, or that is not callable, is refused."""
+    if inspect.iscoroutinefunction(tool):
+        return False
+    if (
+        not callable(tool)
+        or inspect.isgeneratorfunction(tool)
+        or inspect.isasyncgenfunction(tool)
+        or inspect.iscoroutinefunction(type(tool).__call__)
+    ):
+        name = getattr(tool, "__name__", type(tool).__name__)
+        raise TypeError(f"Tool {name!r} must be a def or async def function")
+    return True
+
+
 def _wrap(
     session: Session,
     tool: Tool,
@@ -134,11 +166,11 @@ def _wrap(
     port = Port(session)
     signature = inspect.signature(tool)
 
-    @functools.wraps(tool)
-    async def call(*args: Any, **kwargs: Any) -> Any:
-        async def invoke() -> Any:
-            return await tool(*args, **kwargs)
-
+    async def operate(
+        invoke: Callable[[], Awaitable[Any]],
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+    ) -> Any:
         if kind == "call":
             return await session.call(name, invoke, agent=agent)
         if kind == "read":
@@ -174,6 +206,38 @@ def _wrap(
             return Receipt(result, committed)
 
         return await session.write(name, write, agent=agent)
+
+    if _blocking(tool):
+        bridge = _Bridge(port)
+
+        @functools.wraps(tool)
+        def wait(*args: Any, **kwargs: Any) -> Any:
+            async def invoke(caller: _Caller) -> Any:
+                result = await caller.run(lambda: tool(*args, **kwargs))
+                if (
+                    inspect.isawaitable(result)
+                    or inspect.isgenerator(result)
+                    or inspect.isasyncgen(result)
+                ):
+                    if inspect.iscoroutine(result):
+                        result.close()
+                    raise port.defect(
+                        TypeError(f"Tool {name!r} returned work it had not done")
+                    )
+                return result
+
+            return bridge.run(
+                lambda caller: operate(lambda: invoke(caller), args, kwargs)
+            )
+
+        return wait
+
+    @functools.wraps(tool)
+    async def call(*args: Any, **kwargs: Any) -> Any:
+        async def invoke() -> Any:
+            return await tool(*args, **kwargs)
+
+        return await operate(invoke, args, kwargs)
 
     return call
 
