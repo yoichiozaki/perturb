@@ -1,6 +1,6 @@
 import pytest
 
-from conformance.compare import same_files
+from conformance.compare import file_evidence, same_files
 
 
 def _write(path, document):
@@ -36,6 +36,50 @@ def test_v3_comparison_detects_host_manifest_difference(tmp_path):
     dotnet = _write(tmp_path / "dotnet", prefix + b'{"host":"two"}}')
     with pytest.raises(AssertionError):
         same_files(python, dotnet, names=("run.json",))
+
+
+def test_embedded_v3_comparison_preserves_host_manifest_and_evidence():
+    prefix = (
+        b'<script>{"after":{"apiVersion":"perturb.dev/v3alpha1","name":"n","results":[]'
+    )
+    suffix = (
+        b',"manifest":{"host":"} ,\\"manifest\\":","perturb.sdk":"python"}}}</script>'
+    )
+    python = prefix + suffix
+    other = python.replace(b'"python"', b'"dotnet"')
+    assert file_evidence(python, "report.html") == file_evidence(other, "report.html")
+    assert file_evidence(python, "report.html") != file_evidence(
+        other.replace(b'"name":"n"', b'"name":"other"'), "report.html"
+    )
+    assert file_evidence(python, "report.html") != file_evidence(
+        other.replace(b'"host":"}', b'"host":"other'), "report.html"
+    )
+
+
+def test_v3_finding_bytes_have_no_manifest():
+    value = b'{"apiVersion":"perturb.dev/v3alpha1","name":"finding"}'
+    assert file_evidence(value, "finding-1.json") == value
+
+
+def test_legacy_comparison_retains_existing_behavior(tmp_path):
+    prefix = b'{"apiVersion":"perturb.dev/v1","manifest":'
+    python = _write(tmp_path / "python", prefix + b'{"host":"one"}}')
+    dotnet = _write(tmp_path / "dotnet", prefix + b'{"host":"two"}}')
+    same_files(python, dotnet, names=("run.json",))
+
+
+def test_v1_host_version_label_is_not_a_v3_document(tmp_path):
+    document = (
+        b'{"apiVersion":"perturb.dev/v1","results":[],"manifest":'
+        b'{"apiVersion":"perturb.dev/v3alpha1","other":"host","perturb.sdk":"python"}}'
+    )
+    other = document.replace(b'"python"', b'"dotnet"')
+    python = _write(tmp_path / "python", document)
+    dotnet = _write(tmp_path / "dotnet", other)
+    same_files(python, dotnet, names=("run.json",))
+    assert file_evidence(b"<script>" + document + b"</script>", "report.html") == (
+        file_evidence(b"<script>" + other + b"</script>", "report.html")
+    )
 
 
 @pytest.mark.parametrize(
