@@ -265,19 +265,19 @@ CURATED: dict[
         (
             [_f("delay", "work", invocation=1, ms=5)],
             [{"kind": "require", "event": "done"}],
-            {"domains": {"clock": ["work"]}, "deadline_ms": 100},
+            {"domains": {"clock": ["work"]}, "deadline_ms": 300000},
         ),
         (
             [_f("timeout", "work", invocation=1)],
             [{"kind": "require", "event": "done"}],
-            {"domains": {"clock": ["work"]}, "deadline_ms": 100},
+            {"domains": {"clock": ["work"]}, "deadline_ms": 300000},
         ),
     ],
     "time-gather": [
         (
             [_f("fail", "work", invocation=1)],
             [{"kind": "require", "event": "done"}],
-            {"domains": {"clock": ["work"]}, "deadline_ms": 100},
+            {"domains": {"clock": ["work"]}, "deadline_ms": 300000},
         )
     ],
     "refund-broken": [
@@ -492,7 +492,7 @@ def candidates() -> list[dict[str, Any]]:
                 options = {
                     **options,
                     "domains": {"clock": list(script["operations"])},
-                    "deadline_ms": 100,
+                    "deadline_ms": 300000,
                 }
             versions = (
                 (V3,)

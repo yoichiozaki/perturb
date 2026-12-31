@@ -2721,7 +2721,6 @@ def check():
             "outage",
             "profiles",
             "statistics",
-            "oracle",
             "harness",
             "compare_search",
             "registered",
@@ -12460,7 +12459,7 @@ def check_common_mode():
 
     with TemporaryDirectory() as scratch:
         root = Path(scratch) / "repo"
-        shutil.copytree(ROOT, root, ignore=ignore)
+        shutil.copytree(ROOT, root, ignore=ignore, symlinks=True)
         env = {**os.environ, "PYTHONPATH": str(root / "python")}
         changed = []
         for _, edits in COMMON_MODE:

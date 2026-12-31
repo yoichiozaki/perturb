@@ -4,7 +4,8 @@
   "steps": [
     {"wait": 1000},
     {"try": [{"call": "work"}], "catch": [{"count": "errors"}]},
-    {"mark": "done"}
+    {"mark": "done"},
+    {"wait": 300001}
   ],
   "metrics": {"errors": {"count": "errors"}}
 }
