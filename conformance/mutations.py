@@ -3130,7 +3130,11 @@ MCP = [
     ("if not _writable(message):", "if not _writable({}):"),
     # An MCP session that a fault lost stays lost (#39), caught by the MCP wire
     # cases and the focused lost-session tests.
-    ("if named is not None and named in self._lost:", "if False:"),
+    (
+        "if named is not None and named in self._lost:\n"
+        "            # A session that a fault ended stays lost",
+        "if False:\n            # A session that a fault ended stays lost",
+    ),
     ("                self._lost.add(named)", "                pass"),
     (
         "                        self._session.expose(*injection, False)\n",
@@ -9598,8 +9602,8 @@ TYPESCRIPT = [
     ("mcp.ts", "      if (session !== null) this.lost.add(session);\n", ""),
     (
         "mcp.ts",
-        "carrying(calling, () => this.dispatch(",
-        "carrying(new Calling(name), () => this.dispatch(",
+        "carrying(calling, () =>\n        this.dispatch(",
+        "carrying(new Calling(name), () =>\n        this.dispatch(",
     ),
     (
         "mcp.ts",
