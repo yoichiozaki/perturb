@@ -322,6 +322,20 @@ def _caught(verify, caught):
     return result if caught(result) else verify()
 
 
+def _tap_failures(stdout: bytes) -> bytes:
+    """Each test a TAP report did not pass, with the lines that say why, then
+    its summary: a baseline that fails names its test, even one cancelled by
+    the timeout among two thousand that passed."""
+    lines = stdout.splitlines()
+    failed = [
+        line
+        for n, start in enumerate(lines)
+        if start.lstrip().startswith(b"not ok")
+        for line in lines[n : n + 12]
+    ]
+    return b"\n".join([*failed, b"...", *lines[-10:]])
+
+
 def check():
     cases = [
         (
@@ -12566,7 +12580,7 @@ def check_typescript():
                 for suite in (package / "dist/test").glob("*.test.js")
             )
             baseline = test(every)
-            assert baseline.returncode == 0, baseline.stdout[-4000:]
+            assert baseline.returncode == 0, _tap_failures(baseline.stdout)
             # A missing suite would fail and pass for a caught mutation.
             assert set(suites.values()) <= set(every)
             assert {
