@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import time
@@ -1077,6 +1078,130 @@ def test_a_cancelled_request_leaves_its_effect_unknown():
     _, treated = execute(plan, scenario, {"model": "call"}).results
     assert [e.exposure for e in treated.events if e.kind == "inject"] == ["unknown"]
     assert (treated.outcome, treated.issues) == ("Not Exercised", ("unexposed-1",))
+
+
+@pytest.mark.parametrize(
+    ("reading", "body", "exposure", "outcome", "issues"),
+    [
+        ("read", b"{}", "applied", "Passed", ()),
+        ("close", b"{}", "ineffective", "Not Exercised", ("unexposed-1",)),
+        # Nothing is kept of an empty body, so only a read meets the cut.
+        ("close", b"", "ineffective", "Not Exercised", ("unexposed-1",)),
+        ("leave", b"{}", "unknown", "Not Exercised", ("unexposed-1",)),
+    ],
+)
+def test_a_cut_is_applied_only_when_the_client_reads_up_to_it(
+    reading, body, exposure, outcome, issues
+):
+    # A cut that the client never reads changed nothing that it received
+    # (ADR 0072): it is ineffective when the client closes the body first,
+    # and unknown when the body outlives the arm, whose report would come too
+    # late. The .NET and TypeScript suites require the same.
+    left: list[httpx2.Response] = []
+
+    async def scenario(session):
+        transport = FaultTransport(
+            session, httpx2.MockTransport(lambda _: httpx2.Response(200, content=body))
+        )
+        client = httpx2.AsyncClient(transport=transport)
+        request = client.build_request(
+            "POST", "https://offline.invalid/v1/chat/completions", json={}
+        )
+        response = await client.send(request, stream=True)
+        if reading == "read":
+            with contextlib.suppress(httpx2.RemoteProtocolError):
+                await response.aread()
+        elif reading == "close":
+            await response.aclose()
+        else:
+            left.append(response)
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("model", "cut"),), api_version=V3)
+    control, treated = execute(plan, scenario, {"model": "call"}).results
+    assert control.outcome == "Passed"
+    assert [e.exposure for e in treated.events if e.kind == "inject"] == [exposure]
+    assert (treated.outcome, treated.issues) == (outcome, issues)
+    if left:
+        # Read after its arm ended, the body still fails as cut, and the report
+        # it would make is dropped rather than raised.
+        with pytest.raises(Exception) as raised:
+            asyncio.run(left[1].aread())
+        assert isinstance(raised.value, httpx2.RemoteProtocolError), raised.value
+
+
+def test_a_cut_closed_while_its_arm_stops_reports_nothing():
+    # Closing the body while the arm stops does not raise: the report is
+    # dropped and the cut stays unknown (ADR 0072). The .NET and TypeScript
+    # suites require the same.
+    asked = {"stop": False}
+    closed: list[bool] = []
+
+    async def scenario(session):
+        transport = FaultTransport(
+            session, httpx2.MockTransport(lambda _: httpx2.Response(200, json={}))
+        )
+        client = httpx2.AsyncClient(transport=transport)
+        request = client.build_request(
+            "POST", "https://offline.invalid/v1/chat/completions", json={}
+        )
+        response = await client.send(request, stream=True)
+        if session.treatment:
+            asked["stop"] = True
+            await response.aclose()
+            closed.append(True)
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("model", "cut"),), api_version=V3)
+    result = asyncio.run(
+        run(
+            plan,
+            scenario,
+            target="adapters",
+            operations={"model": "call"},
+            interventions=INTERVENTIONS,
+            stop=lambda: asked["stop"],
+        )
+    )
+    assert closed == [True]
+    treated = result.results[1]
+    assert [e.exposure for e in treated.events if e.kind == "inject"] == ["unknown"]
+    assert treated.outcome == "Aborted"
+
+
+def test_an_effect_before_a_cut_changed_nothing_at_once():
+    # Only the last effect on a request acts. A cut reports the others as soon
+    # as it holds the body, before the client reads it (ADR 0072); the handlers
+    # are wrapped, so their phases do not refuse the pair.
+    async def scenario(session):
+        transport = FaultTransport(
+            session, httpx2.MockTransport(lambda _: httpx2.Response(200, json={}))
+        )
+        async with httpx2.AsyncClient(transport=transport) as client:
+            response = await client.send(
+                client.build_request(
+                    "POST", "https://offline.invalid/v1/chat/completions", json={}
+                ),
+                stream=True,
+            )
+            await response.aclose()
+        return {"done": 1}
+
+    faults = (Fault("model", "truncate"), Fault("model", "cut"))
+    unphased = {k: (lambda c, h=h: h(c)) for k, h in INTERVENTIONS.items()}
+    _, treated = asyncio.run(
+        run(
+            replace(PLAN, faults=faults, api_version=V3),
+            scenario,
+            target="adapters",
+            operations={"model": "call"},
+            interventions=unphased,
+        )
+    ).results
+    assert [e.exposure for e in treated.events if e.kind == "inject"] == [
+        "ineffective",
+        "ineffective",
+    ]
 
 
 def test_the_adapters_declare_where_their_effects_act():

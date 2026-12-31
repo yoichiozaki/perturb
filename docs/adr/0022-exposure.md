@@ -50,7 +50,9 @@ never tested.
   (another attempt or rule, or a second report) is a host defect: the arm ends
   as Infrastructure Error. The HTTP adapters compare the rewritten body with
   the original body serialized the same way (JSON, or each server-sent event),
-  report `cut` as applied, a rewrite of a non-2xx response as ineffective, and
+  report `cut` as applied (since [ADR 0072](0072-a-cut-the-client-never-read.md),
+  only when the client reads up to the cut), a rewrite of a non-2xx response as
+  ineffective, and
   every effect before the last on one request as ineffective. The MCP adapters
   report `session_lost` applied when they answer 404 and ineffective when a
   later rule or the exchange ends the call first. A request that its caller

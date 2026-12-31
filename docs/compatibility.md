@@ -523,6 +523,14 @@ After `repeated_call` changed a Responses answer, the model transports state the
 - **Requests.** In an arm where `repeated_call` was applied to a Responses answer, the service can now receive a request with one more `input` item than the client sent: `{"type": "function_call", "call_id", "name", "arguments"}`, before the first output that answers the copy or its call. A host that asserts on the exact bytes its model server receives sees it. Every other request is sent as the client wrote it.
 - **Searches.** A client that continues a stored response, such as Agent Framework .NET, used to end every `repeated_call` candidate on the Responses API as Infrastructure Error, so its searches were `incomplete` (exit 3). They now complete, and a broken agent's `repeated_call` finding appears where it was hidden.
 
+### A cut the client never read (1.21.0)
+
+The HTTP adapters report `cut` applied when the client reads up to it, ineffective when the client closes the body first, and leave it `unknown` when neither happens while the arm runs ([ADR 0072](adr/0072-a-cut-the-client-never-read.md), [#84](https://github.com/yoichiozaki/perturb/issues/84)). Definitions, records and readers keep their shape.
+
+- **Outcomes.** A `cut` was applied as soon as the adapter returned its response. A `perturb.dev/v3alpha1` arm whose agent never reads a cut body, or closes it before the cut, used to pass; it is now Not Exercised with `unexposed-N`, and a search marks that candidate `ineffective` or `incomplete`. An agent that reads every answer, as the OpenAI SDKs and the reference hosts do, keeps its records.
+- **Timing.** The report comes from the client's read or close, so a host that inspects the record between returning a cut response and reading it sees the effect unreported. A TypeScript response whose status cannot carry a body gets the error at once, and its cut is applied then.
+- **API.** `Port` gains `try_expose(attempt, rule, applied)` (C# `TryExpose`, TypeScript `tryExpose`), which reports as `expose` does unless the arm has ended, reached its deadline or is stopping, and then returns false. `expose` keeps its behavior.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

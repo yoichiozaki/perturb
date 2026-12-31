@@ -915,6 +915,147 @@ public sealed class AdapterTests
         Assert.Equal(["unexposed-1"], treated.Issues);
     }
 
+    private static async Task<HttpResponseMessage> SendCut(Trial trial, CancellationToken ct, string body = "{}")
+    {
+        var client = new HttpClient(new FaultHttpHandler(trial, new FixedHandler(_ =>
+            new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) })));
+        var request = new HttpRequestMessage(HttpMethod.Post, "https://offline.invalid/v1/chat/completions")
+        {
+            Content = new StringContent("{}"),
+        };
+        return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+    }
+
+    private static async Task Drain(HttpContent content)
+    {
+        using var stream = await content.ReadAsStreamAsync();
+        var buffer = new byte[64];
+        while (await stream.ReadAsync(buffer) > 0) { }
+    }
+
+    [Theory]
+    [InlineData("read", "{}", "applied", "Passed")]
+    [InlineData("dispose", "{}", "ineffective", "Not Exercised")]
+    // Nothing is kept of an empty body, so only a read meets the cut.
+    [InlineData("dispose", "", "ineffective", "Not Exercised")]
+    [InlineData("leave", "{}", "unknown", "Not Exercised")]
+    public async Task ACutIsAppliedOnlyWhenTheClientReadsUpToIt(string reading, string body, string exposure,
+        string outcome)
+    {
+        // A cut that the client never reads changed nothing that it received (ADR 0072): it is ineffective when the
+        // client disposes the body first, and unknown when the body outlives the arm, whose report would come too
+        // late. The Python and TypeScript suites require the same.
+        List<HttpResponseMessage> left = [];
+        var run = await Execute(Plan(Experiment.V3, new Fault("model", "cut")), new() { ["model"] = OperationKind.Call },
+            async (trial, ct) =>
+            {
+                var response = await SendCut(trial, ct, body);
+                if (reading == "read")
+                {
+                    try { await Drain(response.Content); }
+                    catch (HttpIOException) { }
+                }
+                else if (reading == "dispose") response.Dispose();
+                else left.Add(response);
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        Assert.Equal("Passed", run.Results[0].Outcome);
+        var treated = run.Results[1];
+        Assert.Equal([exposure], treated.Events.Where(e => e.Kind == "inject").Select(e => e.Exposure));
+        Assert.Equal(outcome, treated.Outcome);
+        Assert.Equal(outcome == "Passed" ? [] : ["unexposed-1"], treated.Issues);
+        if (left.Count > 0)
+        {
+            // Read after its arm ended, the body still fails as cut, and the report it would make is dropped rather
+            // than thrown.
+            await Assert.ThrowsAsync<HttpIOException>(() => Drain(left[1].Content));
+            foreach (var response in left) response.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task ACutDisposedWhileItsArmStopsReportsNothing()
+    {
+        // Disposing the body while the arm stops does not throw: the report is dropped and the cut stays unknown
+        // (ADR 0072). The Python and TypeScript suites require the same.
+        bool stop = false, disposed = false;
+        var registry = new ScenarioRegistry();
+        registry.Register("adapters", new Dictionary<string, OperationKind> { ["model"] = OperationKind.Call },
+            _ => new Lambda(async (trial, ct) =>
+        {
+            var response = await SendCut(trial, ct);
+            if (trial.Arm == "treatment")
+            {
+                stop = true;
+                response.Dispose();
+                disposed = true;
+            }
+            return new Dictionary<string, int> { ["done"] = 1 };
+        }));
+        var run = await new Runner(registry, FaultHttpHandler.Faults, stop: () => stop)
+            .RunAsync(Plan(Experiment.V3, new Fault("model", "cut")));
+        Assert.True(disposed);
+        var treated = run.Results[1];
+        Assert.Equal(["unknown"], treated.Events.Where(e => e.Kind == "inject").Select(e => e.Exposure));
+        Assert.Equal("Aborted", treated.Outcome);
+    }
+
+    [Fact]
+    public async Task ACutDisposedAfterItsDeadlineReportsNothing()
+    {
+        // At its deadline the arm cancels its token before it ends, and a body disposed as the token cancels reports
+        // nothing and does not throw (ADR 0072). The disposal races the end of the arm, so the arm runs ten times.
+        // Python and TypeScript end the arm before they cancel it, as the leftover body of
+        // ACutIsAppliedOnlyWhenTheClientReadsUpToIt shows.
+        for (int i = 0; i < 10; i++)
+        {
+            var disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var registry = new ScenarioRegistry();
+            registry.Register("adapters", new Dictionary<string, OperationKind> { ["model"] = OperationKind.Call },
+                _ => new Lambda(async (trial, ct) =>
+                {
+                    var response = await SendCut(trial, ct);
+                    if (trial.Arm == "treatment")
+                    {
+                        using var registration = ct.Register(() =>
+                        {
+                            response.Dispose();
+                            disposed.TrySetResult();
+                        });
+                        await Task.Delay(Timeout.Infinite, ct);
+                    }
+                    return new Dictionary<string, int> { ["done"] = 1 };
+                }));
+            var plan = Experiment.Create("adapters", "adapters", "Adapters surface faults natively.",
+                [new Fault("model", "cut")], [new Check("min", "done", 1)], deadlineMs: 100,
+                customFaults: FaultHttpHandler.Faults.Keys.ToHashSet(), apiVersion: Experiment.V3);
+            var run = await new Runner(registry, FaultHttpHandler.Faults).RunAsync(plan);
+            await disposed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var treated = run.Results[1];
+            Assert.Equal(["unknown"], treated.Events.Where(e => e.Kind == "inject").Select(e => e.Exposure));
+            Assert.Equal("Aborted", treated.Outcome);
+        }
+    }
+
+    [Fact]
+    public async Task AnEffectBeforeACutChangedNothingAtOnce()
+    {
+        // Only the last effect on a request acts. A cut reports the others as soon as it holds the body, before the
+        // client reads it (ADR 0072); the handlers are wrapped, so their phases do not refuse the pair.
+        var registry = new ScenarioRegistry();
+        registry.Register("adapters", new Dictionary<string, OperationKind> { ["model"] = OperationKind.Call },
+            _ => new Lambda(async (trial, ct) =>
+        {
+            (await SendCut(trial, ct)).Dispose();
+            return new Dictionary<string, int> { ["done"] = 1 };
+        }));
+        var unphased = FaultHttpHandler.Faults.ToDictionary(p => p.Key, p => (FaultHandler)((c, t) => p.Value(c, t)));
+        var run = await new Runner(registry, unphased)
+            .RunAsync(Plan(Experiment.V3, new Fault("model", "truncate"), new Fault("model", "cut")));
+        Assert.Equal(["ineffective", "ineffective"],
+            run.Results[1].Events.Where(e => e.Kind == "inject").Select(e => e.Exposure));
+    }
+
     [Fact]
     public async Task TwoResponseEffectsOnOneRequestAreRefused()
     {

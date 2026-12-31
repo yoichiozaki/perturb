@@ -370,9 +370,7 @@ class FaultTransport(Generic[Req, Resp]):
                 self._expose(flight, False)
                 raise
             if flight.effect == "cut":
-                cut = await self._cut(request, response)
-                self._expose(flight, True)
-                return cut
+                return await self._cut(request, response, flight)
             if flight.effect == "swap_subject" or flight.effect in _REWRITES:
                 rewritten, changed = await self._rewrite(request, response, flight)
                 self._expose(flight, changed)
@@ -541,8 +539,11 @@ class FaultTransport(Generic[Req, Resp]):
             ),
         )
 
-    async def _cut(self, request: Req, response: Resp) -> Resp:
-        """The real response, whose raw body stops halfway with a dropped connection."""
+    async def _cut(self, request: Req, response: Resp, flight: _Flight) -> Resp:
+        """The real response, whose raw body stops halfway with a dropped
+        connection. The cut is applied when the client reads up to it and
+        ineffective when the client closes the body first; the effects before
+        it on the request are ineffective at once (ADR 0072)."""
         lib = _library(request)
         real: Any = response
         try:
@@ -555,15 +556,31 @@ class FaultTransport(Generic[Req, Resp]):
         finally:
             await real.aclose()
         kept = body[: len(body) // 2]
+        *earlier, (attempt, rule) = flight.injections
+        for before in earlier:
+            self._session.expose(*before, False)
+        flight.injections.clear()
+        port = self._port
+        reported = False
+
+        def report(applied: bool) -> None:
+            nonlocal reported
+            if not reported:
+                reported = True
+                port.try_expose(attempt, rule, applied)
 
         class Cut(lib.AsyncByteStream):  # type: ignore[misc,name-defined]
             async def __aiter__(self) -> Any:
                 if kept:
                     yield kept
+                report(True)
                 raise lib.RemoteProtocolError(
                     "Perturb cut the response body: the connection closed early",
                     request=request,
                 )
+
+            async def aclose(self) -> None:
+                report(False)
 
         return cast(
             Resp,

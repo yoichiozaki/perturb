@@ -861,6 +861,123 @@ test("a cancelled request leaves its effect unknown and its error unnoted", asyn
   assert.deepStrictEqual([treated.outcome, treated.issues], ["Not Exercised", ["unexposed-1"]]);
 });
 
+function sendCut(session: Session, body: string | null = "{}", status = 200): Promise<Response> {
+  const send = faultFetch(session, async () => new Response(body, { status }));
+  return send("https://offline.invalid/v1/chat/completions", { method: "POST", body: "{}" });
+}
+
+for (const [reading, body, exposure, outcome] of [
+  ["read", "{}", "applied", "Passed"],
+  ["cancel", "{}", "ineffective", "Not Exercised"],
+  // Nothing is kept of an empty body, so only a read meets the cut.
+  ["cancel", "", "ineffective", "Not Exercised"],
+  ["leave", "{}", "unknown", "Not Exercised"],
+] as const) {
+  test(`a cut is applied only when the client reads up to it: ${reading} ${JSON.stringify(body)}`, async () => {
+    // A cut that the client never reads changed nothing that it received
+    // (ADR 0072): it is ineffective when the client cancels the body first,
+    // and unknown when the body outlives the arm, whose report would come too
+    // late. The Python and .NET suites require the same.
+    const left: Response[] = [];
+    const [control, treated] = rows(
+      await execute(plan([{ operation: "model", kind: "cut" }], "perturb.dev/v3alpha1"), async (session) => {
+        const response = await sendCut(session, body);
+        if (reading === "read") await response.arrayBuffer().catch(() => undefined);
+        else if (reading === "cancel") await response.body?.cancel();
+        else left.push(response);
+        return { done: 1 };
+      }),
+    );
+    assert.equal(control.outcome, "Passed");
+    assert.deepStrictEqual(
+      treated.events.filter((e) => e.kind === "inject").map((e) => e.exposure),
+      [exposure],
+    );
+    assert.deepStrictEqual([treated.outcome, treated.issues], [outcome, outcome === "Passed" ? [] : ["unexposed-1"]]);
+    if (left.length > 0) {
+      // Read after its arm ended, the body still fails as cut, and the report
+      // it would make is dropped rather than thrown.
+      await assert.rejects(
+        (left[1] as Response).arrayBuffer(),
+        (failure: Error) => failure instanceof TypeError && failure.message.includes("cut the response body"),
+      );
+    }
+  });
+}
+
+test("a cut of a status without a body fails the request at once", async () => {
+  // The status cannot carry half of a body, so the client gets the error as
+  // its answer, and the cut is applied.
+  const [, treated] = rows(
+    await execute(plan([{ operation: "model", kind: "cut" }], "perturb.dev/v3alpha1"), async (session) => {
+      if (session.treatment) await assert.rejects(sendCut(session, null, 204), TypeError);
+      return { done: 1 };
+    }),
+  );
+  assert.deepStrictEqual(
+    treated.events.filter((e) => e.kind === "inject").map((e) => e.exposure),
+    ["applied"],
+  );
+  assert.equal(treated.outcome, "Passed");
+});
+
+test("a cut cancelled while its arm stops reports nothing", async () => {
+  // Cancelling the body while the arm stops does not throw: the report is
+  // dropped and the cut stays unknown (ADR 0072). The Python and .NET suites
+  // require the same.
+  let stop = false;
+  let cancelled = false;
+  const result = await run(
+    plan([{ operation: "model", kind: "cut" }], "perturb.dev/v3alpha1"),
+    async (session) => {
+      const response = await sendCut(session);
+      if (session.treatment) {
+        stop = true;
+        await response.body?.cancel();
+        cancelled = true;
+      }
+      return { done: 1 };
+    },
+    { target: "adapters", operations: { model: "call" }, interventions: INTERVENTIONS, stop: () => stop },
+  );
+  assert.ok(cancelled);
+  const [, treated] = rows(result);
+  assert.deepStrictEqual(
+    treated.events.filter((e) => e.kind === "inject").map((e) => e.exposure),
+    ["unknown"],
+  );
+  assert.equal(treated.outcome, "Aborted");
+});
+
+test("an effect before a cut changed nothing at once", async () => {
+  // Only the last effect on a request acts. A cut reports the others as soon
+  // as it holds the body, before the client reads it (ADR 0072); the handlers
+  // are wrapped, so their phases do not refuse the pair.
+  const unphased = Object.fromEntries(
+    Object.entries(INTERVENTIONS).map(([kind, handler]) => [kind, (context: Parameters<typeof handler>[0]) => handler(context)]),
+  );
+  const [, treated] = rows(
+    await run(
+      plan(
+        [
+          { operation: "model", kind: "truncate" },
+          { operation: "model", kind: "cut" },
+        ],
+        "perturb.dev/v3alpha1",
+      ),
+      async (session) => {
+        await (await sendCut(session)).body?.cancel();
+        return { done: 1 };
+      },
+      { target: "adapters", operations: { model: "call" }, interventions: unphased },
+    ),
+  );
+  assert.deepStrictEqual(
+    treated.events.filter((e) => e.kind === "inject").map((e) => e.exposure),
+    ["ineffective", "ineffective"],
+  );
+});
+
 test("a custom failing kind named like an object member answers 500", async () => {
   // STATUS is a plain object, so STATUS["toString"] was Object.prototype's
   // function and new Response threw for that status.

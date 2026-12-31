@@ -462,6 +462,7 @@
     "Perturb.Pool.Void .ctor(Int32, System.Collections.Generic.IReadOnlyList`1[System.Int32], System.Collections.Generic.IReadOnlyList`1[System.String], System.String, Perturb.Statistics, System.Collections.Generic.IReadOnlyList`1[System.String]) Runs,Seeds,Verdicts,Verdict,Statistics,Warnings",
     "Perturb.Pool: System.Object System.IEquatable`1[Perturb.Pool]",
     "Perturb.Port.Boolean Interrupted(System.Exception, System.Threading.CancellationToken) error,cancellationToken",
+    "Perturb.Port.Boolean TryExpose(Int32, Int32, Boolean) attempt,rule,applied",
     "Perturb.Port.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind] Operations read:True write:",
     "Perturb.Port.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind] get_Operations()",
     "Perturb.Port.System.Exception Defect(System.Exception) error",
@@ -1003,6 +1004,7 @@
     "Port.note": "def note(self, name: str, *, agent: str='agent') -> None",
     "Port.operations": "@property\ndef operations(self) -> Mapping[str, Capability]",
     "Port.read": "async def read(self, name: str, action: Callable[[], Awaitable[T]], *, agent: str='agent', replacement: Callable[[str], T] | None=None, offers: Iterable[str]=()) -> T | str",
+    "Port.try_expose": "def try_expose(self, attempt: int, rule: int, applied: bool) -> bool",
     "Port.write": "async def write(self, name: str, action: Callable[[], Awaitable[Receipt[T]]], *, agent: str='agent', offers: Iterable[str]=()) -> T",
     "ProfileCase": [
       "name: str",
@@ -1436,7 +1438,7 @@
       "export interface PoolOptions { readonly bound?: number | null; readonly confidence?: number; }"
     ],
     "Port": [
-      "export declare class Port { constructor(session: Session); get operations(): ReadonlyMap<string, Capability>; read<T>(name: string, action: () => Promise<T>, options?: PortReadOptions<T>): Promise<T | string>; call<T>(name: string, action: () => Promise<T>, options?: PortOptions): Promise<T>; write<T>(name: string, action: () => Promise<Receipt<T>>, options?: PortOptions): Promise<T>; member<T>(turn: number, index: number, count: number, work: () => Promise<T>, options?: { readonly signal?: AbortSignal | null; }): Promise<T>; defect<E>(error: E): E; expose(attempt: number, rule: number, applied: boolean): void; note(name: string, options?: OperationOptions): void; }"
+      "export declare class Port { constructor(session: Session); get operations(): ReadonlyMap<string, Capability>; read<T>(name: string, action: () => Promise<T>, options?: PortReadOptions<T>): Promise<T | string>; call<T>(name: string, action: () => Promise<T>, options?: PortOptions): Promise<T>; write<T>(name: string, action: () => Promise<Receipt<T>>, options?: PortOptions): Promise<T>; member<T>(turn: number, index: number, count: number, work: () => Promise<T>, options?: { readonly signal?: AbortSignal | null; }): Promise<T>; defect<E>(error: E): E; expose(attempt: number, rule: number, applied: boolean): void; tryExpose(attempt: number, rule: number, applied: boolean): boolean; note(name: string, options?: OperationOptions): void; }"
     ],
     "PortOptions": [
       "export interface PortOptions extends OperationOptions { readonly offers?: Iterable<string>; readonly signal?: AbortSignal | null; }"

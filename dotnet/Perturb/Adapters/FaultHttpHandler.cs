@@ -206,12 +206,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
                 Expose(flight, false);
                 throw;
             }
-            if (flight.Effect == "cut")
-            {
-                var cut = await CutAsync(response, cancellationToken).ConfigureAwait(false);
-                Expose(flight, true);
-                return cut;
-            }
+            if (flight.Effect == "cut") return await CutAsync(response, flight, cancellationToken).ConfigureAwait(false);
             if (flight.Effect is { } kind && (kind == Swap || ModelResponses.Kinds.Contains(kind)))
             {
                 var (rewritten, changed) = await RewriteAsync(response, flight, cancellationToken).ConfigureAwait(false);
@@ -432,8 +427,10 @@ public sealed class FaultHttpHandler : DelegatingHandler
         return output.ToArray();
     }
 
-    // The real response, whose body stops halfway with a dropped connection.
-    private async Task<HttpResponseMessage> CutAsync(HttpResponseMessage response,
+    // The real response, whose body stops halfway with a dropped connection. The cut is applied when the client reads
+    // up to it and ineffective when the client disposes the body first; the effects before it on the request are
+    // ineffective at once (ADR 0072).
+    private async Task<HttpResponseMessage> CutAsync(HttpResponseMessage response, Flight flight,
         CancellationToken cancellationToken)
     {
         var real = response.Content;
@@ -448,14 +445,23 @@ public sealed class FaultHttpHandler : DelegatingHandler
             if (errorNote is not null && ex is not OperationCanceledException) port.Note(errorNote, agent);
             throw;
         }
-        var content = new StreamContent(new CutStream(body.AsMemory(0, body.Length / 2)));
+        var (attempt, rule) = flight.Injections[^1];
+        for (int n = 0; n < flight.Injections.Count - 1; n++)
+            port.Expose(flight.Injections[n].Attempt, flight.Injections[n].Rule, false);
+        flight.Injections.Clear();
+        int reported = 0;
+        void Report(bool applied)
+        {
+            if (Interlocked.Exchange(ref reported, 1) == 0) port.TryExpose(attempt, rule, applied);
+        }
+        var content = new StreamContent(new CutStream(body.AsMemory(0, body.Length / 2), Report));
         foreach (var header in real.Headers) content.Headers.TryAddWithoutValidation(header.Key, header.Value);
         response.Content = content;
         real.Dispose();
         return response;
     }
 
-    private sealed class CutStream(ReadOnlyMemory<byte> kept) : Stream
+    private sealed class CutStream(ReadOnlyMemory<byte> kept, Action<bool> report) : Stream
     {
         private int position;
 
@@ -479,8 +485,11 @@ public sealed class FaultHttpHandler : DelegatingHandler
         {
             if (buffer.IsEmpty) return 0;
             if (position == kept.Length)
+            {
+                report(true);
                 throw new HttpIOException(HttpRequestError.ResponseEnded,
                     "Perturb cut the response body: the connection closed early.");
+            }
             var count = Math.Min(buffer.Length, kept.Length - position);
             kept.Span.Slice(position, count).CopyTo(buffer);
             position += count;
@@ -503,5 +512,11 @@ public sealed class FaultHttpHandler : DelegatingHandler
         public override void SetLength(long value) => throw new NotSupportedException();
 
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) report(false);
+            base.Dispose(disposing);
+        }
     }
 }

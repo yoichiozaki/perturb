@@ -3240,6 +3240,49 @@ ADAPTER_CONTROLS = [
             )
         ],
     ),
+    # A cut the client never read (ADR 0072): reported only when the client
+    # reads up to it or closes the body, never after the arm or while it stops,
+    # and the effects before it at once.
+    (
+        "adapters/transport.py",
+        "cut_is_applied_only or cut_closed_while or before_a_cut",
+        [
+            (
+                "                port.try_expose(attempt, rule, applied)",
+                "                port.expose(attempt, rule, applied)",
+            ),
+            (
+                "            async def aclose(self) -> None:\n                report(False)",
+                "            async def aclose(self) -> None:\n                pass",
+            ),
+            (
+                "                report(True)\n                raise lib.RemoteProtocolError(",
+                "                raise lib.RemoteProtocolError(",
+            ),
+            (
+                "        for before in earlier:\n"
+                "            self._session.expose(*before, False)\n",
+                "",
+            ),
+            ("            if not reported:", "            if True:"),
+        ],
+    ),
+    (
+        "engine.py",
+        "cut_is_applied_only or cut_closed_while",
+        [
+            (
+                "        if self._closed:\n            return False\n"
+                "        if self._aborted or _killed() or self._stop():",
+                "        if self._aborted or _killed() or self._stop():",
+            ),
+            (
+                "        if self._aborted or _killed() or self._stop():\n"
+                "            return False\n        self.expose(attempt, rule, applied)",
+                "        self.expose(attempt, rule, applied)",
+            ),
+        ],
+    ),
     ("adapters/agent_framework.py", "harness", DRIVER),
     ("adapters/agent_framework.py", "middleware_keeps", RAISED),
     ("adapters/scripted.py", "harness", SCRIPTED),
@@ -3838,6 +3881,50 @@ MODEL_FAULTS_DOTNET = [
         "new(document => { ChoiceList(document); return document; },",
         "new(document => { ChoiceList(document); return new JsonObject(); },",
     ),
+    # A cut the client never read (ADR 0072): reported only when the client
+    # reads up to it or disposes the body, never after the arm or once its token
+    # is cancelled, and the effects before it at once.
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "port.TryExpose(attempt, rule, applied);",
+        "port.Expose(attempt, rule, applied);",
+    ),
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "if (disposing) report(false);",
+        "if (!disposing) report(false);",
+    ),
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "                report(true);\n                throw new HttpIOException(",
+        "                throw new HttpIOException(",
+    ),
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "for (int n = 0; n < flight.Injections.Count - 1; n++)",
+        "for (int n = 0; n < 0; n++)",
+    ),
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "if (Interlocked.Exchange(ref reported, 1) == 0)",
+        "if (Interlocked.Exchange(ref reported, 1) >= 0)",
+    ),
+    (
+        "Trial.cs",
+        "if (completed || cancellation.IsCancellationRequested) return false;",
+        "if (cancellation.IsCancellationRequested) return false;",
+    ),
+    (
+        "Trial.cs",
+        "if (completed || cancellation.IsCancellationRequested) return false;",
+        "if (completed) return false;",
+    ),
+    (
+        "Trial.cs",
+        '            if (stopped || Environment.GetEnvironmentVariable("PERTURB_STOP") == "1"'
+        " || stop?.Invoke() == true)\n                return false;\n            Expose(",
+        "            Expose(",
+    ),
 ]
 
 
@@ -3872,7 +3959,11 @@ def check_http_dotnet():
         "|FullyQualifiedName~RetriedStatusesAskTheSdkToWaitOneMillisecond"
         "|FullyQualifiedName~TheSdkReadsEachModelResponseFault"
         "|FullyQualifiedName~TheAdaptersDeclareWhereTheirEffectsAct"
-        "|FullyQualifiedName~ExplorationCutsFiltersAndTruncatesEveryModelCallUnasked",
+        "|FullyQualifiedName~ExplorationCutsFiltersAndTruncatesEveryModelCallUnasked"
+        "|FullyQualifiedName~ACutIsAppliedOnlyWhenTheClientReadsUpToIt"
+        "|FullyQualifiedName~ACutDisposedWhileItsArmStopsReportsNothing"
+        "|FullyQualifiedName~ACutDisposedAfterItsDeadlineReportsNothing"
+        "|FullyQualifiedName~AnEffectBeforeACutChangedNothingAtOnce",
         [(f"Perturb/{file}", old, new) for file, old, new in MODEL_FAULTS_DOTNET],
     )
 
@@ -8383,8 +8474,8 @@ TYPESCRIPT = [
     ),
     (
         "fetch.ts",
-        "        this.expose(flight, true);",
-        "        this.expose(flight, false);",
+        "            report(true);\n            controller.error(lost());",
+        "            report(false);\n            controller.error(lost());",
     ),
     (
         "fetch.ts",
@@ -8404,8 +8495,8 @@ TYPESCRIPT = [
     ),
     (
         "fetch.ts",
-        "    if (BODILESS.has(response.status)) throw lost();",
-        "    if (BODILESS.has(response.status) && body.length > 0) throw lost();",
+        "    if (BODILESS.has(response.status)) {",
+        "    if (BODILESS.has(response.status) && body.length > 0) {",
     ),
     (
         "fetch.ts",
@@ -10577,6 +10668,48 @@ TYPESCRIPT = [
         "fetch.ts",
         "if (signal?.aborted !== true) this.noteError();",
         "if (signal?.aborted !== true || signal.aborted) this.noteError();",
+    ),
+    # A cut the client never read (ADR 0072): reported only when the client
+    # reads up to it or cancels the body, never after the arm, and the effects
+    # before it at once.
+    (
+        "fetch.ts",
+        "      port.tryExpose(attempt, rule, applied);",
+        "      port.expose(attempt, rule, applied);",
+    ),
+    (
+        "fetch.ts",
+        "        cancel() {\n          report(false);\n        },",
+        "        cancel() {},",
+    ),
+    (
+        "fetch.ts",
+        "            report(true);\n            controller.error(lost());",
+        "            controller.error(lost());",
+    ),
+    (
+        "fetch.ts",
+        "    for (const [other, otherRule] of flight.injections.slice(0, -1))"
+        " this.port.expose(other, otherRule, false);\n",
+        "",
+    ),
+    (
+        "fetch.ts",
+        "      report(true);\n      throw lost();",
+        "      throw lost();",
+    ),
+    ("fetch.ts", "      { highWaterMark: 0 },\n", ""),
+    (
+        "engine.ts",
+        "  tryExpose(attempt: number, rule: number, applied: boolean): boolean {\n"
+        "    if (this.closed) return false;\n",
+        "  tryExpose(attempt: number, rule: number, applied: boolean): boolean {\n",
+    ),
+    (
+        "engine.ts",
+        "    if (this.aborted || killed() || this.stopRequested()) return false;\n"
+        "    this.expose(attempt, rule, applied);",
+        "    this.expose(attempt, rule, applied);",
     ),
     (
         "mcp.ts",

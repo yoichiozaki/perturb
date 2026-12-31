@@ -204,6 +204,14 @@ public sealed class Port
     /// <summary><see cref="Trial.Expose"/>: what a continued effect did.</summary>
     public void Expose(int attempt, int rule, bool applied) => trial.Expose(attempt, rule, applied);
 
+    /// <summary>
+    /// <see cref="Expose"/> for a report that can come after the arm ended, such as whether the client read a response
+    /// body: once the arm has ended, reached its deadline or is stopping, the report is dropped, the effect stays
+    /// <c>unknown</c> and the result is <c>false</c>. Otherwise it reports as <see cref="Expose"/> does and returns
+    /// <c>true</c>.
+    /// </summary>
+    public bool TryExpose(int attempt, int rule, bool applied) => trial.TryExpose(attempt, rule, applied);
+
     /// <summary><see cref="Trial.Note"/>: a diagnostic observation that no rule or check reads.</summary>
     public void Note(string name, string agent = "agent") => trial.Note(name, agent);
 

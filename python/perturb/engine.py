@@ -1286,6 +1286,16 @@ class Session:
             )
         self._exposed(index, "applied" if applied else "ineffective")
 
+    def _try_expose(self, attempt: int, rule: int, applied: bool) -> bool:
+        """``expose`` unless the arm has ended, reached its deadline or is
+        stopping: then the report is dropped and the effect stays ``unknown``."""
+        if self._closed:
+            return False
+        if self._aborted or _killed() or self._stop():
+            return False
+        self.expose(attempt, rule, applied)
+        return True
+
     def mark(self, name: str, *, agent: str = "agent") -> None:
         """Record a state that rules (``after``) and checks can refer to."""
         self._guard()
@@ -2022,6 +2032,14 @@ class Port:
     def expose(self, attempt: int, rule: int, applied: bool) -> None:
         """``session.expose``: what a continued effect did."""
         self._session.expose(attempt, rule, applied)
+
+    def try_expose(self, attempt: int, rule: int, applied: bool) -> bool:
+        """``expose`` for a report that can come after the arm ended, such as
+        whether the client read a response body: once the arm has ended,
+        reached its deadline or is stopping, the report is dropped, the effect
+        stays ``unknown`` and the result is False. Otherwise it reports as
+        ``expose`` does and returns True."""
+        return self._session._try_expose(attempt, rule, applied)
 
     def note(self, name: str, *, agent: str = "agent") -> None:
         """``session.note``: a diagnostic observation that no rule or check reads."""

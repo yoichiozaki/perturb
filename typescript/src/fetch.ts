@@ -405,11 +405,7 @@ class FaultFetch {
         if (error instanceof Injected) return injected(error.kind, this.retryAfter);
         throw error;
       }
-      if (flight.effect === "cut") {
-        const cut = await this.cut(response, signal);
-        this.expose(flight, true);
-        return cut;
-      }
+      if (flight.effect === "cut") return this.cut(response, flight, signal);
       if (flight.effect !== null && (flight.effect === SWAP || REWRITES.has(flight.effect))) {
         const [rewritten, changed] = await this.rewrite(response, flight, signal);
         this.expose(flight, changed);
@@ -480,25 +476,49 @@ class FaultFetch {
     }
   }
 
-  /** The real response, whose body stops halfway with a dropped connection. */
-  private async cut(response: Response, signal: AbortSignal | null): Promise<Response> {
+  /**
+   * The real response, whose body stops halfway with a dropped connection. The
+   * cut is applied when the client reads up to it and ineffective when the
+   * client cancels the body first; the effects before it on the request are
+   * ineffective at once (ADR 0072).
+   */
+  private async cut(response: Response, flight: Flight, signal: AbortSignal | null): Promise<Response> {
     const body = await this.body(response, signal);
     const lost = (): TypeError =>
       new TypeError("Perturb cut the response body: the connection closed early");
-    if (BODILESS.has(response.status)) throw lost();
+    const [attempt, rule] = flight.injections[flight.injections.length - 1] as [number, number];
+    for (const [other, otherRule] of flight.injections.slice(0, -1)) this.port.expose(other, otherRule, false);
+    flight.injections.length = 0;
+    const port = this.port;
+    // A stream that errored is not cancelled, and one that was cancelled is not pulled, so it reports once.
+    const report = (applied: boolean): void => {
+      port.tryExpose(attempt, rule, applied);
+    };
+    if (BODILESS.has(response.status)) {
+      // A status without a body cannot carry half of one: the client gets the error at once.
+      report(true);
+      throw lost();
+    }
     const kept = body.slice(0, Math.floor(body.length / 2));
     let sent = kept.length === 0;
-    // Each read pulls once: first the kept half, then the error.
-    const stream = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        if (sent) {
-          controller.error(lost());
-        } else {
-          sent = true;
-          controller.enqueue(kept);
-        }
+    // Each read pulls once, and only a read pulls: first the kept half, then the error.
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (sent) {
+            report(true);
+            controller.error(lost());
+          } else {
+            sent = true;
+            controller.enqueue(kept);
+          }
+        },
+        cancel() {
+          report(false);
+        },
       },
-    });
+      { highWaterMark: 0 },
+    );
     return new Response(stream, {
       status: response.status,
       statusText: response.statusText,

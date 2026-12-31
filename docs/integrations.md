@@ -56,6 +56,8 @@ Each HTTP attempt is one invocation, so `limit: 3` on `rate_limit` rejects three
 
 The cut point is half the body's bytes, so it can fall inside an event; SDKs drop the partial event. Perturb reads the whole real body before it returns the first half, so the first chunks arrive when the real response has finished, not as the provider sent them. A cut changes what an agent receives, not when it receives it.
 
+The cut is `applied` when the client reads up to it and gets the transport's error, and `ineffective` when the client closes the body first. A body that is neither read to the cut nor closed while the arm runs leaves it `unknown`, so a `perturb.dev/v3alpha1` arm whose agent never reads a cut body is Not Exercised rather than Passed ([ADR 0072](adr/0072-a-cut-the-client-never-read.md)). The OpenAI SDKs read every answer to the end, so their cuts are applied.
+
 ### Truncated responses
 
 `truncate` sends the real request and returns the real response to a Chat Completions or Responses request as if the model had hit its output limit, the most common way an answer comes back incomplete without an error. The response keeps the first half of its text, counted in Unicode code points, loses its tool calls, and states the API's length stop ([ADR 0013](adr/0013-model-response-faults.md)):

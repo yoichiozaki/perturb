@@ -610,6 +610,22 @@ public sealed class Trial
         }
     }
 
+    // Expose unless the arm has ended, reached its deadline or is stopping: then the report is dropped and the effect
+    // stays unknown.
+    internal bool TryExpose(int attempt, int rule, bool applied)
+    {
+        lock (events)
+        {
+            // The arm's token is cancelled at its deadline, at a stop and at the caller's cancellation, before the arm
+            // ends: a body disposed as the token cancels is dropped too.
+            if (completed || cancellation.IsCancellationRequested) return false;
+            if (stopped || Environment.GetEnvironmentVariable("PERTURB_STOP") == "1" || stop?.Invoke() == true)
+                return false;
+            Expose(attempt, rule, applied);
+            return true;
+        }
+    }
+
     private void Exposed(int index, string exposure)
     {
         lock (events)

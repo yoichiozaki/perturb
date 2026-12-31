@@ -1639,6 +1639,18 @@ export class Session {
     this.exposed(index, applied ? "applied" : "ineffective");
   }
 
+  /**
+   * expose unless the arm has ended, reached its deadline or is stopping: then
+   * the report is dropped and the effect stays unknown.
+   * @internal
+   */
+  tryExpose(attempt: number, rule: number, applied: boolean): boolean {
+    if (this.closed) return false;
+    if (this.aborted || killed() || this.stopRequested()) return false;
+    this.expose(attempt, rule, applied);
+    return true;
+  }
+
   /** Record a state that rules (after) and checks can refer to. */
   mark(name: string, options: OperationOptions = {}): void {
     this.guard();
@@ -2397,6 +2409,16 @@ export class Port {
   /** session.expose: what a continued effect did. */
   expose(attempt: number, rule: number, applied: boolean): void {
     this.session.expose(attempt, rule, applied);
+  }
+
+  /**
+   * expose for a report that can come after the arm ended, such as whether the
+   * client read a response body: once the arm has ended, reached its deadline
+   * or is stopping, the report is dropped, the effect stays unknown and the
+   * result is false. Otherwise it reports as expose does and returns true.
+   */
+  tryExpose(attempt: number, rule: number, applied: boolean): boolean {
+    return this.session.tryExpose(attempt, rule, applied);
   }
 
   /** session.note: a diagnostic observation that no rule or check reads. */
