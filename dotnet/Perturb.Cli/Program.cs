@@ -29,7 +29,7 @@ namespace Perturb.Cli
     {
         // The usage of the Python command line's parsers, as the TypeScript command line prints it (ADR 0046).
         private const string Usage = """
-            usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,pool,explore,verify-search,compare-search} ...
+            usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,pool,explore,verify-search,compare-search,migrate} ...
 
             Run Perturb experiments on the built-in simulations and read records. Options
             go before or after the paths, as --name value or --name=value; -h or --help
@@ -68,6 +68,11 @@ namespace Perturb.Cli
               compare-search BEFORE PATH [--out DIR] [--sarif]
                                      compare the findings of two explorations of one
                                      definition; exit 1 on a new finding
+              migrate PATH [--check] [--out PATH]
+                                     write definitions in a file or directory as
+                                     perturb.dev/v3alpha1 and print each change that can
+                                     alter a verdict; --check writes nothing and exits 1
+                                     when one would change
 
             --sarif also writes report.sarif, explore.sarif or changes.sarif beside the
             JUnit file: SARIF 2.1.0 for code scanning, with each result located at PATH.
@@ -77,7 +82,7 @@ namespace Perturb.Cli
 
         private static readonly string[] Names =
             ["semantic", "init", "validate", "run", "replay", "report", "compare", "pool", "explore", "verify-search",
-                "compare-search"];
+                "compare-search", "migrate"];
 
         /// <param name="stopRequested">Checked before each operation, as the CLI's first Ctrl+C.</param>
         public static async Task<int> ExecuteAsync(string[] args, CancellationToken token = default,
@@ -158,6 +163,7 @@ namespace Perturb.Cli
                             return found.ExitCode;
                         }
                     case "compare-search": return CompareSearch(options);
+                    case "migrate": return Migrate(options);
                     case "pool": return PoolRecords(options);
                     case "explore": return await ExploreAsync(options, token, stopRequested);
                     default: return await GenerateAsync(command, options, token, stopRequested);
@@ -620,6 +626,67 @@ namespace Perturb.Cli
         }
 
         private static Run LoadRun(string path) => Run.Parse(Read(path, Run.ByteLimit));
+
+        // perturb migrate (ADR 0083). Every definition is read and migrated before anything is written, so an invalid one
+        // leaves every file as it was.
+        private static int Migrate(Options options)
+        {
+            string? output = options.Out;
+            if (options.Check && output != null)
+                throw new InvalidOperationException("--check writes nothing; leave out --out");
+            string source = options.Path;
+            bool folder = Directory.Exists(source);
+            // Ordinal order of the names, as validate reads a folder.
+            var files = folder
+                ? Directory.GetFiles(source, "*.json", SearchOption.TopDirectoryOnly)
+                    .OrderBy(file => Path.GetFileName(file), CodePoints.Instance).ToArray()
+                : [source];
+            if (files.Length == 0) throw new FormatException("Provide at least one experiment JSON file.");
+            var migrations = new List<(string File, Migration.Result Found, string Text)>();
+            foreach (var file in files)
+            {
+                try
+                {
+                    var found = Migration.Migrate(Read(file, Experiment.ByteLimit));
+                    migrations.Add((file, found, found.Text()));
+                }
+                catch (Exception ex) when (ex is FormatException or JsonException or ArgumentException)
+                {
+                    throw new FormatException($"{file}: {(ex is ArgumentException a ? Describe(a) : ex.Message)}", ex);
+                }
+            }
+            bool outdated = false;
+            foreach (var (file, found, text) in migrations)
+            {
+                outdated |= !found.Current;
+                if (options.Check)
+                    Console.WriteLine(found.Current ? $"Current: {file}" : $"Outdated: {file} ({found.Source})");
+                else if (output is null && found.Current)
+                    Console.WriteLine($"Current: {file}");
+                else
+                {
+                    string target = output is null ? file
+                        : folder || Directory.Exists(output) ? Path.Combine(output, Path.GetFileName(file)) : output;
+                    string parent = Path.GetDirectoryName(Path.GetFullPath(target))!;
+                    Directory.CreateDirectory(parent);
+                    string temporary = Path.Combine(parent, $".{Path.GetFileName(target)}.{Environment.ProcessId}.tmp");
+                    try
+                    {
+                        File.WriteAllText(temporary, text);
+                        File.Move(temporary, target, overwrite: true);
+                    }
+                    catch
+                    {
+                        File.Delete(temporary);
+                        throw;
+                    }
+                    string head = found.Current ? $"Current: {file}, copied" : $"Migrated: {file} ({found.Source})";
+                    Console.WriteLine(output is null ? head : $"{head} to {target}");
+                }
+                foreach (var change in found.Changes) Console.WriteLine($"  {change}");
+            }
+            return options.Check && outdated ? 1 : 0;
+        }
 
         private static string Describe(ArgumentException ex) => ex.ParamName is { } name
             ? ex.Message.Replace($" (Parameter '{name}')", "", StringComparison.Ordinal) : ex.Message;
