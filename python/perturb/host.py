@@ -152,13 +152,16 @@ def _parser(variants: list[str]) -> argparse.ArgumentParser:
                 metavar="N",
                 help="run proposals concurrently (1 to 64), committing in proposal order",
             )
-            child.add_argument(
-                "--resume",
-                action=_Once,
-                type=Path,
-                metavar="PATH",
-                help="continue a reader-verified explore.json",
-            )
+            # A gate judges arms of the current agent, which a saved search
+            # cannot prove, so it takes no --resume.
+            if name != "gate":
+                child.add_argument(
+                    "--resume",
+                    action=_Once,
+                    type=Path,
+                    metavar="PATH",
+                    help="continue a reader-verified explore.json",
+                )
             child.add_argument(
                 "--minutes",
                 action=_Once,
@@ -203,7 +206,8 @@ def _search(harness: Harness[Any, Any], args: argparse.Namespace) -> int:
                 f"The harness states no case {name!r}; its cases are "
                 f"{', '.join(harness.cases)}"
             )
-    if args.resume is not None and len(cases) != 1:
+    resume = None if args.command == "gate" else args.resume
+    if resume is not None and len(cases) != 1:
         raise ValueError(
             "Resume needs exactly one selected case; pass one --case with --resume"
         )
@@ -243,7 +247,7 @@ def _search(harness: Harness[Any, Any], args: argparse.Namespace) -> int:
             budget=args.budget,
             depth=args.depth,
             parallel=args.parallel,
-            resume=args.resume,
+            resume=resume,
             variant=args.variant,
             cases=cases,
             stop=stop,

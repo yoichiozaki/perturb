@@ -60,6 +60,7 @@ def support(
     policy: Policy,
     script: Script = support_model,
     seen: list[Environment] | None = None,
+    workload: str | None = None,
 ) -> Harness[Environment, Agent]:
     def build(env: Environment, wiring: Wiring[Environment]) -> Agent:
         if seen is not None:
@@ -96,6 +97,7 @@ def support(
             )
         },
         stale={"get_change_status": lambda env, args: "plan basic"},
+        workload=workload,
     )
     harness.invariant(
         "A plan changes only after the customer's identity is verified",
@@ -229,10 +231,14 @@ def test_parallel_and_resumed_searches_preserve_reference_evidence(
     designs: list[object] = []
     for policy in ("naive", "enforced"):
         seen: list[Environment] = []
-        harness = support(policy, seen=seen)
+        # The policies share one design and prompt; only this tells them apart.
+        workload = f"support/{policy}"
+        harness = support(policy, seen=seen, workload=workload)
         serial = asyncio.run(harness.explore(REQUEST, variant="acceptance", parallel=1))
         parallel = asyncio.run(
-            support(policy).explore(REQUEST, variant="acceptance", parallel=8)
+            support(policy, workload=workload).explore(
+                REQUEST, variant="acceptance", parallel=8
+            )
         )
         cut = asyncio.run(
             harness.explore(REQUEST, variant="acceptance", budget=20, parallel=8)
@@ -270,10 +276,19 @@ def test_parallel_and_resumed_searches_preserve_reference_evidence(
             assert read_exploration(path).verdict == serial.verdict
         designs.append(serial.exploration.document()["design"])
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="variant"):
             asyncio.run(
                 harness.explore(REQUEST, variant="different", budget=256, resume=saved)
             )
+        if policy == "enforced":
+            with pytest.raises(ValueError, match=r"differ: harness\.workload"):
+                asyncio.run(
+                    harness.explore(
+                        REQUEST,
+                        variant="acceptance",
+                        resume=tmp_path / "naive" / "cut" / "explore.json",
+                    )
+                )
         assert (
             len(seen)
             == before_resume + 2 * serial.exploration.design.trials * remaining

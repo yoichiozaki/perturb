@@ -1118,7 +1118,11 @@ export interface ExploreOptions {
   readonly parallel?: number;
   /** Path to a reader-verified v3 exploration to continue without re-running its candidates. */
   readonly resume?: string;
-  /** Polled before each step and each candidate; true stops the search, which is then incomplete. */
+  /**
+   * Polled before each step and each candidate's turn. Once true, no candidate
+   * starts and the search is incomplete; what ran ahead of its turn is not
+   * recorded, even if it had completed.
+   */
   readonly stop?: () => boolean;
   readonly evaluators?: ReadonlyMap<string, Evaluator> | Readonly<Record<string, Evaluator>>;
   readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>;
@@ -1189,6 +1193,28 @@ export function validateExplorationResume(
   }
 }
 
+/**
+ * Whether an abort left the control undecided. A record does not say who
+ * aborted an arm, so the call cap and a scenario's own stop count too.
+ */
+function interrupted(found: Exploration): boolean {
+  return (
+    found.control === "incomplete" &&
+    (found.boundary?.baseline ?? []).some((row) => row.issues.length === 1 && row.issues[0] === "aborted")
+  );
+}
+
+/** Items by the candidate that showed them, in order. */
+function grouped<T extends { readonly after: number }>(items: readonly T[]): Map<number, T[]> {
+  const groups = new Map<number, T[]>();
+  for (const item of items) {
+    const group = groups.get(item.after);
+    if (group === undefined) groups.set(item.after, [item]);
+    else group.push(item);
+  }
+  return groups;
+}
+
 function keys(value: unknown): string[] {
   if (value instanceof Map) return [...value.keys()].map(String);
   return isObject(value) ? Object.keys(value) : [];
@@ -1219,8 +1245,9 @@ export async function exploreVerified(
   options: ExploreRunOptions,
 ): Promise<Exploration> {
   const manifest = checkManifest(options.manifest ?? {});
-  const provenance =
-    options.resume !== undefined ? { ...options.resume.manifest } : { ...environment(), ...manifest };
+  // An interrupted baseline has nothing to continue: the search starts again.
+  const resume = options.resume !== undefined && interrupted(options.resume) ? undefined : options.resume;
+  const provenance = resume !== undefined ? { ...resume.manifest } : { ...environment(), ...manifest };
   if (Object.keys(options.manifest ?? {}).length > 0 && plan.apiVersion !== V3) {
     throw new ValidationError(`Only a ${V3} exploration records a manifest`);
   }
@@ -1237,7 +1264,10 @@ export async function exploreVerified(
     throw new ValidationError(`A search registers at most ${MAX_KINDS} custom kinds, the most its record lists`);
   }
   const variant = options.variant ?? "custom";
-  const stop = options.stop ?? ((): boolean => false);
+  const requested = options.stop ?? ((): boolean => false);
+  // A stop latches, so arms in flight and the search agree on it.
+  let halted = false;
+  const stop = (): boolean => (halted ||= killed() || requested());
   const operations: ReadonlyMap<string, Capability> =
     options.operations instanceof Map
       ? options.operations
@@ -1257,9 +1287,7 @@ export async function exploreVerified(
   const v3 = plan.apiVersion === V3;
   if (options.resume !== undefined) validateExplorationResume(plan, options, options.resume);
   settings.signal?.throwIfAborted();
-  if (options.resume !== undefined && (options.resume.complete || options.resume.control !== "passed")) {
-    return options.resume;
-  }
+  if (resume !== undefined && (resume.complete || resume.control !== "passed")) return resume;
 
   const execute = async (
     design: Experiment,
@@ -1267,15 +1295,15 @@ export async function exploreVerified(
     signal = settings.signal,
   ): Promise<[Verdict, readonly Trial[], ArmFacts[]]> => {
     const facts: ReadonlyMap<number, Facts>[] = [];
-    const result = await runArms(design, scenario, { ...settings, ...(signal !== undefined ? { signal } : {}) }, facts, controls);
+    const result = await runArms(design, scenario, { ...settings, stop, ...(signal !== undefined ? { signal } : {}) }, facts, controls);
     if (facts.length !== result.results.length) throw new Error("Every row keeps the facts of its calls");
     return [result.verdict, result.results, result.results.map((row, n) => [row, facts[n] as ReadonlyMap<number, Facts>])];
   };
 
   let baseline: readonly Trial[];
-  let controls: ArmFacts[];
+  let controls: readonly ArmFacts[] = [];
   let control: Verdict;
-  if (options.resume === undefined) {
+  if (resume === undefined) {
     // The definition's own treatments are not candidates, and one that ended
     // its run would keep the later controls from running (#54).
     [, baseline, controls] = await execute(plan, true);
@@ -1286,9 +1314,8 @@ export async function exploreVerified(
         ? "passed"
         : "incomplete";
   } else {
-    baseline = options.resume.boundary?.baseline ?? [];
-    controls = baseline.filter((row) => row.arm === "control").map((row) => [row, new Map()]);
-    control = options.resume.control;
+    baseline = resume.boundary?.baseline ?? [];
+    control = resume.control;
   }
   const kinds = keys(options.interventions).sort(ordinal);
   const stated = v3
@@ -1318,15 +1345,20 @@ export async function exploreVerified(
   const parts = (found: readonly SearchedCall[], others: readonly VariedCall[]): number =>
     found.reduce((total, c) => total + sizeOf(c.document()), 0) +
     others.reduce((total, v) => total + sizeOf(v.document()), 0);
-  const extend = (prefix: readonly Fault[], every: Site[], found: SearchedCall[], others: VariedCall[]): void => {
-    varied.push(...others);
-    calls.push(...found);
+  const extend = (
+    prefix: readonly Fault[],
+    every: readonly Site[],
+    found: readonly SearchedCall[],
+    others: readonly VariedCall[],
+  ): void => {
+    for (const other of others) varied.push(other);
+    for (const call of found) calls.push(call);
     if (every.length > 0) search.add(prefix, every);
   };
 
   const blocked = blockers(plan);
   const facts = plan.facts.length > 0;
-  const candidates: Candidate[] = options.resume === undefined ? [] : [...options.resume.candidates];
+  const candidates: Candidate[] = [];
   let complete = control === "passed";
   // The compact explore.json the search has recorded so far, with its counts
   // at their widest: a v3alpha1 search stops before a candidate would take it
@@ -1350,128 +1382,139 @@ export async function exploreVerified(
     );
     used = sizeOf(skeleton.document()) - 1 + DIGITS;
   }
-  const resume = options.resume;
+  const grown = (faults: readonly Fault[], verdict: CandidateVerdict): boolean =>
+    verdict === "passed" && faults.length < depth && !faults.some((f) => triedAlone(f, plan, single));
+  const added = (
+    candidate: Candidate,
+    number: number,
+    found: readonly SearchedCall[],
+    others: readonly VariedCall[],
+    later: Extension | null,
+  ): number =>
+    sizeOf(candidateDocument(candidate, true, facts)) +
+    (candidate.verdict === "violation" ? sizeOf(number) : 0) +
+    parts(found, others) +
+    (later !== null ? sizeOf(extensionDocument(later, facts)) : 0);
+  let pending = 0;
+  let sized = false;
   if (resume === undefined && complete) {
     const [every, found, others] = frontier(0, controls);
     used += parts(found, others);
     extend([], every, found, others);
   } else if (resume !== undefined) {
     const boundary = resume.boundary as Boundary;
-    calls.push(...boundary.calls);
-    varied.push(...resume.varied);
-    extended.push(...boundary.extended);
-    const byAfter = new Map<number, SearchedCall[]>();
-    for (const call of boundary.calls) byAfter.set(call.after, [...(byAfter.get(call.after) ?? []), call]);
-    const replayFrontier = (after: number, prefix: readonly Fault[]): void => {
-      const listed = byAfter.get(after) ?? [];
-      if (listed.length > 0) {
-        search.add(
-          prefix,
-          listed.map(
-            (call) =>
-              new Site(
-                call.operation,
-                call.agent,
-                call.invocation,
-                call.capability,
-                call.committed,
-                call.concurrent,
-                new Set(call.offers),
-                call.ordinal,
-                call.phase,
-              ),
+    const listed = grouped(boundary.calls);
+    const some = grouped(resume.varied);
+    const rows = new Map(boundary.extended.map((item) => [item.after, item]));
+    const replay = (after: number, prefix: readonly Fault[]): void => {
+      const found = listed.get(after) ?? [];
+      const every = found.map(
+        (call) =>
+          new Site(
+            call.operation,
+            call.agent,
+            call.invocation,
+            call.capability,
+            call.committed,
+            call.concurrent,
+            new Set(call.offers),
+            call.ordinal,
+            call.phase,
           ),
-        );
-      }
+      );
+      extend(prefix, every, found, some.get(after) ?? []);
     };
-    replayFrontier(0, []);
-    for (let index = 0; index < resume.candidates.length; index += 1) {
-      const candidate = resume.candidates[index] as Candidate;
+    used += parts(listed.get(0) ?? [], some.get(0) ?? []);
+    replay(0, []);
+    for (const [index, candidate] of resume.candidates.entries()) {
+      const number = index + 1;
       const proposal = search.next();
       if (proposal === null || !sameFaults(candidate.faults, proposal)) {
-        throw new ValidationError(`Resume candidate ${index + 1} is not the next proposed fault set`);
+        throw new ValidationError(`Resume candidate ${number} is not the next proposed fault set`);
       }
+      const later = rows.get(number) ?? null;
+      const size = added(candidate, number, listed.get(number) ?? [], some.get(number) ?? [], later);
+      // The budget is part of the record: with more digits, the uninterrupted
+      // search can end before a candidate that the saved one had room for.
+      if (used + size > SEARCH_LIMIT.bytes) {
+        complete = false;
+        sized = true;
+        pending = search.drain(proposal);
+        break;
+      }
+      used += size;
       if (!search.commit(candidate.faults, candidate.verdict)) {
-        throw new ValidationError(`Resume candidate ${index + 1} is a superset of an earlier finding`);
+        throw new ValidationError(`Resume candidate ${number} is a superset of an earlier finding`);
       }
-      if (
-        candidate.verdict === "passed" &&
-        candidate.faults.length < depth &&
-        !candidate.faults.some((fault) => triedAlone(fault, plan, single))
-      ) {
-        replayFrontier(index + 1, candidate.faults);
-      }
+      candidates.push(candidate);
+      if (grown(candidate.faults, candidate.verdict)) replay(number, candidate.faults);
+      if (later !== null) extended.push(later);
     }
-    for (let index = 0; index < candidates.length; index += 1) {
-      const candidate = candidates[index] as Candidate;
-      const number = index + 1;
-      const later = boundary.extended.find((item) => item.after === number);
-      used +=
-        sizeOf(candidateDocument(candidate, true, facts)) +
-        (candidate.verdict === "violation" ? sizeOf(number) : 0) +
-        parts(
-          boundary.calls.filter((call) => call.after === number),
-          resume.varied.filter((item) => item.after === number),
-        ) +
-        (later !== undefined ? sizeOf(extensionDocument(later, facts)) : 0);
-    }
-    used += parts(
-      boundary.calls.filter((call) => call.after === 0),
-      resume.varied.filter((item) => item.after === 0),
-    );
   }
-  let pending = 0;
-  let sized = false;
-  let next = search.next();
-  while (next !== null) {
-    if (candidates.length >= budget || killed() || stop()) {
-      complete = false;
-      pending = search.drain(next);
-      break;
+
+  type Ran = Awaited<ReturnType<typeof execute>>;
+  interface Flight {
+    readonly faults: Fault[];
+    /** The result, null when the stop interrupted it, or undefined when it threw. */
+    readonly result: Promise<Ran | null | undefined>;
+  }
+  const cancelled = new AbortController();
+  const signal =
+    settings.signal === undefined ? cancelled.signal : AbortSignal.any([settings.signal, cancelled.signal]);
+  let failure: { readonly error: unknown } | null = null;
+  const start = async (faults: readonly Fault[]): Promise<Ran | null | undefined> => {
+    try {
+      const ran = await execute(plan.derive({ faults }), false, signal);
+      // An arm the stop ended says nothing about its faults. A deadline or an
+      // infrastructure error is a result even while a stop holds, and so is an
+      // abort when none does.
+      return ran[1].some((row) => row.issues.length === 1 && row.issues[0] === "aborted") && stop() ? null : ran;
+    } catch (error) {
+      failure ??= { error };
+      cancelled.abort(error);
+      return undefined;
     }
-    settings.signal?.throwIfAborted();
-    const batch = [next];
-    const take = Math.min(parallel, budget - candidates.length);
-    while (batch.length < take) {
-      const proposal = search.next();
-      if (proposal === null) break;
-      batch.push(proposal);
-    }
-    const cancelled = new AbortController();
-    const signal =
-      settings.signal === undefined
-        ? cancelled.signal
-        : AbortSignal.any([settings.signal, cancelled.signal]);
-    let failed = false;
-    let failure: unknown;
-    const pendingResults = batch.map(async (faults) => {
-      try {
-        return await execute(plan.derive({ faults }), false, signal);
-      } catch (error) {
-        if (!failed) {
-          failed = true;
-          failure = error;
-          cancelled.abort(error);
-        }
-        throw error;
-      }
-    });
-    const results = await Promise.allSettled(pendingResults);
-    if (failed) {
-      if (settings.signal?.aborted) throw settings.signal.reason;
-      throw failure;
-    }
-    for (let index = 0; index < batch.length; index += 1) {
-      const faults = batch[index] as Fault[];
+  };
+  // Proposals in flight, in proposal order. The first commits as soon as it
+  // completes, and its place is filled without waiting for the others.
+  const flights: Flight[] = [];
+  try {
+    while (complete) {
       settings.signal?.throwIfAborted();
+      // The next candidate's turn, which a serial search would start now. What
+      // already ran ahead of it is speculative, so a stop drops it.
+      const ahead = flights[0];
+      if (ahead !== undefined && stop()) {
+        pending = search.drain(ahead.faults);
+        complete = pending === 0;
+        break;
+      }
+      while (flights.length < Math.min(parallel, budget - candidates.length) && !stop()) {
+        const proposal = search.next();
+        if (proposal === null) break;
+        flights.push({ faults: proposal, result: start(proposal) });
+      }
+      const flight = flights[0];
+      if (flight === undefined) {
+        const proposal = search.next();
+        if (proposal !== null) {
+          complete = false;
+          pending = search.drain(proposal);
+        }
+        break;
+      }
+      const result = await flight.result;
+      settings.signal?.throwIfAborted();
+      if (failure !== null) throw (failure as { readonly error: unknown }).error;
+      flights.shift();
+      const faults = flight.faults;
       if (search.discardIfSuperset(faults)) continue;
-      if (candidates.length >= budget || killed() || stop()) {
+      if (result === null || result === undefined) {
         complete = false;
         pending = search.drain(faults);
         break;
       }
-      const result = results[index] as PromiseFulfilledResult<[Verdict, readonly Trial[], ArmFacts[]]>;
-      const [outcome, rows, ran] = result.value;
+      const [outcome, rows, ran] = result;
       const treatments = treatmentsOf(rows, faults.length, blocked);
       const verdict: CandidateVerdict =
         treatments.failed > 0
@@ -1492,7 +1535,7 @@ export async function exploreVerified(
         v3 ? exposedCount(rows, faults.length) : 0,
       );
       const number = candidates.length + 1;
-      const grows = verdict === "passed" && faults.length < depth && !faults.some((f) => triedAlone(f, plan, single));
+      const grows = grown(faults, verdict);
       const [every, found, others] = grows
         ? frontier(
             number,
@@ -1507,18 +1550,14 @@ export async function exploreVerified(
             )
           : null;
       if (v3) {
-        const added =
-          sizeOf(candidateDocument(candidate, true, facts)) +
-          (verdict === "violation" ? sizeOf(number) : 0) +
-          parts(found, others) +
-          (later !== null ? sizeOf(extensionDocument(later, facts)) : 0);
-        if (used + added > SEARCH_LIMIT.bytes) {
+        const size = added(candidate, number, found, others, later);
+        if (used + size > SEARCH_LIMIT.bytes) {
           complete = false;
           sized = true;
           pending = search.drain(faults);
           break;
         }
-        used += added;
+        used += size;
       }
       if (!search.commit(faults, verdict)) {
         throw new Error("A proposal changed from eligible to a superset during its ordered commit");
@@ -1530,8 +1569,10 @@ export async function exploreVerified(
       }
       options.progress?.(candidates.length);
     }
-    if (!complete) break;
-    next = search.next();
+  } finally {
+    // Work past the cut has no effect on the record; it is cancelled and joined.
+    if (flights.length > 0) cancelled.abort();
+    await Promise.all(flights.map((flight) => flight.result));
   }
   settings.signal?.throwIfAborted();
   const over = candidates.length >= budget;

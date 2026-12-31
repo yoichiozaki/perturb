@@ -49,7 +49,7 @@ namespace Perturb.Cli
         /// <summary>The scaffold <c>init --agent</c> writes.</summary>
         public string? Agent { get; init; }
 
-        /// <summary>The cut exploration <c>explore --resume</c> continues.</summary>
+        /// <summary>The cut exploration <c>--resume</c> continues, in <c>explore</c> or a host's <c>explore</c> or <c>accept</c>.</summary>
         public string? Resume { get; init; }
 
         public int? Integer(string name) => Integers.TryGetValue(name, out int value) ? value : null;
@@ -66,7 +66,7 @@ namespace Perturb.Cli
     {
         // What a host's explore, accept and gate read; declared before the table that uses it.
         private static readonly string[] Searching =
-            ["--variant", "--case", "--depth", "--budget", "--minutes", "--stop-file", "--manifest"];
+            ["--variant", "--case", "--depth", "--budget", "--parallel", "--minutes", "--stop-file", "--manifest"];
 
         private static readonly Dictionary<string, string[]> Allowed = new(StringComparer.Ordinal)
         {
@@ -87,8 +87,9 @@ namespace Perturb.Cli
             ["semantic verify-search"] = [],
             // The commands of a team's own host (ADR 0057).
             ["host capabilities"] = ["--variant"],
-            ["host explore"] = [.. Searching, "--out"],
-            ["host accept"] = [.. Searching, "--baseline"],
+            ["host explore"] = [.. Searching, "--resume", "--out"],
+            ["host accept"] = [.. Searching, "--resume", "--baseline"],
+            // A gate judges arms of the current agent, which a saved search cannot prove, so it takes no --resume.
             ["host gate"] = [.. Searching, "--baseline", "--out"],
             ["host reproduce"] = ["--variant", "--out"],
         };

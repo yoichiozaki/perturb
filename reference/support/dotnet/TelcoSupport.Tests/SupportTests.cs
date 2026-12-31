@@ -40,7 +40,7 @@ public sealed class SupportTests(ITestOutputHelper output)
     }
 
     private static Harness<Environment, AIAgent> Support(Policy policy, Func<Turn, ScriptStep>? script = null,
-        List<Environment>? seen = null)
+        List<Environment>? seen = null, string? workload = null)
     {
         AIAgent Build(Environment env, Wiring<Environment> wiring)
         {
@@ -74,6 +74,7 @@ public sealed class SupportTests(ITestOutputHelper output)
                 {
                     ["get_change_status"] = (_, _) => "plan basic",
                 },
+                Workload = workload,
             });
         harness.Invariant(Verified, env => env.Crm.ChangedOnlyAfterVerification());
         harness.Invariant(Once, env => env.Crm.Changes("cust-1"), atMost: 1);
@@ -216,10 +217,12 @@ public sealed class SupportTests(ITestOutputHelper output)
             foreach (var policy in new[] { Policy.Naive, Policy.Enforced })
             {
                 List<Environment> seen = [];
-                var harness = Support(policy, seen: seen);
+                // The policies share one design and prompt; only this tells them apart.
+                string workload = $"support/{policy.ToString().ToLowerInvariant()}";
+                var harness = Support(policy, seen: seen, workload: workload);
                 var serial = await harness.ExploreAsync(SupportModel.Request, variant: "acceptance", parallel: 1);
-                var parallel = await Support(policy).ExploreAsync(SupportModel.Request, variant: "acceptance",
-                    parallel: 8);
+                var parallel = await Support(policy, workload: workload).ExploreAsync(SupportModel.Request,
+                    variant: "acceptance", parallel: 8);
                 var cut = await harness.ExploreAsync(SupportModel.Request, variant: "acceptance", budget: 20,
                     parallel: 8);
                 Assert.NotNull(serial.Exploration);
@@ -257,8 +260,13 @@ public sealed class SupportTests(ITestOutputHelper output)
                 string currentDesign = document.RootElement.GetProperty("design").GetRawText();
                 if (design is null) design = currentDesign;
                 else Assert.Equal(design, currentDesign);
-                await Assert.ThrowsAsync<ArgumentException>(() =>
-                    harness.ExploreAsync(SupportModel.Request, variant: "different", budget: 256, resume: saved));
+                Assert.Contains("variant", (await Assert.ThrowsAsync<ArgumentException>(() =>
+                    harness.ExploreAsync(SupportModel.Request, variant: "different", budget: 256, resume: saved)))
+                    .Message);
+                if (policy == Policy.Enforced)
+                    Assert.Contains("differ: harness.workload", (await Assert.ThrowsAsync<ArgumentException>(() =>
+                        harness.ExploreAsync(SupportModel.Request, variant: "acceptance",
+                            resume: Path.Combine(folder, nameof(Policy.Naive), "cut", "explore.json")))).Message);
                 Assert.Equal(beforeResume + 2 * serial.Exploration.Design.Trials *
                     (serial.Exploration.Candidates.Count - 20), seen.Count);
             }

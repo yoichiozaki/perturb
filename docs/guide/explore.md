@@ -20,8 +20,23 @@ requires the same design, registrations, target, variant, depth and `alone`
 settings; it rejects v1 records and a budget below the recorded candidate count.
 Neither option is written to the record. At a cut, speculative results do not
 become candidates or findings; the remaining proposals are counted as in a
-serial search. A harness running in parallel needs a fresh environment object
-for every arm.
+serial search. A harness running in parallel needs a fresh environment and agent
+object for every arm; a factory that returns an earlier one ends the search with
+`HarnessError` (`HarnessException`) and no result.
+
+To resume a harness search, state a `workload` where you build the harness:
+
+```python
+harness = attach(build, environment=Shop, send=send, workload=f"refund-agent@{commit}/enforced")
+```
+
+In C# it is `HarnessOptions.Workload`. It must name everything that decides what
+an arm does: the agent's code and variant, model and settings, tools, starting
+data and measures. Perturb trusts it and only compares it, so change it whenever
+one of them changes. A resume is refused without a workload, or when the
+workload, prompt or a manifest entry differs from the saved search. The record
+holds fingerprints of the workload and prompt, not their text. `gate` does not
+accept `--resume`.
 
 ```python
 from pathlib import Path

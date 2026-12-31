@@ -327,13 +327,14 @@ def check():
     search_cases = [
         (
             "exploration.py",
-            "outcomes = await asyncio.gather(*tasks)",
-            "finished = []\n"
-            "                for task in tasks:\n"
-            "                    task.add_done_callback(finished.append)\n"
-            "                await asyncio.gather(*tasks)\n"
-            "                batch = [batch[tasks.index(task)] for task in finished]\n"
-            "                outcomes = [task.result() for task in finished]",
+            "            faults, head = window[0]\n",
+            "            await asyncio.wait(\n"
+            "                [task for _, task in window], return_when=asyncio.FIRST_COMPLETED\n"
+            "            )\n"
+            "            first = next(n for n, (_, task) in enumerate(window) if task.done())\n"
+            "            window.appendleft(window[first])\n"
+            "            del window[first + 1]\n"
+            "            faults, head = window[0]\n",
         ),
         (
             "exploration.py",
@@ -508,7 +509,11 @@ def check():
             "len(candidates) + search.superset + budget + stopped",
             "len(candidates) + search.superset + stopped",
         ),
-        ("exploration.py", "pending = {frozenset(proposal)}", "pending = set()"),
+        (
+            "exploration.py",
+            "return len(self._reserved)",
+            "return max(0, len(self._reserved) - 1)",
+        ),
         ("reporting.py", "if not extends(n):", "if n == 0 or not extends(n):"),
         # A record states what its host registered, and a reader holds every
         # row and listed call to it and fits its design through the runtime's
@@ -946,8 +951,8 @@ def check():
         ("harness.py", "alone=sorted(capabilities.seams),", "alone=(),"),
         (
             "harness.py",
-            "                manifest=labels,\n                alone=",
-            "                alone=",
+            "identity = self._identity(labels, request)",
+            "identity = self._identity({}, request)",
         ),
         (
             "harness.py",
@@ -1148,8 +1153,8 @@ def check():
         ),
         (
             "exploration.py",
-            'else "ineffective"\n            if _ineffective(rows, plan.trials)',
-            'else "incomplete"\n            if _ineffective(rows, plan.trials)',
+            'else "ineffective"\n                if _ineffective(rows, plan.trials)',
+            'else "incomplete"\n                if _ineffective(rows, plan.trials)',
         ),
         (
             "exploration.py",
@@ -1716,17 +1721,9 @@ def check():
         ),
         (
             "cli.py",
-            "                    budget=args.budget,\n"
-            "                    stop=stop,\n"
-            "                    interventions=hosted,\n"
-            "                    manifest=manifest,\n"
             "                    alone=args.alone,\n"
             "                ),\n"
             "                args.stop_file,\n",
-            "                    budget=args.budget,\n"
-            "                    stop=stop,\n"
-            "                    interventions=hosted,\n"
-            "                    manifest=manifest,\n"
             "                    alone=args.alone,\n"
             "                ),\n"
             "                None,\n",
@@ -2007,7 +2004,7 @@ def check():
         ),
         (
             "exploration.py",
-            "        if progress is not None:\n            progress(len(candidates))\n",
+            "            if progress is not None:\n                progress(len(candidates))\n",
             "",
         ),
         # A v3alpha1 record or explore.json may take 128 MiB, a v1 record 96
@@ -3112,7 +3109,11 @@ MCP = [
     ("if not _writable(message):", "if not _writable({}):"),
     # An MCP session that a fault lost stays lost (#39), caught by the MCP wire
     # cases and the focused lost-session tests.
-    ("if named is not None and named in self._lost:", "if False:"),
+    (
+        "        if named is not None and named in self._lost:\n"
+        "            # A session that a fault ended stays lost",
+        "        if False:\n            # A session that a fault ended stays lost",
+    ),
     ("                self._lost.add(named)", "                pass"),
     (
         "                        self._session.expose(*injection, False)\n",
@@ -4538,12 +4539,15 @@ def check_dotnet():
         # tasks, not just their results, as each worker finishes.
         (
             "Exploration.cs",
-            "completed = await Task.WhenAll(tasks).ConfigureAwait(false);",
-            "var order = new List<int>();\n"
-            "                    await foreach (var done in Task.WhenEach(tasks).ConfigureAwait(false))\n"
-            "                        order.Add(Array.IndexOf(tasks, done));\n"
-            "                    completed = await Task.WhenAll(order.Select(i => tasks[i])).ConfigureAwait(false);\n"
-            "                    batch = completed.Select(work => work.Faults).ToList();",
+            "                var (faults, work) = flight.Peek();\n",
+            "                if (flight.Count > 1)\n"
+            "                {\n"
+            "                    var done = await Task.WhenAny(flight.Select(f => f.Work)).ConfigureAwait(false);\n"
+            "                    var order = flight.OrderBy(f => f.Work == done ? 0 : 1).ToArray();\n"
+            "                    flight.Clear();\n"
+            "                    foreach (var item in order) flight.Enqueue(item);\n"
+            "                }\n"
+            "                var (faults, work) = flight.Peek();\n",
         ),
         (
             "Exploration.cs",
@@ -4556,7 +4560,7 @@ def check_dotnet():
             '                throw new ArgumentException("The resume variant differs from the requested variant.", nameof(resume));',
             "",
         ),
-        ("Exploration.cs", "if (search.BecameSuperset(work.Faults)) continue;", ""),
+        ("Exploration.cs", "if (search.BecameSuperset(faults)) continue;", ""),
         (
             "Harness.cs",
             "if (seen.TryGetValue(value, out _))",
@@ -4957,8 +4961,8 @@ def check_dotnet():
         ),
         (
             "Exploration.cs",
-            "                            if (effect.Lasts)\n",
-            "                            if (effect.Lasts && effect.Limit < 0)\n",
+            "                        if (effect.Lasts)\n",
+            "                        if (effect.Lasts && effect.Limit < 0)\n",
         ),
         (
             "Exploration.cs",
@@ -5080,8 +5084,8 @@ def check_dotnet():
         # operations, which must be registered ones, each once, in ordinal order (ADR 0054, #72).
         (
             "Exploration.cs",
-            "&& !faults.Any(f => Lone(f, experiment, single));",
-            "&& !faults.Any(f => Lone(f, experiment, single) && f.Chance < 0);",
+            "&& !candidate.Faults.Any(f => Lone(f, experiment, single));",
+            "&& !candidate.Faults.Any(f => Lone(f, experiment, single) && f.Chance < 0);",
         ),
         (
             "Exploration.cs",
@@ -5976,8 +5980,8 @@ def check_dotnet():
         ),
         (
             "Harness.cs",
-            "cancellationToken, labels, alone,",
-            "cancellationToken, null, alone,",
+            "var identity = Identity(labels, request);",
+            "var identity = Identity(new Dictionary<string, string>(), request);",
         ),
         (
             "Harness.cs",
@@ -6497,8 +6501,8 @@ def check_dotnet():
         ),
         (
             "Arguments.cs",
-            '"--budget", "--out", "--stop-file", "--manifest", "--alone"],',
-            '"--budget", "--out", "--manifest", "--alone"],',
+            '"--resume", "--out", "--stop-file",',
+            '"--resume", "--out",',
         ),
         (
             "../Perturb.Cli/Program.cs",
@@ -6518,8 +6522,8 @@ def check_dotnet():
         ),
         (
             "../Perturb.Cli/Program.cs",
-            "?? 256;\n            string? stopFile = options.StopFile is { } given ? Path.GetFullPath(given) : null;",
-            "?? 256;\n            string? stopFile = null;",
+            "?? 1;\n            string? stopFile = options.StopFile is { } given ? Path.GetFullPath(given) : null;",
+            "?? 1;\n            string? stopFile = null;",
         ),
         (
             "../Perturb.Cli/Program.cs",
@@ -6634,7 +6638,8 @@ def check_dotnet():
         (
             "Harness.cs",
             "        if (value is null)\n"
-            '            throw new HarnessException($"The {what} factory returned null; return a new {what} for each arm");\n'
+            '            throw new HarnessException($"The {what} factory returned null; return a new {what} for each arm")\n'
+            "            { Isolation = true };\n"
             "        if (value.GetType().IsValueType)",
             "        if (value!.GetType().IsValueType)",
         ),
@@ -7708,8 +7713,8 @@ TYPESCRIPT = [
     ),
     (
         "exploration.ts",
-        '          : ineffective(rows, plan.trials)\n            ? "ineffective"\n',
-        '          : ineffective(rows, plan.trials)\n            ? "incomplete"\n',
+        '            : ineffective(rows, plan.trials)\n              ? "ineffective"\n',
+        '            : ineffective(rows, plan.trials)\n              ? "incomplete"\n',
     ),
     ("exploration.ts", '    count("ineffective"),\n', '    count("incomplete"),\n'),
     (
@@ -8312,8 +8317,8 @@ TYPESCRIPT = [
     ),
     (
         "exploration.ts",
-        "const pending = new Set([setKey(proposal)]);",
-        "const pending = new Set([setKey(proposal)].slice(1));",
+        "this.queued.set(setKey(proposal), proposal);",
+        "this.queued.delete(setKey(proposal));",
     ),
     # Call budgets (#77): a calls check counts the calls of its operation (and
     # agent), needs v3alpha1, max 0..256 and a registered operation; the call
@@ -11082,8 +11087,8 @@ TYPESCRIPT = [
     ("cli.ts", "const BLANK = /^[ \\t\\n\\v\\f\\r]*$/;", "const BLANK = /^$/;"),
     (
         "cli.ts",
-        'explore: ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest", "--alone"],',
-        'explore: ["--variant", "--depth", "--budget", "--out", "--manifest", "--alone"],',
+        '"--resume", "--out", "--stop-file",',
+        '"--resume", "--out",',
     ),
     (
         "cli.ts",
@@ -11199,8 +11204,8 @@ TYPESCRIPT = [
     ),
     (
         "exploration.ts",
-        "      if (used + added > SEARCH_LIMIT.bytes) {",
-        "      if (used < 0) {",
+        "        if (used + size > SEARCH_LIMIT.bytes) {",
+        "        if (used < 0) {",
     ),
     (
         "exploration.ts",
@@ -11921,26 +11926,14 @@ TYPESCRIPT = [
     # is discarded only after its earlier candidate commits.
     (
         "exploration.ts",
-        "const results = await Promise.allSettled(pendingResults);\n"
-        "    if (failed) {\n"
-        "      if (settings.signal?.aborted) throw settings.signal.reason;\n"
-        "      throw failure;\n"
-        "    }\n"
-        "    for (let index = 0; index < batch.length; index += 1) {",
-        "const completionOrder: number[] = [];\n"
-        "    const results = await Promise.allSettled(\n"
-        "      pendingResults.map((pending, index) =>\n"
-        "        pending.then((result) => {\n"
-        "          completionOrder.push(index);\n"
-        "          return result;\n"
-        "        }),\n"
-        "      ),\n"
-        "    );\n"
-        "    if (failed) {\n"
-        "      if (settings.signal?.aborted) throw settings.signal.reason;\n"
-        "      throw failure;\n"
-        "    }\n"
-        "    for (const index of completionOrder) {",
+        "      const flight = flights[0];\n",
+        "      if (flights.length > 1) {\n"
+        "        const done = await Promise.race(\n"
+        "          flights.map((item, n) => item.result.then(() => n)),\n"
+        "        );\n"
+        "        flights.unshift(...flights.splice(done, 1));\n"
+        "      }\n"
+        "      const flight = flights[0];\n",
     ),
     (
         "exploration.ts",

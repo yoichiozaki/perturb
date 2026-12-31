@@ -181,6 +181,9 @@ public static partial class PerturbHost
             if (!harness.Cases.ContainsKey(name))
                 throw new ArgumentException($"The harness states no case '{name}'; its cases are " +
                     $"{string.Join(", ", harness.Cases.Keys)}.", nameof(options));
+        if (options.Resume is not null && cases.Length != 1)
+            throw new ArgumentException("Resume needs exactly one selected case; pass one --case with --resume.",
+                nameof(options));
         int? minutes = options.Integer("--minutes");
         if (minutes is < 1 or > Harness.MaxMinutes)
             throw new ArgumentException($"--minutes must be from 1 to {Harness.MaxMinutes}.", nameof(options));
@@ -224,7 +227,8 @@ public static partial class PerturbHost
         var found = await harness.ExploreAsync(null, options.Integer("--budget") ?? 256,
             options.Integer("--depth") ?? 2, null, options.Variant, cases,
             () => stopRequested?.Invoke() == true || (stopFile is not null && Path.Exists(stopFile)), minutes,
-            manifest, Report, cancellationToken).ConfigureAwait(false);
+            manifest, Report, cancellationToken, options.Integer("--parallel") ?? 1, options.Resume)
+            .ConfigureAwait(false);
         if (command == "explore")
         {
             found.Write(directory!);
@@ -368,7 +372,8 @@ public static partial class PerturbHost
 
               every command: {choice}
               explore, accept, gate: [--case NAME] (repeatable) [--depth N] [--budget N]
-                  [--minutes M] [--stop-file PATH] [--manifest KEY=VALUE]
+                  [--parallel N] [--minutes M] [--stop-file PATH] [--manifest KEY=VALUE]
+              explore, accept: [--resume PATH] with exactly one case
 
             Exit codes: 0 passed, 1 a rule was violated or the gate found a new finding, 2
             invalid input, 3 evidence incomplete.

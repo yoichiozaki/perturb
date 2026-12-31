@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -20,7 +21,14 @@ public sealed record Tool(string Name, string Description = "", JsonElement? Par
 /// rule that measured a value it cannot judge. The arm ends as Infrastructure Error; summaries print this message,
 /// which never holds the agent's data.
 /// </summary>
-public sealed class HarnessException(string message) : Exception(message);
+public sealed class HarnessException(string message) : Exception(message)
+{
+    /// <summary>
+    /// Whether a factory broke arm isolation: it returned an environment or agent of an earlier arm, or one whose
+    /// identity cannot be followed. A parallel search is refused for it, whichever arm it happened in.
+    /// </summary>
+    internal bool Isolation { get; init; }
+}
 
 /// <summary>
 /// A business rule measured on the environment. An invariant must hold in every arm; a goal must hold in every
@@ -402,6 +410,15 @@ public sealed class HarnessOptions<TEnv>
     /// writes. Keys starting with <c>perturb.</c> are the runtime's.
     /// </summary>
     public IReadOnlyDictionary<string, string>? Manifest { get; init; }
+
+    /// <summary>
+    /// Lets a saved search be resumed. It names everything that decides what an arm does and how it is judged:
+    /// the agent's code and variant, its model and settings, tools, starting data, measures and custom faults. Change
+    /// it whenever one of them changes. Perturb cannot inspect closures or remote services, so it trusts this text and
+    /// only compares it: two agents given one workload are taken for the same. Searches record its fingerprint and the
+    /// prompt's, never the texts; a guess at a short text can be confirmed against its fingerprint.
+    /// </summary>
+    public string? Workload { get; init; }
 }
 
 /// <summary>Attach Perturb to an existing agent.</summary>
@@ -413,6 +430,11 @@ public static class Harness
     internal const string Answered = "answered";
     internal const string Answer = "The request gets an answer";
     internal const string DiscoveryPrompt = "Perturb is discovering the agent's tools; no model receives this request.";
+
+    // The manifest entries that bind a search to what it ran: the fingerprints of the workload the host states and of
+    // the prompt. Only the harness writes them.
+    internal const string Workload = "harness.workload";
+    internal const string Prompt = "harness.prompt";
 
     /// <summary>The longest time budget of a search, a day, in minutes.</summary>
     public const int MaxMinutes = 1440;
@@ -453,6 +475,8 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
     // The harness's call budgets, by operation, in stated order (#77).
     private readonly List<(string Operation, int AtMost)> limits = [];
     private readonly IReadOnlyDictionary<string, string> manifest;
+    // The fingerprint of the workload the host states, or null.
+    private readonly string? workload;
     private Capabilities? capabilities;
     private Dictionary<string, FaultHandler> interventions = new(StringComparer.Ordinal);
 
@@ -469,7 +493,13 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
         this.options = options;
         Name = Experiment.ValidateLabel(options.Name);
         // Validated now, recorded as given: the runtime adds its own labels to each record.
-        Perturb.Runner.Provenance(options.Manifest);
+        Labels(options.Manifest);
+        if (options.Workload is { } stated)
+        {
+            if (string.IsNullOrWhiteSpace(stated))
+                throw new ArgumentException("A workload is a text that names what is tested.", nameof(options));
+            workload = Experiment.Fingerprint(stated);
+        }
         manifest = options.Manifest?.ToDictionary(StringComparer.Ordinal) ?? new Dictionary<string, string>();
         (string Name, IReadOnlySet<string> Tools)[] declared =
         [
@@ -785,7 +815,15 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
 
     /// <summary>Explore a prompt or cases with optional parallel execution and verified continuation.</summary>
     /// <param name="parallel">The maximum proposals to run at once, from 1 to 64; parallel searches need fresh environments.</param>
-    /// <param name="resume">A path to a verified, cut v3 exploration for this prompt or the one selected case.</param>
+    /// <param name="resume">
+    /// A path to a verified v3 exploration of this prompt or the one selected case. A complete one gives its own result
+    /// again without running the agent. It needs <see cref="HarnessOptions{TEnv}.Workload"/>; the workload, the prompt and every manifest entry of the
+    /// host must be those of the saved search.
+    /// </param>
+    /// <exception cref="HarnessException">
+    /// With <paramref name="parallel"/> above one, a factory returned the environment or agent of another arm, or one
+    /// whose identity cannot be followed.
+    /// </exception>
     [System.Runtime.CompilerServices.OverloadResolutionPriority(-1)]
     public async Task<Search> ExploreAsync(string? prompt = null, int budget = 256, int depth = 2, int? trials = null,
         string variant = "custom", IEnumerable<string>? cases = null, Func<bool>? stop = null, double? minutes = null,
@@ -794,9 +832,6 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
     {
         if (parallel is < 1 or > 64)
             throw new ArgumentOutOfRangeException(nameof(parallel), "parallel must be from 1 to 64.");
-        var saved = resume is null
-            ? null
-            : Exploration.Parse(await ReadAsync(resume, cancellationToken, Exploration.ByteLimit).ConfigureAwait(false));
         var found = await CapabilitiesAsync(cancellationToken).ConfigureAwait(false);
         if (parallel > 1)
         {
@@ -807,9 +842,12 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
             }
             catch (HarnessException error)
             {
-                throw new HarnessException($"Parallel search requires a fresh environment instance: {error.Message}");
+                throw Shared("environment", error);
             }
-            await Close(identityProbe).ConfigureAwait(false);
+            finally
+            {
+                await Close(identityProbe).ConfigureAwait(false);
+            }
         }
         var operations = found.Operations;
         if (operations.Count == 0)
@@ -822,7 +860,7 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
         Experiment.ValidateLabel(variant);
         var labels = new Dictionary<string, string>(this.manifest, StringComparer.Ordinal);
         foreach (var (key, value) in manifest ?? new Dictionary<string, string>()) labels[key] = value;
-        _ = Perturb.Runner.Provenance(labels);
+        Labels(labels);
         if (prompt is null && this.cases.Count == 0)
             throw new InvalidOperationException("Give a prompt, or state a case with Case(name, prompt) first.");
         string[]? chosen = cases is null ? null : [.. cases];
@@ -835,9 +873,12 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
                     throw new ArgumentException($"The harness states no case '{n}'; its cases are " +
                         $"{string.Join(", ", this.cases.Keys)}.", nameof(cases));
         }
-        if (saved is not null && prompt is null
+        if (resume is not null && prompt is null
             && (chosen?.Distinct(StringComparer.Ordinal).Count() ?? this.cases.Count) != 1)
             throw new ArgumentException("A resume file applies to exactly one case.", nameof(resume));
+        if (resume is not null && workload is null)
+            throw new ArgumentException("Resume needs the harness's workload: a text in HarnessOptions.Workload that " +
+                "names what is tested, such as the agent's commit and variant.", nameof(resume));
         if (minutes is { } m && !(m > 0 && m <= Harness.MaxMinutes))
             throw new ArgumentOutOfRangeException(nameof(minutes),
                 $"minutes must be above 0 and at most {Harness.MaxMinutes}.");
@@ -846,6 +887,9 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
             : null;
         bool Stopped() => stop?.Invoke() == true
             || (deadline is { } end && System.Diagnostics.Stopwatch.GetTimestamp() >= end);
+        var saved = resume is null
+            ? null
+            : Exploration.Parse(await ReadAsync(resume, cancellationToken, Exploration.ByteLimit).ConfigureAwait(false));
         // A search needs one fault to start from; a stale fixture adds the replace effect with its value.
         Fault[] faults =
             [new(operations.Keys.First(), "fail"), .. found.Stale.Select(n => new Fault(n, "replace", Value: Harness.Stale))];
@@ -854,13 +898,24 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
         async Task<Search> SearchAsync(string name, string request, string? @case)
         {
             var plan = Plan(faults, trials, name);
-            var exploration = await Runner(request, operations, interventions, plan, Stopped)
-                .ExploreAsync(plan, variant, depth, budget, cancellationToken, labels, alone,
-                    progress is null ? null : ran => progress(name, ran), parallel, saved).ConfigureAwait(false);
-            if (parallel > 1 && exploration.Baseline.Concat(exploration.Candidates.SelectMany(c => c.Evidence))
-                .Select(r => r.Error).FirstOrDefault(error => error is HarnessException
-                    && error.Message.Contains("environment factory", StringComparison.Ordinal)) is HarnessException reused)
-                throw new HarnessException($"Parallel search requires a fresh environment instance: {reused.Message}");
+            var identity = Identity(labels, request);
+            if (saved is not null) Continues(saved, identity);
+            // The factories that broke isolation in this search: a parallel one stops at the first and gives no result.
+            var broken = new ConcurrentQueue<(string What, HarnessException Error)>();
+            Exploration exploration;
+            try
+            {
+                exploration = await Runner(request, operations, interventions, plan,
+                        () => Stopped() || (parallel > 1 && !broken.IsEmpty), broken)
+                    .ExploreAsync(plan, variant, depth, budget, cancellationToken, identity, alone,
+                        progress is null ? null : ran => progress(name, ran), parallel, saved).ConfigureAwait(false);
+            }
+            catch (Exception) when (parallel > 1 && !broken.IsEmpty && !cancellationToken.IsCancellationRequested)
+            {
+                broken.TryPeek(out var first);
+                throw Shared(first.What, first.Error);
+            }
+            if (parallel > 1 && broken.TryPeek(out var reused)) throw Shared(reused.What, reused.Error);
             return new Search(Name, rules, exploration, @case, Stopped());
         }
 
@@ -871,6 +926,43 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
                 searches.Add((name, await SearchAsync(name, request, name).ConfigureAwait(false)));
         return new Search(Name, rules, searches);
     }
+
+    private static void Labels(IReadOnlyDictionary<string, string>? entries)
+    {
+        _ = Perturb.Runner.Provenance(entries);
+        foreach (string entry in new[] { Harness.Workload, Harness.Prompt })
+            if (entries?.ContainsKey(entry) == true)
+                throw new ArgumentException($"The harness writes the manifest entry '{entry}' itself.",
+                    nameof(entries));
+    }
+
+    // The labels a search records: with a workload, also the fingerprints that let the record be continued.
+    private Dictionary<string, string> Identity(IReadOnlyDictionary<string, string> labels, string prompt)
+    {
+        var identity = new Dictionary<string, string>(labels, StringComparer.Ordinal);
+        if (workload is null) return identity;
+        identity[Harness.Workload] = workload;
+        identity[Harness.Prompt] = Experiment.Fingerprint(prompt);
+        return identity;
+    }
+
+    // Refuse a saved search whose arms ran something else: its verdict would say nothing about this agent. A refusal
+    // names entries, never their values.
+    private static void Continues(Exploration saved, Dictionary<string, string> identity)
+    {
+        if (saved.Manifest.GetValueOrDefault("perturb.sdk") != "dotnet")
+            throw new ArgumentException("Resume needs an exploration of this SDK's harness.");
+        var before = saved.Manifest.Where(e => !e.Key.StartsWith("perturb.", StringComparison.Ordinal))
+            .ToDictionary(StringComparer.Ordinal);
+        string[] differing = [.. before.Keys.Union(identity.Keys, StringComparer.Ordinal)
+            .Where(k => before.GetValueOrDefault(k) != identity.GetValueOrDefault(k)).Order(StringComparer.Ordinal)];
+        if (differing.Length > 0)
+            throw new ArgumentException("Resume needs the workload, prompt and manifest of the saved exploration; " +
+                $"these entries differ: {string.Join(", ", differing)}.");
+    }
+
+    private static HarnessException Shared(string what, HarnessException error) =>
+        new($"Parallel search requires a fresh {what} instance: {error.Message}") { Isolation = true };
 
     private Experiment Plan(IReadOnlyList<Fault> faults, int? trials, string? name = null)
     {
@@ -959,11 +1051,12 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
     }
 
     private Runner Runner(string prompt, IReadOnlyDictionary<string, OperationKind> operations,
-        IReadOnlyDictionary<string, FaultHandler>? handlers, Experiment plan, Func<bool>? stop = null)
+        IReadOnlyDictionary<string, FaultHandler>? handlers, Experiment plan, Func<bool>? stop = null,
+        ConcurrentQueue<(string What, HarnessException Error)>? broken = null)
     {
         ArgumentNullException.ThrowIfNull(prompt);
         var registry = new ScenarioRegistry();
-        registry.Register(Name, operations, _ => new Scenario(this, prompt));
+        registry.Register(Name, operations, _ => new Scenario(this, prompt, broken));
         var named = plan.Checks.Where(c => c.Kind == "evaluator").Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
         var evaluators = rules.Where(r => r.Goal && named.Contains(Rule.GoalPrefix + r.Id))
             .ToDictionary(r => Rule.GoalPrefix + r.Id, r => (Evaluator)((observation, _) =>
@@ -973,19 +1066,33 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
         return new Runner(registry, handlers, evaluators, stop);
     }
 
-    private sealed class Scenario(Harness<TEnv, TAgent> harness, string prompt) : IScenario
+    private sealed class Scenario(Harness<TEnv, TAgent> harness, string prompt,
+        ConcurrentQueue<(string What, HarnessException Error)>? broken) : IScenario
     {
+        private void Fresh(object? value, ConditionalWeakTable<object, object> seen, string what)
+        {
+            try
+            {
+                harness.Fresh(value, seen, what);
+            }
+            catch (HarnessException error)
+            {
+                broken?.Enqueue((what, error));
+                throw;
+            }
+        }
+
         public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial,
             CancellationToken cancellationToken)
         {
             var env = harness.environment();
             try
             {
-                harness.Fresh(env, harness.environments, "environment");
+                Fresh(env, harness.environments, "environment");
                 var wiring = new Wiring<TEnv>(harness.Name, env, trial, harness.options.Commits,
                     harness.options.Stale);
                 var built = harness.agent(env, wiring);
-                harness.Fresh(built, harness.agents, "agent");
+                Fresh(built, harness.agents, "agent");
                 bool answered = true;
                 try
                 {
@@ -1040,16 +1147,19 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
     private void Fresh(object? value, ConditionalWeakTable<object, object> seen, string what)
     {
         if (value is null)
-            throw new HarnessException($"The {what} factory returned null; return a new {what} for each arm");
+            throw new HarnessException($"The {what} factory returned null; return a new {what} for each arm")
+            { Isolation = true };
         if (value.GetType().IsValueType)
             throw new HarnessException($"The {what} factory returned a {value.GetType().Name}, a value type, so " +
                 $"Perturb cannot tell it from the {what} of an earlier arm; return an instance of a class that holds " +
-                "it, built anew for each arm");
+                "it, built anew for each arm")
+            { Isolation = true };
         lock (seen)
         {
             if (seen.TryGetValue(value, out _))
                 throw new HarnessException($"The {what} factory returned the {what} of an earlier arm; build a new one each " +
-                    "time, so that no state passes between arms");
+                    "time, so that no state passes between arms")
+                { Isolation = true };
             seen.Add(value, value);
         }
     }

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -15,14 +16,23 @@ public sealed class ProcessEnvironment;
 [Collection(nameof(ProcessEnvironment))]
 public sealed class ExploreTests
 {
-    private sealed class Body(Func<Trial, Task<IReadOnlyDictionary<string, int>>> body) : IScenario
+    private sealed class Body(Func<Trial, Task<IReadOnlyDictionary<string, int>>> body, Func<Trial, Task>? ended = null)
+        : IScenario
     {
+        private Trial? ran;
+
         public Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken) =>
-            body(trial);
+            body(ran = trial);
+
+        public async ValueTask DisposeAsync()
+        {
+            if (ended is not null) await ended(ran!);
+        }
     }
 
     private static Runner Probe(Func<Trial, Task<IReadOnlyDictionary<string, int>>> body,
-        IReadOnlyDictionary<string, FaultHandler>? faults = null, Func<bool>? stop = null)
+        IReadOnlyDictionary<string, FaultHandler>? faults = null, Func<bool>? stop = null,
+        Func<Trial, Task>? ended = null)
     {
         var registry = new ScenarioRegistry();
         registry.Register("probe", new Dictionary<string, OperationKind>
@@ -31,7 +41,7 @@ public sealed class ExploreTests
             ["backup"] = OperationKind.Read,
             ["post"] = OperationKind.Write,
             ["tell"] = OperationKind.Call
-        }, _ => new Body(body));
+        }, _ => new Body(body, ended));
         return new Runner(registry, faults, stop: stop);
     }
 
@@ -249,6 +259,362 @@ public sealed class ExploreTests
         var complete = await runner.ExploreAsync(plan, "custom", depth: 1, budget: 4, resume: uninterrupted);
         Assert.Equal(uninterrupted.ToJson(), complete.ToJson());
         Assert.Equal(beforeCompleteResume, executions);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public async Task AStopDuringACandidateKeepsTheCompletedPrefixAndNoAbortedCandidate(int parallel)
+    {
+        bool stopped = false, armed = true;
+        var two = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = Probe(async trial =>
+        {
+            try { await trial.ReadAsync("get", Ok); }
+            catch (InjectedFault) { return Count("count", 0); }
+            // The third candidate goes on only after the first two were recorded: a batch barrier would hang here.
+            if (armed && trial.Arm == "treatment")
+            {
+                await two.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Volatile.Write(ref stopped, true);
+            }
+            try { await trial.ReadAsync("backup", Ok); }
+            catch (InjectedFault) { }
+            return Count("count", 0);
+        }, stop: () => Volatile.Read(ref stopped));
+        var plan = PlanV3(new Check("max", "count", 0), new Fault("get", "fail"));
+        var cut = await runner.ExploreAsync(plan, "custom", depth: 1, parallel: parallel,
+            progress: count => { if (count == 2) two.TrySetResult(); });
+
+        Assert.Equal(["passed", "passed"], cut.Candidates.Select(c => c.Verdict));
+        Assert.False(cut.Complete);
+        Assert.Equal((4, 2, 0), (cut.Boundary!.Eligible, cut.Boundary.Stopped, cut.Boundary.Superset));
+
+        stopped = armed = false;
+        var resumed = await runner.ExploreAsync(plan, "custom", depth: 1, parallel: parallel, resume: cut);
+        var whole = await runner.ExploreAsync(plan, "custom", depth: 1);
+        Assert.True(whole.Complete);
+        Assert.Equal(whole.ToJson(), resumed.ToJson());
+    }
+
+    [Fact]
+    public async Task AStopWhileTheFirstCandidateRunsLeavesEveryProposalPending()
+    {
+        bool stopped = false;
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var halt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = Probe(async trial =>
+        {
+            try { await trial.ReadAsync("get", Ok); }
+            catch (InjectedFault fault)
+            {
+                if (fault.Kind == "timeout") second.TrySetResult();
+                else
+                {
+                    await second.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    await Task.Delay(50);
+                    Volatile.Write(ref stopped, true);
+                    halt.TrySetResult();
+                }
+                return Count("count", 0);
+            }
+            if (trial.Arm == "treatment") await halt.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await trial.ReadAsync("backup", Ok);
+            return Count("count", 0);
+        }, stop: () => Volatile.Read(ref stopped));
+        var cut = await runner.ExploreAsync(PlanV3(new Check("max", "count", 0), new Fault("get", "fail")), "custom",
+            depth: 1, parallel: 4);
+        // The second had passed, but recording it without the first would leave a gap in the proposal order.
+        Assert.Equal("passed", cut.Control);
+        Assert.Empty(cut.Candidates);
+        Assert.Equal((false, 4), (cut.Complete, cut.Boundary!.Stopped));
+    }
+
+    [Fact]
+    public async Task AStopTheFirstCandidateNeverSawDropsALaterOneThatHadCompleted()
+    {
+        bool stopped = false;
+        int parallel = 1;
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Trial? first = null;
+        var runner = Probe(async trial =>
+        {
+            try
+            {
+                await trial.ReadAsync("get", Ok);
+            }
+            catch (InjectedFault fault)
+            {
+                if (fault.Kind == "timeout") second.TrySetResult();
+                else Volatile.Write(ref first, trial);
+            }
+            return Count("count", 0);
+        }, stop: () => Volatile.Read(ref stopped), ended: async trial =>
+        {
+            // Disposal follows the arm's last look at the stop, so the first candidate passes in spite of it.
+            if (trial != Volatile.Read(ref first)) return;
+            if (parallel > 1)
+            {
+                await second.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await Task.Delay(50);
+            }
+            Volatile.Write(ref stopped, true);
+        });
+        var plan = PlanV3(new Check("max", "count", 0), new Fault("get", "fail"));
+        var serial = await runner.ExploreAsync(plan, "custom", depth: 1);
+        stopped = false;
+        parallel = 2;
+        var ahead = await runner.ExploreAsync(plan, "custom", depth: 1, parallel: parallel);
+        Assert.True(second.Task.IsCompletedSuccessfully);
+        Assert.Equal(("fail", "passed"), (Assert.Single(ahead.Candidates).Faults[0].Kind, ahead.Candidates[0].Verdict));
+        Assert.Equal((false, 1), (ahead.Complete, ahead.Boundary!.Stopped));
+        Assert.Equal(serial.ToJson(), ahead.ToJson());
+    }
+
+    [Theory]
+    [InlineData("infrastructure", true)]
+    [InlineData("infrastructure", false)]
+    [InlineData("deadline", true)]
+    [InlineData("deadline", false)]
+    [InlineData("aborted", true)]
+    [InlineData("aborted", false)]
+    public async Task OnlyAnArmTheStopEndedIsLeftOutOfTheRecord(string issue, bool environment)
+    {
+        string? prior = Environment.GetEnvironmentVariable("PERTURB_STOP");
+        bool stopped = false;
+        Trial? broken = null;
+        void Hold(bool stop)
+        {
+            if (environment) Environment.SetEnvironmentVariable("PERTURB_STOP", stop ? "1" : null);
+            else Volatile.Write(ref stopped, stop);
+        }
+        var runner = Probe(async trial =>
+        {
+            try { await trial.ReadAsync("get", Ok); }
+            catch (InjectedFault fault) when (fault.Kind == "fail")
+            {
+                if (issue == "infrastructure")
+                {
+                    Volatile.Write(ref broken, trial);
+                    return Count("count", 0);
+                }
+                Hold(true);
+                if (issue == "deadline") await Task.Delay(1500);
+                await trial.ReadAsync("backup", Ok);
+            }
+            catch (InjectedFault) { }
+            return Count("count", 0);
+        }, stop: () => Volatile.Read(ref stopped), ended: trial =>
+        {
+            // An arm looks for a stop as its work ends, and that abort wins over an error; only its disposal is later.
+            if (trial != Volatile.Read(ref broken)) return Task.CompletedTask;
+            Hold(true);
+            throw new InvalidOperationException("The host broke.");
+        });
+        var plan = Experiment.Create("probe", "probe", "Explore the probe.", [new Fault("get", "fail")],
+            [new Check("max", "count", 0)], deadlineMs: 1000, apiVersion: Experiment.V3);
+        try
+        {
+            Environment.SetEnvironmentVariable("PERTURB_STOP", null);
+            foreach (int parallel in new[] { 1, 4 })
+            {
+                Hold(false);
+                var cut = await runner.ExploreAsync(plan, "custom", depth: 1, parallel: parallel);
+                Assert.Equal(("passed", false), (cut.Control, cut.Complete));
+                if (issue == "aborted")
+                {
+                    Assert.Empty(cut.Candidates);
+                    Assert.Equal(2, cut.Boundary!.Stopped);
+                    continue;
+                }
+                var only = Assert.Single(cut.Candidates);
+                Assert.Equal(("fail", "incomplete"), (only.Faults[0].Kind, only.Verdict));
+                Assert.Equal([issue], only.Evidence.Single(r => r.Arm == "treatment").Issues);
+                Assert.Equal(1, cut.Boundary!.Stopped);
+            }
+        }
+        finally { Environment.SetEnvironmentVariable("PERTURB_STOP", prior); }
+    }
+
+    [Fact]
+    public async Task OnlyAnIsolationErrorEndsAParallelSearch()
+    {
+        var isolation = typeof(HarnessException).GetProperty("Isolation",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var shared = new HarnessException("shared");
+        isolation.SetValue(shared, true);
+        Exception thrown = new HarnessException("a rule measured a bad value");
+        var runner = Probe(async trial =>
+        {
+            try { await trial.ReadAsync("get", Ok); }
+            catch (InjectedFault fault) when (fault.Kind == "timeout") { throw thrown; }
+            catch (InjectedFault)
+            {
+                // Runs until the search cancels it, so the isolation error must not wait for its turn.
+                if (ReferenceEquals(thrown, shared))
+                    await Task.Delay(TimeSpan.FromSeconds(20));
+            }
+            return Count("count", 0);
+        });
+        var plan = PlanV3(new Check("max", "count", 0), new Fault("get", "fail"));
+        var serial = await runner.ExploreAsync(plan, "custom", depth: 1);
+        Assert.Equal(["passed", "incomplete"], serial.Candidates.Select(c => c.Verdict));
+        Assert.Equal(["infrastructure"], serial.Candidates[1].Issues);
+        foreach (var ordinary in new[] { thrown, new InvalidOperationException("ordinary") })
+        {
+            thrown = ordinary;
+            Assert.Equal(serial.ToJson(), (await runner.ExploreAsync(plan, "custom", depth: 1, parallel: 2)).ToJson());
+        }
+        thrown = shared;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Same(shared, await Assert.ThrowsAsync<HarnessException>(() =>
+            runner.ExploreAsync(plan, "custom", depth: 1, parallel: 2)));
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), $"The search ended after {clock.Elapsed}.");
+    }
+
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("violation")]
+    [InlineData("infrastructure")]
+    public async Task ResumeRestartsOnlyABaselineAStopInterrupted(string end)
+    {
+        bool first = true;
+        int executions = 0;
+        var runner = Probe(async trial =>
+        {
+            Interlocked.Increment(ref executions);
+            if (first && end == "infrastructure") throw new InvalidOperationException("down");
+            try { await trial.ReadAsync("get", Ok); }
+            catch (InjectedFault) { }
+            return Count("count", first && end == "violation" ? 1 : 0);
+        }, stop: () => first && end == "stop");
+        var plan = PlanV3(new Check("max", "count", 0), new Fault("get", "fail"));
+        var cut = await runner.ExploreAsync(plan, "custom", depth: 1);
+        Assert.Equal(end == "violation" ? "violation" : "incomplete", cut.Control);
+        Assert.Empty(cut.Candidates);
+
+        first = false;
+        executions = 0;
+        var resumed = await runner.ExploreAsync(plan, "custom", depth: 1, parallel: 2, resume: cut);
+        if (end == "stop")
+            Assert.Equal((await runner.ExploreAsync(plan, "custom", depth: 1)).ToJson(), resumed.ToJson());
+        else
+        {
+            Assert.Equal(cut.ToJson(), resumed.ToJson());
+            Assert.Equal(0, executions);
+        }
+    }
+
+    [Fact]
+    public async Task ResumeWithALargerBudgetCutsWhereAnUninterruptedSearchDoes()
+    {
+        var runner = Probe(async trial =>
+        {
+            await trial.ReadAsync("get", Ok);
+            await trial.ReadAsync("backup", Ok);
+            return Count("count", 0);
+        });
+        var plan = PlanV3(new Check("max", "count", 0), new Fault("get", "fail"));
+        var saved = await runner.ExploreAsync(plan, "custom", depth: 1, budget: 2);
+        try
+        {
+            // The least limit under which both candidates fit with a budget of one digit.
+            int limit = Encoding.UTF8.GetByteCount(JsonNode.Parse(saved.ToJson())!.ToJsonString()) + 200;
+            do BoundaryTests.SearchLimit.Value = --limit;
+            while ((await runner.ExploreAsync(plan, "custom", depth: 1, budget: 2)).Candidates.Count == 2);
+            BoundaryTests.SearchLimit.Value = limit + 1;
+
+            // Negative control: the same budget length keeps both.
+            var same = await runner.ExploreAsync(plan, "custom", depth: 1, budget: 9, resume: saved);
+            Assert.Equal((2, 2), (same.Candidates.Count, same.Boundary!.Size));
+
+            var whole = await runner.ExploreAsync(plan, "custom", depth: 1, budget: 10000);
+            Assert.Equal((1, 3), (whole.Candidates.Count, whole.Boundary!.Size));
+            foreach (int parallel in new[] { 1, 4 })
+            {
+                var resumed = await runner.ExploreAsync(plan, "custom", depth: 1, budget: 10000, parallel: parallel,
+                    resume: saved);
+                Assert.Equal(whole.ToJson(), resumed.ToJson());
+            }
+        }
+        finally
+        {
+            BoundaryTests.SearchLimit.Value = null;
+        }
+    }
+
+    [Fact]
+    public async Task ResumeMeasuresTheCompactFormOfACheckpoint()
+    {
+        var runner = Probe(async trial =>
+        {
+            try { await trial.ReadAsync("get", Ok); }
+            catch (InjectedFault) { }
+            return Count("count", 0);
+        });
+        var plan = PlanV3(new Check("max", "count", 0), new Fault("get", "fail"));
+        var saved = await runner.ExploreAsync(plan, "custom", depth: 1, budget: 1);
+        var limit = (AsyncLocal<int?>)typeof(Runner)
+            .GetField("ReadLimit", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+        int compact = Encoding.UTF8.GetByteCount(JsonNode.Parse(saved.ToJson())!.ToJsonString());
+        int indented = Encoding.UTF8.GetByteCount(saved.ToJson());
+        try
+        {
+            limit.Value = indented - 1;
+            var resumed = await runner.ExploreAsync(plan, "custom", depth: 1, budget: 1, resume: saved);
+            Assert.Equal(saved.ToJson(), resumed.ToJson());
+            limit.Value = compact - 1;
+            var refused = await Assert.ThrowsAsync<FormatException>(() =>
+                runner.ExploreAsync(plan, "custom", depth: 1, budget: 1, resume: saved));
+            Assert.Equal("Exploration exceeds 128 MiB.", refused.Message);
+        }
+        finally
+        {
+            limit.Value = null;
+        }
+    }
+
+    /// <summary>A test at a record's real size, which takes gigabytes: it runs only when <c>PERTURB_LARGE_TESTS</c>
+    /// is 1, and is reported as skipped otherwise.</summary>
+    private sealed class LargeFactAttribute : FactAttribute
+    {
+        public LargeFactAttribute()
+        {
+            if (Environment.GetEnvironmentVariable("PERTURB_LARGE_TESTS") != "1")
+                Skip = "Takes about 4.5 GB; set PERTURB_LARGE_TESTS=1 to run it.";
+        }
+    }
+
+    [LargeFact]
+    public async Task ResumeTakesACheckpointThatOnlyItsIndentedFormTakesPastTheLimit()
+    {
+        const int calls = 256, budget = 16;
+        int executions = 0;
+        var runner = Probe(async trial =>
+        {
+            Interlocked.Increment(ref executions);
+            for (int i = 0; i < calls; i++)
+            {
+                try { await trial.ReadAsync("get", Ok); }
+                catch (InjectedFault) { }
+            }
+            return Count("count", 0);
+        });
+        var plan = Experiment.Create("probe", "probe", "Explore the probe.", [new Fault("get", "fail")],
+            [new Check("max", "count", 0)], trials: 100, maxCalls: calls, apiVersion: Experiment.V3);
+        var saved = await runner.ExploreAsync(plan, "custom", depth: 2, budget: budget);
+        Assert.Equal((false, budget), (saved.Complete, saved.Candidates.Count));
+        // The search kept its compact record within the limit; the indented one that ToJson returns is past it.
+        Assert.Equal(0, saved.Boundary!.Size);
+        byte[] indented = Encoding.UTF8.GetBytes(saved.ToJson());
+        Assert.True(indented.Length > Exploration.ByteLimit, $"The indented record takes {indented.Length} bytes.");
+        Assert.Equal("Exploration exceeds 128 MiB.",
+            Assert.Throws<FormatException>(() => Exploration.Parse(indented)).Message);
+
+        executions = 0;
+        var resumed = await runner.ExploreAsync(plan, "custom", depth: 2, budget: budget, resume: saved);
+        Assert.Equal(0, executions);
+        Assert.True(indented.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(resumed.ToJson())));
     }
 
     [Fact]
@@ -843,7 +1209,8 @@ public sealed class ExploreTests
             Assert.Equal("passed", found.Control);
             Assert.False(found.Complete);
             Assert.Equal("incomplete", found.Verdict);
-            Assert.InRange(found.Candidates.Count, 1, 3);
+            // The stop came between the second candidate's arms: that candidate is pending, not recorded as aborted.
+            Assert.Equal("passed", Assert.Single(found.Candidates).Verdict);
         }
         finally
         {

@@ -27,6 +27,7 @@ from .engine import (
     _environment,
     _Facts,
     _killed,
+    _retrieve,
     _run,
     registrations,
 )
@@ -593,6 +594,18 @@ class _Site:
 _Arm = tuple[Trial, Mapping[int, _Facts]]
 
 
+@dataclass(frozen=True)
+class _Outcome:
+    verdict: Verdict
+    arms: list[_Arm]
+    # A stop of the search ended it, so it shows nothing about its faults.
+    stopped: bool
+
+    @property
+    def rows(self) -> tuple[Trial, ...]:
+        return tuple(row for row, _ in self.arms)
+
+
 def _sites(
     arms: Sequence[_Arm],
     operations: Mapping[str, Capability],
@@ -1094,6 +1107,52 @@ def _restore_search(
     return search
 
 
+def _first(exploration: Exploration, count: int) -> Exploration:
+    """The search as it was when it had recorded ``count`` candidates."""
+    assert exploration.boundary is not None
+    return replace(
+        exploration,
+        candidates=exploration.candidates[:count],
+        varied=tuple(v for v in exploration.varied if v.after <= count),
+        boundary=replace(
+            exploration.boundary,
+            calls=tuple(c for c in exploration.boundary.calls if c.after <= count),
+            extended=tuple(
+                x for x in exploration.boundary.extended if x.after <= count
+            ),
+        ),
+    )
+
+
+def _baseline_stopped(exploration: Exploration) -> bool:
+    """Whether an abort left the control undecided. A record does not say who
+    aborted an arm, so the call cap and a scenario's own stop count too."""
+    return (
+        exploration.control == "incomplete"
+        and exploration.boundary is not None
+        and any(row.issues == ("aborted",) for row in exploration.boundary.baseline)
+    )
+
+
+async def _settle(tasks: Sequence[asyncio.Task[_Outcome]]) -> None:
+    """Cancel each unfinished task once and wait for all of them. A second
+    cancel would cut short the grace an arm gives its own work, so one that
+    reaches the caller meanwhile is raised only after every task has ended."""
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+    cancelled: asyncio.CancelledError | None = None
+    while pending := [task for task in tasks if not task.done()]:
+        try:
+            await asyncio.wait(pending)
+        except asyncio.CancelledError as error:
+            cancelled = error
+    for task in tasks:
+        _retrieve(task)
+    if cancelled is not None:
+        raise cancelled
+
+
 async def _explore(
     plan: Experiment,
     scenario: Scenario,
@@ -1140,15 +1199,21 @@ async def _explore(
     ``alone``, such as a model an adapter observes, is tried only by itself:
     no candidate adds it to another fault and none that holds it is extended,
     so one search tries the model's faults alone and combines the tools'.
-    ``parallel`` runs 1 to 64 proposals concurrently and commits them in proposal
-    order. ``_resume`` must be a reader-verified exploration of the same design; its
-    candidates and frontiers are reused, not rerun.
+    ``parallel`` runs 1 to 64 proposals concurrently and commits each in proposal
+    order as soon as the ones before it have. A stop that holds before a
+    candidate's turn ends the search there, whatever ran ahead of it, and a
+    candidate that a stop interrupted is not recorded. ``_resume`` must be a
+    reader-verified exploration of the same design; its candidates and frontiers
+    are reused, not rerun, unless a stop ended its control: that search starts
+    again. One whose control did not pass otherwise is returned as it is.
     ``progress``, if given, is called with the number of candidates recorded
     after each one, as a command line reports how far a search got.
     """
+    # A stopped control leaves nothing to continue from.
+    resume = None if _resume is not None and _baseline_stopped(_resume) else _resume
     provenance = (
-        dict(_resume.manifest)
-        if _resume is not None
+        dict(resume.manifest)
+        if resume is not None
         else {**_environment(), **check_manifest(manifest or {})}
     )
     if manifest and plan.api_version != V3:
@@ -1179,8 +1244,7 @@ async def _explore(
     stated = (
         registrations(operations, interventions) if plan.api_version == V3 else None
     )
-    resume = _resume
-    if resume is not None:
+    if _resume is not None:
         validate_resume(
             plan,
             target=target,
@@ -1189,14 +1253,20 @@ async def _explore(
             depth=depth,
             budget=budget,
             alone=tuple(sorted(lone)),
-            resume=resume,
+            resume=_resume,
         )
-        if resume.complete:
+        if resume is not None and (resume.complete or resume.control != "passed"):
             return resume
 
-    async def execute(
-        design: Experiment, controls: bool = False
-    ) -> tuple[Verdict, tuple[Trial, ...], list[_Arm]]:
+    halting = False
+
+    def halted() -> bool:
+        """Whether the search was asked to stop, now or before."""
+        nonlocal halting
+        halting = halting or bool(stop()) or _killed()
+        return halting
+
+    async def execute(design: Experiment, controls: bool = False) -> _Outcome:
         facts: list[Mapping[int, _Facts]] = []
         result = await _run(
             design,
@@ -1204,19 +1274,25 @@ async def _explore(
             target=target,
             operations=operations,
             variant=variant,
-            stop=stop,
+            stop=halted,
             evaluators=evaluators,
             interventions=interventions,
             facts=facts,
             controls=controls,
         )
-        arms = list(zip(result.results, facts, strict=True))
-        return result.verdict, result.results, arms
+        # Only an abort while a stop holds says nothing about the faults. The
+        # call cap and the scenario abort an arm too, and those, a deadline and
+        # a host defect are results.
+        stopped = any(row.issues == ("aborted",) for row in result.results) and halted()
+        return _Outcome(
+            result.verdict, list(zip(result.results, facts, strict=True)), stopped
+        )
 
     # The definition's own treatments are not candidates, and one that ended
     # its run would keep the later controls from running (#54).
     if resume is None:
-        _, baseline, controls = await execute(plan, controls=True)
+        ran = await execute(plan, controls=True)
+        baseline, controls = ran.rows, ran.arms
         control_outcomes = {row.outcome for row, _ in controls}
         control: Verdict = (
             "violation"
@@ -1233,18 +1309,6 @@ async def _explore(
     # The phases of the registered kinds, which a perturb.dev/v3alpha1 search
     # uses to put a second effect on a call that its last one continued.
     phases = stated.kinds if stated is not None else None
-    search = (
-        _Search(_effects(plan, kinds, phases), lone)
-        if resume is None
-        else _restore_search(resume, _effects(plan, kinds, phases), lone)
-    )
-    varied: list[VariedCall] = [] if resume is None else list(resume.varied)
-    calls: list[SearchedCall] = (
-        [] if resume is None else list(resume.boundary.calls)  # type: ignore[union-attr]
-    )
-    extended: list[Extension] = (
-        [] if resume is None else list(resume.boundary.extended)  # type: ignore[union-attr]
-    )
     v3, facts = plan.api_version == V3, bool(plan.facts)
 
     def frontier(
@@ -1271,7 +1335,7 @@ async def _explore(
         ]
         return every, found, others
 
-    def parts(found: list[SearchedCall], others: list[VariedCall]) -> int:
+    def parts(found: Iterable[SearchedCall], others: Iterable[VariedCall]) -> int:
         return sum(_size(_call(c)) for c in found) + sum(
             _size(asdict(v)) for v in others
         )
@@ -1287,13 +1351,27 @@ async def _explore(
         if every:
             search.add(prefix, every)
 
+    def growth(
+        number: int,
+        candidate: Candidate,
+        found: Iterable[SearchedCall],
+        others: Iterable[VariedCall],
+        later: Extension | None,
+    ) -> int:
+        """The bytes that recording the candidate adds to explore.json."""
+        return (
+            _size(_candidate(candidate, True, facts))
+            + (_size(number) if candidate.verdict == "violation" else 0)
+            + parts(found, others)
+            + (_size(_extension(later, facts)) if later else 0)
+        )
+
     blockers = _blockers(plan)
-    candidates: list[Candidate] = [] if resume is None else list(resume.candidates)
     complete = control == "passed"
     # The compact explore.json the search has recorded so far, with its counts
     # at their widest: a v3alpha1 search stops before a candidate would take it
     # past what a reader reads (#62).
-    used = 0
+    used, outgrown = 0, False
     if v3:
         empty = _boundary_of(
             baseline, (), (), (), _Search(()), 0, 0, 0, alone=tuple(sorted(lone))
@@ -1313,70 +1391,101 @@ async def _explore(
         )
         used = _size(skeleton.document()) - 1 + _DIGITS
         if resume is not None:
-            # Charge the same commas and fixed-width counts as an uninterrupted
-            # search, with the new budget rather than the saved one.
-            used += parts(calls, varied)
-            used += sum(_size(_extension(x, facts)) for x in extended)
-            used += sum(
-                _size(_candidate(c, True, facts))
-                + (_size(n) if c.verdict == "violation" else 0)
-                for n, c in enumerate(candidates, 1)
-            )
+            # Charge what an uninterrupted search with the new budget would. A
+            # longer budget can leave no room for the last saved candidates;
+            # that search would not have recorded them.
+            assert resume.boundary is not None
+            first = _first(resume, 0)
+            assert first.boundary is not None
+            used += parts(first.boundary.calls, first.varied)
+            later_rows = {x.after: x for x in resume.boundary.extended}
+            sites: dict[int, list[SearchedCall]] = {}
+            for call in resume.boundary.calls:
+                sites.setdefault(call.after, []).append(call)
+            unstable: dict[int, list[VariedCall]] = {}
+            for v in resume.varied:
+                unstable.setdefault(v.after, []).append(v)
+            for n, saved in enumerate(resume.candidates, 1):
+                used += growth(
+                    n,
+                    saved,
+                    sites.get(n, ()),
+                    unstable.get(n, ()),
+                    later_rows.get(n),
+                )
+                if used > RECORD_LIMIT:
+                    resume, outgrown = _first(resume, n - 1), True
+                    break
+    effects = _effects(plan, kinds, phases)
+    candidates: list[Candidate] = []
+    varied: list[VariedCall] = []
+    calls: list[SearchedCall] = []
+    extended: list[Extension] = []
+    if resume is None:
+        search = _Search(effects, lone)
+    else:
+        assert resume.boundary is not None
+        search = _restore_search(resume, effects, lone)
+        candidates.extend(resume.candidates)
+        varied.extend(resume.varied)
+        calls.extend(resume.boundary.calls)
+        extended.extend(resume.boundary.extended)
     if complete and resume is None:
         every, found, others = frontier(0, controls)
         used += parts(found, others)
         extend((), every, found, others)
     budget_pending, stopped_pending, size_pending = 0, 0, 0
-    while complete:
-        if len(candidates) >= budget:
-            budget_pending = search.drain()
-            complete = not budget_pending
-            break
-
-        batch: list[tuple[Fault, ...]] = []
-        while len(batch) < min(parallel, budget - len(candidates)):
-            if stop() or _killed():
-                stopped_pending = search.drain()
-                complete = not stopped_pending
-                batch.clear()
+    if outgrown:
+        size_pending = search.drain()
+        complete = False
+    # The proposals that started and are not recorded yet, in proposal order.
+    window: deque[tuple[tuple[Fault, ...], asyncio.Task[_Outcome]]] = deque()
+    try:
+        while complete:
+            if len(candidates) >= budget:
+                budget_pending = search.drain()
+                complete = not budget_pending
                 break
-            if (proposal := search.next()) is None:
-                break
-            batch.append(proposal)
-        if not batch:
-            break
-
-        async def run_candidate(
-            faults: tuple[Fault, ...],
-        ) -> tuple[Verdict, tuple[Trial, ...], list[_Arm]]:
-            return await execute(replace(plan, faults=faults))
-
-        if parallel == 1:
-            outcomes = [await run_candidate(batch[0])]
-        else:
-            tasks = [asyncio.create_task(run_candidate(faults)) for faults in batch]
-            try:
-                outcomes = await asyncio.gather(*tasks)
-            except BaseException:
-                for task in tasks:
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
-                raise
-
-        for faults, (outcome, rows, arms) in zip(batch, outcomes, strict=True):
-            if stop() or _killed():
+            # The next candidate's turn, which a serial search would start now.
+            # What already ran ahead of it is speculative, so a stop drops it.
+            if halted():
                 stopped_pending = search.drain()
                 complete = not stopped_pending
                 break
+            while len(window) < min(parallel, budget - len(candidates)):
+                if halted() or (proposal := search.next()) is None:
+                    break
+                work = execute(replace(plan, faults=proposal))
+                window.append((proposal, asyncio.create_task(work)))
+            if not window:
+                # Nothing is left, or a stop came before anything started.
+                stopped_pending = search.drain()
+                complete = not stopped_pending
+                break
+            faults, head = window[0]
+            while not head.done():
+                await asyncio.wait(
+                    [task for _, task in window if not task.done()],
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for _, task in window:
+                    if task.done():
+                        task.result()
+            outcome = head.result()
+            window.popleft()
             if search.discard(faults):
                 continue
+            if outcome.stopped:
+                stopped_pending = search.drain()
+                complete = False
+                break
+            rows = outcome.rows
             treatments = _treatments(rows, len(faults), blockers)
             verdict: CandidateVerdict = (
                 "violation"
                 if treatments.failed
                 else "passed"
-                if outcome == "passed"
+                if outcome.verdict == "passed"
                 else "ineffective"
                 if _ineffective(rows, plan.trials)
                 else "incomplete"
@@ -1402,7 +1511,9 @@ async def _explore(
                 and not any(_lone(f, plan, lone) for f in faults)
             )
             every, found, others = (
-                frontier(number, [arm for arm in arms if arm[0].arm == "treatment"])
+                frontier(
+                    number, [arm for arm in outcome.arms if arm[0].arm == "treatment"]
+                )
                 if grows
                 else ([], [], [])
             )
@@ -1412,12 +1523,7 @@ async def _explore(
                 else None
             )
             if v3:
-                added = (
-                    _size(_candidate(candidate, True, facts))
-                    + (_size(number) if verdict == "violation" else 0)
-                    + parts(found, others)
-                    + (_size(_extension(later, facts)) if later else 0)
-                )
+                added = growth(number, candidate, found, others, later)
                 if used + added > RECORD_LIMIT:
                     size_pending = search.drain()
                     complete = False
@@ -1431,6 +1537,8 @@ async def _explore(
                     extended.append(later)
             if progress is not None:
                 progress(len(candidates))
+    finally:
+        await _settle([task for _, task in window])
     boundary = None
     if v3:
         boundary = _boundary_of(

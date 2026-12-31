@@ -780,6 +780,49 @@ def verify_parallel_resume_search():
             assert (same_budget / "explore.json").read_bytes() == (
                 cut / "explore.json"
             ).read_bytes(), name
+            stopped = Path(directory) / name / "baseline-stopped"
+            continued = Path(directory) / name / "baseline-continued"
+            stop_file = Path(directory) / name / "stop"
+            stop_file.touch()
+            invoke(
+                cli,
+                "explore",
+                plan,
+                "--variant",
+                vector["variant"],
+                "--depth",
+                str(vector["depth"]),
+                "--stop-file",
+                stop_file,
+                "--out",
+                stopped,
+                expected=3,
+            )
+            stopped_path = stopped / "explore.json"
+            interrupted = json.loads(stopped_path.read_bytes())
+            assert (
+                interrupted["control"] == "incomplete" and not interrupted["candidates"]
+            )
+            invoke(cli, "verify-search", stopped_path, expected=3)
+            stop_file.unlink()
+            invoke(
+                cli,
+                "explore",
+                plan,
+                "--variant",
+                vector["variant"],
+                "--depth",
+                str(vector["depth"]),
+                "--parallel",
+                str(vector["parallel"]),
+                "--resume",
+                stopped_path,
+                "--out",
+                continued,
+            )
+            continued_path = continued / "explore.json"
+            assert continued_path.read_bytes() == expected, name
+            invoke(cli, "verify-search", continued_path)
             outputs.append(MANIFEST.sub(b"", expected))
             assert [c["verdict"] for c in complete["candidates"][:2]] == [
                 "passed",

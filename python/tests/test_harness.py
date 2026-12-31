@@ -956,9 +956,55 @@ def test_parallel_harness_refuses_an_environment_already_seen_during_discovery()
     try:
         asyncio.run(harness.explore("o-1", parallel=2))
     except HarnessError as error:
+        assert "requires a fresh environment instance" in str(error)
         assert "environment factory returned" in str(error)
     else:
         raise AssertionError("A parallel search reused the discovery environment")
+
+
+class Pooled:
+    """A factory that turns to one shared object after ``fresh`` new ones."""
+
+    def __init__(self, make, fresh):
+        self.make = make
+        self.left = fresh
+        self.shared = None
+
+    def __call__(self, *arguments, **options):
+        if self.left:
+            self.left -= 1
+            return self.make(*arguments, **options)
+        if self.shared is None:
+            self.shared = self.make(*arguments, **options)
+        return self.shared
+
+
+def _pooling(what, fresh):
+    if what == "environment":
+        return _charging(Pooled(Shop, fresh))
+    return _charging(Shop, Pooled(Clerk, fresh))
+
+
+@pytest.mark.parametrize("what", ["environment", "agent"])
+@pytest.mark.parametrize("fresh", [2, 3, 4])
+def test_a_parallel_search_is_refused_when_an_arm_reuses_an_instance(what, fresh):
+    # Discovery and the probe pass, and a later arm meets the shared object.
+    message = _refused(_pooling(what, fresh).explore("o-1", parallel=4))
+    assert f"requires a fresh {what} instance" in message
+    assert f"returned the {what} of an earlier arm" in message
+
+
+def test_a_serial_search_records_a_reused_environment_as_incomplete():
+    found = asyncio.run(_pooling("environment", 3).explore("o-1"))
+    assert found.verdict == "incomplete"
+
+
+def test_a_parallel_search_with_fresh_instances_equals_a_serial_one():
+    serial, parallel = (
+        asyncio.run(shop().explore("o-1", parallel=n)).exploration.document()
+        for n in (1, 4)
+    )
+    assert serial == parallel
 
 
 SHARED: dict[str, list[str]] = {}
@@ -995,6 +1041,122 @@ def test_harness_resume_requires_one_selected_case():
     harness.case("other", "Charge order o-2")
     with pytest.raises(ValueError, match="exactly one harness case"):
         asyncio.run(harness.explore(resume="not-read.json"))
+
+
+ORDER = "Charge order o-1"
+MODEL = {"model": "scripted"}
+
+
+def _cut(folder, *, workload="agent-1", budget=2, **options):
+    options = {"manifest": MODEL, **options}
+    found = asyncio.run(
+        shop(workload=workload, **options).explore(ORDER, budget=budget)
+    )
+    found.write(folder)
+    return folder / "explore.json"
+
+
+def _counted(*arguments, workload="agent-1", manifest=MODEL):
+    """A harness and the list of prompts its arms were sent."""
+    sent = []
+
+    class Counted(Clerk):
+        async def run(self, prompt):
+            sent.append(prompt)
+            await super().run(prompt)
+
+    harness = shop(*arguments, agent=Counted, workload=workload, manifest=manifest)
+    return harness, sent
+
+
+def test_a_cut_resumes_with_the_same_workload_and_prompt(tmp_path):
+    saved = _cut(tmp_path)
+    text = saved.read_text(encoding="utf-8")
+    assert "Charge order" not in text and "agent-1" not in text
+    harness, sent = _counted()
+    resumed = asyncio.run(harness.explore(ORDER, resume=saved))
+    resumed_arms = len(sent)
+    whole = asyncio.run(harness.explore(ORDER))
+    assert resumed.complete
+    assert resumed.exploration.document() == whole.exploration.document()
+    # The saved arms did not run again, and the others did.
+    assert 0 < resumed_arms < len(sent) - resumed_arms
+
+
+@pytest.mark.parametrize(
+    ("retries", "workload", "manifest", "prompt", "entry"),
+    [
+        (True, "agent-1", MODEL, "Charge order o-2", "harness.prompt"),
+        # The naive and the fixed agent share a plan, a variant and a prompt.
+        (False, "agent-2", MODEL, ORDER, "harness.workload"),
+        (True, "agent-1", {"model": "other"}, ORDER, "model"),
+        (True, "agent-1", {}, ORDER, "model"),
+    ],
+    ids=["prompt", "workload", "label", "missing-label"],
+)
+def test_a_cut_of_another_workload_or_prompt_is_refused(
+    tmp_path, retries, workload, manifest, prompt, entry
+):
+    saved = _cut(tmp_path)
+    harness, sent = _counted(retries, workload=workload, manifest=manifest)
+    message = _refused(harness.explore(prompt, resume=saved))
+    assert message.endswith(f"entries differ: {entry}")
+    assert "agent-" not in message and "Charge" not in message
+    assert sent == []
+
+
+def test_a_cut_without_a_workload_is_refused(tmp_path):
+    saved = _cut(tmp_path, workload=None)
+    harness, sent = _counted(workload=None)
+    assert "needs the harness's workload" in _refused(
+        harness.explore(ORDER, resume=saved)
+    )
+    harness, also_sent = _counted()
+    assert "entries differ: harness.prompt, harness.workload" in _refused(
+        harness.explore(ORDER, resume=saved)
+    )
+    assert sent == also_sent == []
+
+
+def test_a_finished_search_resumes_to_itself_only_for_its_own_workload(tmp_path):
+    complete = _cut(tmp_path, budget=256)
+    harness, sent = _counted()
+    again = asyncio.run(harness.explore(ORDER, resume=complete))
+    assert again.exploration.document() == json.loads(
+        complete.read_text(encoding="utf-8")
+    )
+    assert sent == []
+    # Without this the old verdict would pass for an agent that never ran.
+    other, sent = _counted(False, workload="agent-2")
+    assert "entries differ: harness.workload" in _refused(
+        other.explore(ORDER, resume=complete)
+    )
+    assert sent == []
+
+
+def test_a_cut_of_another_sdk_is_refused(tmp_path):
+    saved = _cut(tmp_path)
+    document = json.loads(saved.read_text(encoding="utf-8"))
+    document["manifest"]["perturb.sdk"] = "dotnet"
+    saved.write_text(json.dumps(document), encoding="utf-8")
+    harness, sent = _counted()
+    assert "this SDK's harness" in _refused(harness.explore(ORDER, resume=saved))
+    assert sent == []
+
+
+@pytest.mark.parametrize("entry", ["harness.workload", "harness.prompt"])
+def test_a_manifest_cannot_state_the_identity(entry):
+    with pytest.raises(ValueError, match=entry):
+        shop(manifest={entry: "mine"})
+    assert entry in _refused(shop().explore("o-1", manifest={entry: "mine"}))
+    # Without a workload the harness records neither.
+    found = asyncio.run(shop().explore("o-1", budget=1))
+    assert entry not in found.exploration.manifest
+
+
+def test_a_blank_workload_is_refused():
+    with pytest.raises(ValueError, match="names what is tested"):
+        shop(workload=" ")
 
 
 class Gatherer:
