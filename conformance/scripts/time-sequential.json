@@ -1,0 +1,6 @@
+{
+  "name": "time-sequential",
+  "operations": {"work": "call"},
+  "steps": [{"wait": 1000}, {"call": "work"}, {"mark": "done"}],
+  "metrics": {"errors": {"count": "errors"}}
+}

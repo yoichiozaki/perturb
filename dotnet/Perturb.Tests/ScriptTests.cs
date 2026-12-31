@@ -85,9 +85,10 @@ public sealed class ScriptTests
     private static async Task<JsonObject> RecordAsync(JsonNode definition, string name)
     {
         var script = Scripts[name];
+        var state = new Script.State();
         var registry = new ScenarioRegistry();
-        registry.Register(name, Script.Operations(script), _ => new Script(script));
-        var runner = new Runner(registry);
+        registry.Register(name, Script.Operations(script), _ => new Script(script, state));
+        var runner = new Runner(registry, Script.Handlers(script, state));
         var run = await runner.RunAsync(runner.Parse(definition.ToJsonString()), "custom");
         return JsonNode.Parse(run.ToJson())!.AsObject();
     }
@@ -108,6 +109,7 @@ public sealed class ScriptTests
                     item.Add(stop.DeepClone());
                     item.Add(e["exposure"]!.DeepClone());
                 }
+                if (e["time"] is { } time) item.Add(new JsonArray("time", time.DeepClone()));
                 if ((bool?)e["gather"] == true) item.Add(JsonValue.Create("gather"));
                 events.Add(item);
             }
@@ -146,6 +148,14 @@ public sealed class ScriptTests
                 };
                 bool gather = item.Count > 4 && item[^1] is JsonValue last && last.TryGetValue(out string? text)
                     && text == "gather";
+                if (gather) item.RemoveAt(item.Count - 1);
+                int? time = null;
+                if (item.Count > 4 && item[^1] is JsonArray timed && timed.Count == 2
+                    && (string?)timed[0] == "time")
+                {
+                    time = (int)timed[1]!;
+                    item.RemoveAt(item.Count - 1);
+                }
                 if (attempts && kind is "inject" or "commit")
                 {
                     e["call"] = item[4];
@@ -156,6 +166,7 @@ public sealed class ScriptTests
                     }
                 }
                 if (gather) e["gather"] = true;
+                if (time is { } at) e["time"] = at;
                 events.Add(e);
             }
             var copy = row.DeepClone().AsObject();

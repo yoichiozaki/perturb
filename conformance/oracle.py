@@ -66,6 +66,17 @@ RULES = {
     "R-ATTEMPT-1": "an injection or commit names the latest call of its operation",
     "R-ATTEMPT-2": "a defer inside a gather is always applied",
     "R-ATTEMPT-3": "a gather of one member marks its calls as gathered",
+    "R-CUSTOM-1": "a registered response-phase custom kind is not selected",
+    "R-CUSTOM-2": "a continuing custom handler skips later selected rules",
+    "R-CUSTOM-3": "a continuing custom handler is treated as a failing handler",
+    "R-CUSTOM-4": "a continuing custom handler is exposed as applied without a report",
+    "R-CUSTOM-5": "a custom exposure report resolves the wrong pending attempt",
+    "R-CUSTOM-6": "Unchanged replacement is treated as an applied stop",
+    "R-TIME-1": "a timed arm starts at a nonzero clock",
+    "R-TIME-2": "delay and wait do not advance virtual time",
+    "R-TIME-3": "gather sleepers resume in member order instead of wake-up order",
+    "R-TIME-4": "virtual time expires the real deadline",
+    "R-TIME-5": "event timestamps are omitted or decrease",
     "R-OUT-1": "before ignores its reset mark",
     "R-OUT-2": "within counts notes",
     "R-OUT-3": "max passes only below its limit",
@@ -104,6 +115,7 @@ class Fault:
     end: int
     limit: int
     value: str | None
+    ms: int | None
 
 
 class Definition:
@@ -115,6 +127,8 @@ class Definition:
         self.trials = doc["trials"]
         self.seed = doc["seed"]
         self.max_calls = doc.get("max_calls", 64)
+        self.timed = "domains" in doc
+        self.deadline_ms = doc.get("deadline_ms", 300000)
         self.faults = [
             Fault(
                 f["kind"],
@@ -127,6 +141,7 @@ class Definition:
                 f.get("end", 256),
                 f.get("limit", 1),
                 f.get("value"),
+                f.get("ms"),
             )
             for f in doc["faults"]
         ]
@@ -147,14 +162,21 @@ class _Member:
     index: int
 
 
-Gen = Iterator[str]
+Gen = Iterator[Any]
 
 
 def validate(script: dict[str, Any]) -> None:
     """Refuse a script outside the language, so the three interpreters agree."""
     _keys(script, {"name", "operations", "steps", "metrics"}, "script")
-    if set(script) != {"name", "operations", "steps", "metrics"}:
+    if set(script) - {"name", "operations", "steps", "metrics", "handlers"}:
         raise ValueError("Unknown script fields")
+    for kind, handler in script.get("handlers", {}).items():
+        if kind in ("fail", "timeout", "delay", "defer", "replace", "response_loss"):
+            raise ValueError(f"Cannot register built-in kind {kind!r}")
+        if set(handler) - {"effect", "phase"} or handler.get("effect") not in ("fail", "continue"):
+            raise ValueError(f"Invalid handler {kind!r}")
+        if handler.get("phase", "admit") not in ("admit", "dispatch", "response"):
+            raise ValueError(f"Invalid phase for handler {kind!r}")
     for capability in script["operations"].values():
         if capability not in ("read", "write", "call"):
             raise ValueError(f"Unknown capability {capability!r}")
@@ -170,7 +192,7 @@ def validate(script: dict[str, Any]) -> None:
 SHAPES = {
     "mark": ({"mark"}, {"agent"}),
     "note": ({"note"}, {"agent"}),
-    "read": ({"read"}, {"value", "posted", "into", "agent"}),
+    "read": ({"read"}, {"value", "posted", "into", "agent", "unchanged"}),
     "write": ({"write", "key", "commit"}, {"agent"}),
     "call": ({"call"}, {"agent"}),
     "set": ({"set", "to"}, set()),
@@ -178,6 +200,8 @@ SHAPES = {
     "if": ({"if", "is", "then"}, {"else"}),
     "try": ({"try", "catch"}, {"kind", "all"}),
     "gather": ({"gather"}, set()),
+    "wait": ({"wait"}, set()),
+    "expose": ({"expose"}, set()),
 }
 
 
@@ -204,6 +228,14 @@ def _steps(steps: list[dict[str, Any]], member: bool) -> None:
             raise ValueError("A read returns a value or whether a key was posted")
         if kind == "write" and step["commit"] not in ("fresh", "never"):
             raise ValueError("A write commits fresh or never")
+        if kind == "read" and "unchanged" in step and not isinstance(step["unchanged"], bool):
+            raise ValueError("unchanged is boolean")
+        if kind == "wait" and (
+            not isinstance(step["wait"], int) or isinstance(step["wait"], bool) or step["wait"] < 0
+        ):
+            raise ValueError("A wait needs a nonnegative integer duration")
+        if kind == "expose" and step["expose"] not in ("applied", "ineffective"):
+            raise ValueError("An exposure report is applied or ineffective")
         if kind == "if":
             _steps(step["then"], member)
             _steps(step.get("else", []), member)
@@ -213,7 +245,7 @@ def _steps(steps: list[dict[str, Any]], member: bool) -> None:
         elif kind == "gather":
             for body in step["gather"]:
                 if not body or not _starts(body[0]):
-                    raise ValueError("A member starts with an operation")
+                    raise ValueError("A member starts with an operation or a virtual wait")
                 _steps(body, member=True)
 
 
@@ -221,7 +253,7 @@ def _starts(step: dict[str, Any]) -> bool:
     kind = head(step)
     if kind in ("read", "write", "call"):
         return True
-    return kind == "try" and bool(step["try"]) and _starts(step["try"][0])
+    return kind == "wait" or kind == "try" and bool(step["try"]) and _starts(step["try"][0])
 
 
 class _Arm:
@@ -240,6 +272,10 @@ class _Arm:
         self.treatment = treatment
         self.faults = self.d.faults if treatment else []
         self.events: list[dict[str, Any]] = []
+        self.clock = 1 if self.m == "R-TIME-1" and self.d.timed else 0
+        self.waits = 0
+        self.wake_order = 0
+        self.pending_exposures: list[tuple[int, int]] = []
         self.marks: set[str] = set()
         self.calls = 0
         self.counts = [0] * len(self.faults)
@@ -281,6 +317,10 @@ class _Arm:
                 self.tags.add("R-ATTEMPT-1")
             if extra.get("gather"):
                 event["gather"] = True
+        if self.d.timed and self.m != "R-TIME-5":
+            event["time"] = self.clock
+        if self.d.timed:
+            self.tags.update(("R-TIME-1", "R-TIME-5"))
         self.events.append(event)
 
     # R-SCHED-1..6 and 9: which rules a call selects at entry.
@@ -380,6 +420,14 @@ class _Arm:
             f = self.faults[j - 1]
             if self.m == "R-SCHED-7" and n:
                 break
+            handler = self.script.get("handlers", {}).get(f.kind)
+            custom = handler is not None
+            if (
+                self.m == "R-CUSTOM-1"
+                and custom
+                and handler.get("phase", "admit") == "response"
+            ):
+                continue
             self.hits[j - 1] += 1
             self.emit(
                 "inject",
@@ -388,19 +436,58 @@ class _Arm:
                 j,
                 call=call,
                 operation=name,
-                stop=f.kind not in ("delay", "defer"),
-                exposure="ineffective" if f.kind == "defer" else "applied",
+                stop=f.kind not in ("delay", "defer") and not custom,
+                exposure="ineffective" if f.kind == "defer" else "unknown" if custom else "applied",
             )
+            if custom:
+                self.tags.update(("R-CUSTOM-2", "R-CUSTOM-3", "R-CUSTOM-4"))
+                if handler.get("phase", "admit") == "response":
+                    self.tags.add("R-CUSTOM-1")
+                if handler["effect"] == "fail":
+                    self.events[-1]["stop"] = True
+                    self.events[-1]["exposure"] = "applied"
+                    yield from self.hold(member, deferrals)
+                    raise Injected(f.kind)
+                self.events[-1]["stop"] = False
+                self.vars[f.kind] = "yes"
+                self.pending_exposures.append((len(self.events) - 1, j))
+                if self.m == "R-CUSTOM-2":
+                    break
+                if self.m == "R-CUSTOM-3":
+                    self.events[-1]["stop"] = True
+                    self.events[-1]["exposure"] = "applied"
+                    yield from self.hold(member, deferrals)
+                    raise Injected(f.kind)
+                if self.m == "R-CUSTOM-4":
+                    self.events[-1]["exposure"] = "applied"
             if f.kind == "defer":
                 if self.d.v3:
                     self.tags.add("R-ATTEMPT-2")
                 deferrals.append(len(self.events) - 1)
             elif f.kind == "replace":
+                if (
+                    self.d.v3
+                    and step.get("unchanged")
+                    and f.value == step.get("value")
+                ):
+                    self.tags.add("R-CUSTOM-6")
+                    if self.m != "R-CUSTOM-6":
+                        self.events[-1]["stop"] = False
+                        self.events[-1]["exposure"] = "ineffective"
+                        continue
                 yield from self.hold(member, deferrals)
                 return f.value
             elif f.kind in TERMINAL:
                 yield from self.hold(member, deferrals)
                 raise Injected(f.kind)
+            if f.kind == "delay" and f.ms is not None and self.d.timed:
+                self.tags.update(("R-TIME-1", "R-TIME-2", "R-TIME-5"))
+                if self.m == "R-TIME-2":
+                    continue
+                if member is not None and member.group.size > 1:
+                    yield ("sleep", f.ms)
+                else:
+                    self._advance_clock(f.ms)
         yield from self.hold(member, deferrals)
         if capability == "read":
             if "posted" in step:
@@ -471,10 +558,50 @@ class _Arm:
                 if not step.get("all"):
                     raise
                 yield from self.block(step["catch"], member)
-        else:
+        elif kind == "gather":
             if member is not None:
                 raise self.defect()
             self.gather(step["gather"])
+        elif kind == "wait":
+            self.tags.update(("R-TIME-1", "R-TIME-2", "R-TIME-4", "R-TIME-5"))
+            self.waits += 1
+            if self.waits > 4096:
+                raise Stop
+            if not self.d.timed:
+                raise self.defect()
+            if self.m == "R-TIME-2":
+                return
+            if member is not None:
+                yield ("sleep", step["wait"])
+            else:
+                self._advance_clock(step["wait"])
+            if self.clock > self.d.deadline_ms:
+                self.tags.add("R-TIME-4")
+                if self.m == "R-TIME-4":
+                    raise Stop
+        elif kind == "expose":
+            self.tags.update(("R-CUSTOM-4", "R-CUSTOM-5"))
+            if len(self.pending_exposures) > 1:
+                self.tags.add("R-CUSTOM-5")
+            if not self.pending_exposures:
+                raise self.defect()
+            index, _ = self.pending_exposures.pop(0)
+            self.events[index]["exposure"] = step["expose"]
+            if self.m == "R-CUSTOM-4":
+                self.events[index]["exposure"] = "unknown"
+            elif self.m == "R-CUSTOM-5" and self.pending_exposures:
+                wrong, _ = self.pending_exposures[0]
+                self.events[index]["exposure"], self.events[wrong]["exposure"] = (
+                    self.events[wrong]["exposure"], self.events[index]["exposure"]
+                )
+
+    def _advance_clock(self, ms: int) -> None:
+        if not self.d.timed:
+            return
+        self.clock += ms
+        self.tags.add("R-TIME-5")
+        if self.clock > 86_400_000:
+            raise Stop
 
     # R-GATHER-1..4: one member runs at a time once every member has reached
     # its first operation, so the order never depends on timing.
@@ -484,6 +611,7 @@ class _Arm:
         errors: dict[int, Exception] = {}
         raised: list[int] = []
         clock = [0]
+        sleepers: dict[int, tuple[int, int]] = {}
 
         def advance(i: int) -> None:
             try:
@@ -495,6 +623,20 @@ class _Arm:
                 group.state[i] = "done"
                 errors[i] = error
                 raised.append(i)
+                return
+            if isinstance(request, tuple) and request[0] == "sleep":
+                self.tags.update(("R-TIME-1", "R-TIME-3", "R-TIME-5"))
+                self.waits += 1
+                if self.waits > 4096:
+                    raise Stop
+                if not self.d.timed:
+                    raise self.defect()
+                self.wake_order += 1
+                wake = self.clock + request[1]
+                if wake > 86_400_000:
+                    raise Stop
+                sleepers[i] = (wake, self.wake_order)
+                group.state[i] = "sleeping"
                 return
             clock[0] += 1
             group.since[i] = clock[0]
@@ -517,6 +659,19 @@ class _Arm:
                     i = min(waiting, key=lambda w: group.since[w])
                 else:
                     i = waiting[0]
+            elif sleepers:
+                self.tags.update(("R-TIME-1", "R-TIME-3", "R-TIME-5"))
+                i = min(
+                    sleepers,
+                    key=lambda member: (sleepers[member][0], sleepers[member][1])
+                    if self.m != "R-TIME-3"
+                    else (member, sleepers[member][1]),
+                )
+                wake, _ = sleepers.pop(i)
+                self._advance_clock(wake - self.clock)
+                group.state[i] = "running"
+                advance(i)
+                continue
             else:
                 break
             group.state[i] = "running"

@@ -55,6 +55,7 @@ READER = (
     "R-SCHED-10",
     "R-ATTEMPT-1",
     "R-ATTEMPT-2",
+    "R-TIME-5",
     "R-OUT-1",
     "R-OUT-2",
     "R-OUT-3",
@@ -190,6 +191,8 @@ def definition(
     trials: int = 1,
     seed: int = 0,
     max_calls: int | None = None,
+    domains: dict[str, list[str]] | None = None,
+    deadline_ms: int | None = None,
 ) -> dict[str, Any]:
     doc: dict[str, Any] = {
         "apiVersion": version,
@@ -203,6 +206,10 @@ def definition(
     }
     if max_calls is not None:
         doc["max_calls"] = max_calls
+    if deadline_ms is not None:
+        doc["deadline_ms"] = deadline_ms
+    if domains is not None:
+        doc["domains"] = domains
     return doc
 
 
@@ -219,6 +226,54 @@ REFUND = load(ROOT / "experiments" / "refund.json")
 CURATED: dict[
     str, list[tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]]
 ] = {
+    "custom-continue": [
+        (
+            [
+                _f("throttle", "work", invocation=1),
+                _f("rewrite", "work", invocation=1),
+            ],
+            [{"kind": "require", "event": "done"}],
+            {},
+        )
+    ],
+    "custom-fail": [
+        (
+            [
+                _f("throttle", "work", invocation=1),
+                _f("fail", "work", invocation=1),
+            ],
+            [{"kind": "require", "event": "done"}],
+            {},
+        )
+    ],
+    "custom-unreported": [
+        (
+            [_f("silent", "work", invocation=1)],
+            [{"kind": "require", "event": "done"}],
+            {},
+        )
+    ],
+    "custom-unchanged": [
+        (
+            [_f("replace", "fetch", value="same", invocation=1)],
+            [{"kind": "require", "event": "done"}],
+            {},
+        )
+    ],
+    "time-sequential": [
+        (
+            [_f("delay", "work", invocation=1, ms=5)],
+            [{"kind": "require", "event": "done"}],
+            {"domains": {"clock": ["work"]}, "deadline_ms": 100},
+        )
+    ],
+    "time-gather": [
+        (
+            [_f("fail", "work", invocation=256)],
+            [{"kind": "require", "event": "done"}],
+            {"domains": {"clock": ["work"]}, "deadline_ms": 100},
+        )
+    ],
     "refund-broken": [
         (
             REFUND["faults"],
@@ -367,6 +422,8 @@ def compact(row: dict[str, Any]) -> dict[str, Any]:
             item += [e["stop"], e["exposure"]]
         if e.get("gather"):
             item.append("gather")
+        if "time" in e:
+            item.insert(len(item) - (1 if e.get("gather") else 0), ["time", e["time"]])
         events.append(item)
     return {
         **{k: row[k] for k in ("trial", "arm", "outcome", "issues", "metrics")},
@@ -425,7 +482,14 @@ def candidates() -> list[dict[str, Any]]:
             if plan is not None:
                 plans.append((f"s{n}", *plan))
         for tag, faults, checks, options in plans:
-            for version in (V1, V3):
+            if name.startswith("time-"):
+                options = {
+                    **options,
+                    "domains": {"clock": list(script["operations"])},
+                    "deadline_ms": 100,
+                }
+            versions = (V3,) if "handlers" in script or name.startswith("time-") else (V1, V3)
+            for version in versions:
                 short = "v1" if version == V1 else "v3"
                 doc = definition(
                     f"{name}-{tag}-{short}", name, version, faults, checks, **options

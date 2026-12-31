@@ -71,12 +71,15 @@ def test_oracle_rejects_unknown_script_fields():
 
 def _record(definition: dict[str, Any], name: str) -> dict[str, Any]:
     script = SCRIPTS[name]
+    interventions: dict[str, Any] = {}
+    scenario_fn = scenario(script, interventions)
     result = asyncio.run(
         run(
-            Experiment.parse(definition),
-            scenario(script),
+            Experiment.parse(definition, custom=frozenset(interventions)),
+            scenario_fn,
             target=name,
             operations=script["operations"],
+            interventions=interventions,
         )
     )
     return json.loads(json.dumps(result.document()))
@@ -92,6 +95,8 @@ def _compact(document: dict[str, Any]) -> dict[str, Any]:
                 item.append(e["call"])
             if "stop" in e:
                 item += [e["stop"], e["exposure"]]
+            if "time" in e:
+                item.append(["time", e["time"]])
             if e.get("gather"):
                 item.append("gather")
             events.append(item)
@@ -121,6 +126,8 @@ def _expand(document: dict[str, Any], forged: dict[str, Any]) -> dict[str, Any]:
             if rest and rest[-1] == "gather":
                 rest.pop()
                 event["gather"] = True
+            if rest and isinstance(rest[-1], list) and rest[-1][0] == "time":
+                event["time"] = rest.pop()[1]
             if v3 and kind in ("inject", "commit"):
                 event["call"] = rest[0]
                 if kind == "inject":

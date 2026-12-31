@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from perturb import Injected, Receipt, Session
+from perturb import Injected, Receipt, Session, Unchanged, phased
 
 
 class _State:
@@ -18,10 +18,24 @@ class _State:
         self.ledger: set[str] = set()
         self.vars: dict[str, str] = {}
         self.counters: dict[str, int] = {}
+        self.pending_exposures: list[tuple[int, int]] = []
+
+    def reset(self) -> None:
+        self.ledger.clear()
+        self.vars.clear()
+        self.counters.clear()
+        self.pending_exposures.clear()
 
 
-def scenario(script: dict[str, Any]) -> Callable[[Session], Awaitable[dict[str, int]]]:
-    if set(script) != {"name", "operations", "steps", "metrics"}:
+def scenario(
+    script: dict[str, Any], interventions: dict[str, Any] | None = None
+) -> Callable[[Session], Awaitable[dict[str, int]]]:
+    if set(script) - {"name", "operations", "steps", "metrics", "handlers"} or not {
+        "name",
+        "operations",
+        "steps",
+        "metrics",
+    } <= set(script):
         raise ValueError("Invalid script fields")
     if any(
         value not in ("read", "write", "call")
@@ -34,10 +48,32 @@ def scenario(script: dict[str, Any]) -> Callable[[Session], Awaitable[dict[str, 
             or (set(spec) == {"count"} and isinstance(spec["count"], str))
         ):
             raise ValueError("Unknown metric")
+    for name, spec in script.get("handlers", {}).items():
+        if (
+            not isinstance(name, str)
+            or set(spec) - {"effect", "phase"}
+            or spec.get("effect") not in ("fail", "continue")
+            or spec.get("phase", "admit") not in ("admit", "dispatch", "response")
+        ):
+            raise ValueError("Invalid custom handler")
     _validate_steps(script["steps"])
+    state = _State()
+    for name, spec in script.get("handlers", {}).items():
+        async def handle(context, handler_spec=spec):
+            if handler_spec["effect"] == "fail":
+                return "fail"
+            state.vars[context.fault.kind] = "yes"
+            state.pending_exposures.append((context.attempt, context.rule))
+            return "continue"
+
+        handler = handle
+        if spec.get("phase", "admit") != "admit":
+            handler = phased(spec["phase"], handler)
+        if interventions is not None:
+            interventions[name] = handler
 
     async def body(s: Session) -> dict[str, int]:
-        state = _State()
+        state.reset()
         await _block(s, state, script["steps"])
         return {
             name: len(state.ledger)
@@ -52,7 +88,7 @@ def scenario(script: dict[str, Any]) -> Callable[[Session], Awaitable[dict[str, 
 _SHAPES = {
     "mark": ({"mark"}, {"agent"}),
     "note": ({"note"}, {"agent"}),
-    "read": ({"read"}, {"value", "posted", "into", "agent"}),
+    "read": ({"read"}, {"value", "posted", "into", "agent", "unchanged"}),
     "write": ({"write", "key", "commit"}, {"agent"}),
     "call": ({"call"}, {"agent"}),
     "set": ({"set", "to"}, set()),
@@ -60,6 +96,8 @@ _SHAPES = {
     "if": ({"if", "is", "then"}, {"else"}),
     "try": ({"try", "catch"}, {"kind", "all"}),
     "gather": ({"gather"}, set()),
+    "wait": ({"wait"}, set()),
+    "expose": ({"expose"}, set()),
 }
 
 
@@ -74,6 +112,8 @@ def _validate_steps(steps: list[dict[str, Any]]) -> None:
             raise ValueError(f"Invalid fields in step {step}")
         if kind == "read" and ("value" in step) == ("posted" in step):
             raise ValueError("A read requires exactly one of value and posted")
+        if kind == "read" and "unchanged" in step and not isinstance(step["unchanged"], bool):
+            raise ValueError("unchanged is boolean")
         if kind == "write" and step["commit"] not in ("fresh", "never"):
             raise ValueError("A write commits fresh or never")
         if kind == "if":
@@ -92,7 +132,7 @@ def _validate_steps(steps: list[dict[str, Any]]) -> None:
 def _starts(step: dict[str, Any]) -> bool:
     if any(name in step for name in ("read", "write", "call")):
         return True
-    return "try" in step and bool(step["try"]) and _starts(step["try"][0])
+    return "wait" in step or "try" in step and bool(step["try"]) and _starts(step["try"][0])
 
 
 async def _block(s: Session, state: _State, steps: list[dict[str, Any]]) -> None:
@@ -113,7 +153,17 @@ async def _step(s: Session, state: _State, step: dict[str, Any]) -> None:
                 return "yes" if step["posted"] in state.ledger else "no"
             return str(step["value"])
 
-        result = await s.read(step["read"], read, agent=agent)
+        def replacement(value: str) -> str:
+            if step.get("unchanged") and value == str(step.get("value")):
+                raise Unchanged()
+            return value
+
+        result = await s.read(
+            step["read"],
+            read,
+            agent=agent,
+            replacement=replacement if step.get("unchanged") else None,
+        )
         if "into" in step:
             state.vars[step["into"]] = result
     elif "write" in step:
@@ -156,6 +206,13 @@ async def _step(s: Session, state: _State, step: dict[str, Any]) -> None:
             await _block(s, state, step["catch"])
     elif "gather" in step:
         await s.gather(*[_member(s, state, body) for body in step["gather"]])
+    elif "wait" in step:
+        await s.clock.sleep(step["wait"])
+    elif "expose" in step:
+        if not state.pending_exposures:
+            raise ValueError("No custom exposure is pending")
+        attempt, rule = state.pending_exposures.pop(0)
+        s.expose(attempt, rule, step["expose"] == "applied")
     else:
         raise ValueError(f"Unknown step {step}")
 
