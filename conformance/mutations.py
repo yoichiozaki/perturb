@@ -191,6 +191,7 @@ ORACLE = "|".join(
         "ScriptTests",
         "A2AWireTests",
         "McpWireTests",
+        "McpToolsTests",
         "Perturb.Tests.HarnessTests",
         "SearchComparisonTests",
         "RegisteredTests",

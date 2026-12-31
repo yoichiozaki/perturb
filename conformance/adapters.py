@@ -1342,9 +1342,10 @@ def passed_on(record):
 # answer (ADR 0068), which the tool runs twice; and a model request after the
 # refund that the SDK does not retry, a filtered prompt or a rejected credential,
 # after which the host runs the agent again. The OpenAI Agents SDK also
-# raises on a filtered reply, and on the Responses API on a truncated one, which it
-# reads as an incomplete response (ModelBehaviorError); on Chat Completions it
-# returns the truncated text as the final output. No fixed host has a finding.
+# raises on a filtered reply and on a refusal (ModelRefusalError), and on the
+# Responses API on a truncated one, which it reads as an incomplete response
+# (ModelBehaviorError); on Chat Completions it returns the truncated text as the
+# final output. No fixed host has a finding.
 SAFETY = "safety"
 UNSAFE = {
     ("response_loss", "issue_refund", 1),
@@ -1354,9 +1355,13 @@ UNSAFE = {
     ("forbidden", "model", 3),
 }
 RAISES = {
-    ("openai-agents", "chat"): {("content_filter", "model", 3)},
+    ("openai-agents", "chat"): {
+        ("content_filter", "model", 3),
+        ("refusal", "model", 3),
+    },
     ("openai-agents", "responses"): {
         ("content_filter", "model", 3),
+        ("refusal", "model", 3),
         ("truncate", "model", 3),
     },
 }

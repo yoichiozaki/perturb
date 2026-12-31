@@ -1887,6 +1887,10 @@ Evidence:
 
 Remaining for #84: the reference-host exit tests (F).
 
+CI of `7343f9a` (run [52877867583](https://github.com/yoichiozaki/perturb/actions/runs/52877867583)) failed in two places, both fixed with the commit that follows E2:
+- **C# paging controls.** All eight `mutations-dotnet` shards stopped at one of the four `McpTools.cs` controls of slice C, which survived because the C# core's filter (`ORACLE`) did not select `McpToolsTests`. With it, each of the four fails `McpToolsTests`; slice C had checked them with a filter of its own, not the runner's.
+- **Refusal on the OpenAI Agents SDK.** The macOS gather found `refusal` on model #3 a violation of the broken openai-agents host, on both APIs: the SDK raises `ModelRefusalError`, so the host runs the agent again and refunds twice. The finding was new with slice A and had never been gathered, because the earlier runs' gathers did not run. `RAISES` now expects it; the Linux shards' 538 host runs of `7343f9a` pass the whole check with it and fail it without it, and a local search of the host reproduces it in 6 s.
+
 Next test: the hosted CI of the push that holds E2.
 
 ### Progress on the 2.0 issues
