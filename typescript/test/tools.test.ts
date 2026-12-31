@@ -505,6 +505,43 @@ test("call tools use the session and fail before executing", async () => {
   assert.ok(result.results[1]?.events.some((event) => event.kind === "inject"));
 });
 
+test("call tool request cancellation reaches the engine dispatch", async () => {
+  const plan = Experiment.parse({
+    apiVersion: "perturb.dev/v1",
+    name: "tools",
+    target: "tools",
+    hypothesis: "A request abort cancels the dispatched tool call.",
+    trials: 1,
+    seed: 0,
+    faults: [{ operation: "notify", kind: "delay", ms: 50 }],
+    checks: [{ kind: "min", metric: "done", limit: 1 }],
+  });
+  const effects: number[] = [];
+  const cancelled: boolean[] = [];
+  const result = await run(plan, async (session) => {
+    let called = 0;
+    const tools = instrumentTools(session, {
+      notify: {
+        execute: async (_args: object, _options: { abortSignal: AbortSignal }) => ++called,
+      },
+    });
+    const controller = new AbortController();
+    const pending = tools.notify.execute({}, { abortSignal: controller.signal });
+    controller.abort();
+    try {
+      await pending;
+      cancelled.push(false);
+    } catch (error) {
+      cancelled.push(error instanceof Error && error.name === "AbortError");
+    }
+    effects.push(called);
+    return { done: 1 };
+  }, { target: "tools", operations: { notify: "call" } });
+  assert.deepEqual(effects, [0, 0]);
+  assert.deepEqual(cancelled, [true, true]);
+  assert.deepEqual(result.results.map((row) => row.outcome), ["Passed", "Passed"]);
+});
+
 test("probe failures cannot be hidden", async () => {
   let effects = 0;
   const result = await run(experiment, async (session) => {
