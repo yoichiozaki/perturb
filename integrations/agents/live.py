@@ -231,7 +231,10 @@ def main() -> int:
                 "Azure CLI authentication failed; check az login and the tenant"
             )
     with tempfile.TemporaryDirectory() as scratch:
-        tree = Path(scratch) / "src"
+        # Resolved: macOS reaches its temporary folders through a link, and
+        # dotnet then names the core's sources by another path than the agent
+        # project's, so the agent could not see the core's types.
+        tree = Path(scratch).resolve() / "src"
         git("worktree", "add", "--detach", str(tree), commit)
         try:
             if campaign is not None:

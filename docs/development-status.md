@@ -2587,6 +2587,14 @@ The same run found two more things:
 - **The adapters' C# baseline.** The C# half of `adapter-mutations` failed its baseline on both systems with `FileNotFoundException : conformance/corpus\v2\records\proposal-swap-fixed-remove-guard.json`. `AdapterTests.ProposalSdk` in Perturb.Extensions.AI.Tests reads the v2 records that the freeze moved into the corpus, and `_check_extensions` copied only the top-level vector files into its scratch tree. It now copies `conformance/corpus` too. Locally, the baseline of `check_http_dotnet` then passed and its first control was caught, in 52 s.
 - **The queue.** After about 95 minutes the five macOS groups were still queued while Linux and Windows jobs ran, and `checks`, `compare` and `adapter-tests`, last in `JOBS`, had not started. `checks` and `compare` now come first: at 25 and 23 minutes on Windows they are as long as a mutation shard, and they read the most of what a change touches.
 
+In push run [53184180925](https://github.com/yoichiozaki/perturb/actions/runs/53184180925) of `9aa25f7`, every Linux and Windows job passed:
+- **Times.** The longest were the Windows TypeScript shards at 31 to 39 minutes. The C# shards took up to 34 and the Python shards up to 31.
+- **The order.** `checks` and `compare` passed within the first half hour.
+- **macOS.** Only one group found a runner at the start; the other four waited 75 minutes. The group with `checks` ran the host shards in 15 minutes, two C# shards in 61 and two Python shards in 43, as estimated.
+- **`adapter-tests` on macOS.** It then failed `test_live_campaign_runs_only_declared_cells_offline`, which came with #111 after the last macOS run that reached the adapter tests. `live.py` builds the C# agent in a git worktree under a temporary folder. macOS reaches that folder through a link, so `dotnet` named the core's sources under `/private/var` and the agent project under `/var`, and the agent could not see any type of the core (`CS0234: The type or namespace name 'Adapters' does not exist in the namespace 'Perturb'`). `live.py` now resolves the folder, as `conformance/mutations.py` does for its scratch trees.
+
+Open risk: a Windows TypeScript shard has 6 minutes left of its 45.
+
 ## TypeScript engine
 
 Slice 1 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine) adds a third native engine in `typescript/` ([ADR 0038](adr/0038-typescript-engine.md)): the model, the engine and the record reader for `v1alpha1`, `v1` and `v3alpha1` without facts, profiles, failure domains or timed events. Slice 2 adds its command line, and slice 3a its facts. It has no runtime dependency, and a feature of a later slice is refused, never ignored.
