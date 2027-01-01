@@ -10018,8 +10018,8 @@ HARNESS_TYPESCRIPT = [
     ),
     (
         "harness.ts",
-        "          session.note(NOTE, { agent: this.name });\n",
-        "          void NOTE;\n",
+        "      session.note(NOTE, { agent: this.name });\n",
+        "      void NOTE;\n",
     ),
     (
         "harness.ts",
@@ -10031,7 +10031,7 @@ HARNESS_TYPESCRIPT = [
         "if (answered && this.answers) session.mark(",
         "if ((answered || this.answers) && this.answers) session.mark(",
     ),
-    ("harness.ts", "        await session.settle();\n", ""),
+    ("harness.ts", "    await session.settle();\n", ""),
     # What the agent offers, and the text that says what cannot be tested.
     (
         "harness.ts",
@@ -10387,8 +10387,8 @@ HARNESS_TYPESCRIPT = [
     ),
     (
         "fetch.ts",
-        'if (type !== "function" && type !== "custom") return [];',
-        'if (type !== "function") return [];',
+        'if (type !== "function" && type !== "custom") return [type];',
+        'if (type !== "function") return [type];',
     ),
     (
         "fetch.ts",
@@ -10421,11 +10421,15 @@ HARNESS_TYPESCRIPT = [
         "if (Array.isArray(definitions)) throw",
         "if (Array.isArray(definitions) && false) throw",
     ),
-    ("tools.ts", "      executor(name, definition);\n", ""),
     (
         "tools.ts",
-        'if (typeof own === "string" && own !== name) {',
-        'if (typeof own === "string" && own !== name && false) {',
+        "const { part } = executor(name, definition);",
+        "const part = null as string | null;",
+    ),
+    (
+        "tools.ts",
+        'if (typeof called === "string" && called !== name) {',
+        'if (typeof called === "string" && called !== name && false) {',
     ),
     (
         "tools.ts",
@@ -10717,6 +10721,124 @@ HARNESS_TYPESCRIPT = [
         'blocks.filter((block) => block.type === "response.output_item.done")',
         'blocks.filter((block) => block.type === "response.output_item.added")',
     ),
+    # A built-in tool of an SDK is wired through its host's methods, all of them,
+    # or refused with what to do; one the host runs is never offered unseen.
+    (
+        "tools.ts",
+        'definition[part === null ? "name" : "type"]',
+        'definition[part === null ? "name" : "name"]',
+    ),
+    (
+        "tools.ts",
+        'methods: ["createFile", "updateFile", "deleteFile"]',
+        'methods: ["createFile", "updateFile"]',
+    ),
+    (
+        "tools.ts",
+        "(part === null ? copy : own(copy, part)) === held &&",
+        "copy !== undefined && own(copy, String(part)) !== null &&",
+    ),
+    (
+        "tools.ts",
+        "own(held, method) === executes[method]",
+        "held !== null && method in held",
+    ),
+    (
+        "tools.ts",
+        "built && Object.hasOwn(REFUSED, type) ? REFUSED[type] : null",
+        "built && Object.hasOwn(REFUSED, type) && false ? REFUSED[type] : null",
+    ),
+    (
+        "tools.ts",
+        'type !== "function" || typeof definition["invoke"] === "function"',
+        'type !== "" || typeof definition["invoke"] === "function"',
+    ),
+    (
+        "fetch.ts",
+        'if (type !== "function" && type !== "custom") return [type];',
+        'if (type !== "function" && type !== "custom") return [];',
+    ),
+    (
+        "fetch.ts",
+        'get(tool, "execution") !== "client"',
+        'get(tool, "execution") !== null',
+    ),
+    (
+        "fetch.ts",
+        'isObject(environment) && get(environment, "type") !== "local"',
+        "isObject(environment)",
+    ),
+    (
+        "fetch.ts",
+        'PROVIDED.has(type) || type.startsWith("web_search")',
+        'PROVIDED.has(type) || type === "web_search"',
+    ),
+    (
+        "fetch.ts",
+        'PROVIDED.has(type) || type.startsWith("web_search")',
+        '(PROVIDED.has(type) && false) || type.startsWith("web_search")',
+    ),
+    (
+        "fetch.ts",
+        "...(Array.isArray(input) ? input.filter(isObject) : [])]",
+        "...(Array.isArray(input) ? input.filter(isObject).slice(0, 0) : [])]",
+    ),
+    ("fetch.ts", '[get(tools, "add"), get(tools, "replace")]', '[get(tools, "add")]'),
+    ("fetch.ts", 'named(get(entry, "definition"))', "named(entry)"),
+    # A function that the agent holds unwired: refused where wireTools got it,
+    # and otherwise a write that nothing recorded explains.
+    (
+        "tools.ts",
+        "    watch(wiring, name, Reflect.get(definitions, name) as",
+        "    if (name === null) watch(wiring, name, Reflect.get(definitions, name) as",
+    ),
+    (
+        "tools.ts",
+        "if ([...sessions].some((arm) => arm.attempt !== null)) return",
+        "if ([...sessions].some((arm) => arm.attempt !== null && false)) return",
+    ),
+    (
+        "tools.ts",
+        "for (const arm of sessions) new Port(arm).defect(error);",
+        "for (const arm of sessions) void arm;",
+    ),
+    ("tools.ts", "if (sessions.size === 0) restore();", "void restore;"),
+    (
+        "tools.ts",
+        "if (before === undefined) Reflect.deleteProperty(definition, key);",
+        "if (before === undefined) void key;",
+    ),
+    (
+        "harness.ts",
+        "this.session?.recorded() === recorded && !this.session.busy()",
+        "recorded !== -1 && this.session?.busy() === false",
+    ),
+    (
+        "harness.ts",
+        "this.session?.recorded() === recorded && !this.session.busy()",
+        "this.session?.recorded() === recorded",
+    ),
+    (
+        "harness.ts",
+        "      await wiring.answers.check();\n    } catch (error) {",
+        "    } catch (error) {",
+    ),
+    (
+        "harness.ts",
+        "      await wiring.answers.check();\n      // The agent's own failure",
+        "      // The agent's own failure",
+    ),
+    (
+        "harness.ts",
+        "      return { value: await probe() };\n    } catch {\n      return null;",
+        "      return { value: await probe() };\n    } catch (error) {\n      throw error;",
+    ),
+    ("fetch.ts", "    await answers.check();\n", ""),
+    (
+        "fetch.ts",
+        "await place(answeredCalls(surface, streamed, whole));",
+        "void place(answeredCalls(surface, streamed, whole));",
+    ),
 ]
 
 
@@ -10784,8 +10906,8 @@ TYPESCRIPT = [
     ),
     (
         "tools.ts",
-        'if (functionKind(definition[method]) === "AsyncGeneratorFunction") {',
-        'if (functionKind(definition[method]) === "AsyncGeneratorFunction" && false) {',
+        '[method] as Function) === "AsyncGeneratorFunction") {',
+        '[method] as Function) === "AsyncGeneratorFunction" && false) {',
     ),
     (
         "tools.ts",
@@ -10804,11 +10926,11 @@ TYPESCRIPT = [
     ),
     (
         "tools.ts",
-        "if (wrappers.has(original as Function)) refuse(",
-        "if (wrappers.has(original as Function) && false) refuse(",
+        "wrappers.has(holder[method] as Function)",
+        "wrappers.has(holder[method] as Function) && false",
     ),
     # A spread of a wired definition keeps the method an SDK's tool() runs.
-    ("tools.ts", "descriptors[method]?.enumerable ?? false;", "false;"),
+    ("tools.ts", "descriptors[key]?.enumerable ?? false;", "false;"),
     (
         "tools.ts",
         "if (prototype !== Object.prototype && prototype !== null) {\n"
@@ -10831,7 +10953,7 @@ TYPESCRIPT = [
     (
         "tools.ts",
         "original as (...args: unknown[]) => unknown,\n"
-        "            definition,\n"
+        "            holder,\n"
         "            heldWrite ? withArmSignal",
         "original as (...args: unknown[]) => unknown,\n"
         "            copy,\n"

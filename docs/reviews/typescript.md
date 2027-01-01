@@ -825,3 +825,40 @@ node --test typescript\dist\test\fetch.test.js
 ```
 
 **Next acceptance test.** A live run of the Node.js host on a recorded deployment, with its table row beside the Python and .NET hosts.
+
+## Slice 13: tools an SDK built, and unwired functions (#89)
+
+**Decisions** ([ADR 0077, amendment](../adr/0077-typescript-tools.md#amendment-tools-that-an-sdk-built-89), [ADR 0087, amendment](../adr/0087-typescript-attach-harness.md#amendment-a-function-that-the-harness-did-not-wire-89)).
+- A constructed tool is wired when its host's own methods are its seam: a local shell and an `apply_patch` editor. Any other kind is refused with what to do instead.
+- A request may offer the model only tools that the harness knows, built-in ones and those that the conversation adds included. A type that Perturb does not know is refused until the host states it.
+- An agent that runs the definitions `wireTools` was given ends its arm at the first tool call. A write through another copy ends it when its record changes unexplained.
+
+**Real SDK paths and fixtures that ran.** `@openai/agents` 0.25.0 over `openai` 7.80.0, offline: its runner with a shell and an editor on the Responses API, and an agent used as a tool on Chat Completions. Each kind of tool was built by the SDK's own constructor. `@langchain/core` 1.5.7 ran a `DynamicStructuredTool` that the agent kept. The request checks read hand-written bodies, in the shapes of `openai` 7.80.0's types. No live model ran, and no computer or container was driven.
+
+**Measured.** On the i7-12700K workstation, Node.js 22.23.2: application A's 35 files are the same bytes before and after.
+
+**Findings.**
+- `wireModel` let a local shell, an editor and a computer pass. The reports listed the wired tools only, so nothing showed that the others ran unseen.
+- The brief for this slice assumed that Python and C# detect a raw function under a wired tool's name. They do not, so there were no messages to port.
+
+**Negative controls.**
+- A wired tool that uses another's function within its own call passes.
+- A call that a framework refused passes, also while a recorded write moves the same record.
+- Hosted tools, a shell in a container and server-run searches pass.
+- With the refusal raised but not latched, an SDK that turns errors into text hides it, and two tests fail.
+
+**Open risks.**
+- A read or an opaque call through another copy of its function leaves no trace.
+- The list of tools that the provider runs follows `openai` 7.80.0. A new hosted type is refused until it is stated or added.
+- The guard replaces the function in the host's own definition while an arm runs. Code of the host that calls it outside an arm at that moment would be refused too.
+
+**Commands.**
+
+```powershell
+npm run --prefix typescript build
+node --test typescript\dist\test\tools.test.js
+node --test typescript\dist\test\harness.test.js
+node --test typescript\dist\test\fetch.test.js
+```
+
+**Next acceptance test.** A host and a scaffold on the Vercel AI SDK, whose records equal the other hosts'.

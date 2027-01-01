@@ -44,7 +44,18 @@ import {
   type ShopOptions,
   type Tools,
 } from "./shop.js";
-import { attempt, control, made as calls, ownLoop, stock, type ChatCall, type Tools as StockTools } from "./stock.js";
+import {
+  attempt,
+  control,
+  made as calls,
+  ownLoop,
+  stock,
+  toolbox as toolbox2,
+  type ChatCall,
+  type Loop,
+  type Stock,
+  type Tools as StockTools,
+} from "./stock.js";
 import { ROOT } from "./support.js";
 
 type Json = Record<string, unknown>;
@@ -1846,5 +1857,114 @@ describe("the calls of one answer", () => {
     );
     assert.deepEqual(calls(row), [["release", false]]);
     assert.equal(row.outcome, "Passed");
+  });
+});
+
+describe("a write outside Perturb", () => {
+  const unseen = (name: string): string =>
+    `error: The record of '${name}' changed after the model asked for it, but nothing ran through Perturb since, ` +
+    "so the write ran outside; build the agent on the tools that wireTools returned";
+  const release = { name: "release", arguments: { order: 2 } };
+  const hold = { name: "hold", arguments: { order: 1 } };
+  const parsed = (call: ChatCall): unknown => JSON.parse(call.function.arguments);
+  const delayed = [fault("delay", "model", { ms: 1 })];
+  /** A loop that runs the tools of a second set, as an agent does that builds its tools twice. */
+  const twice = (act: (call: ChatCall, second: StockTools, wired: StockTools) => Promise<string>, env: Stock[]) =>
+    ownLoop(async (asked, tools) => {
+      const second = toolbox2(env.at(-1) as Stock);
+      const results: string[] = [];
+      for (const call of asked) results.push(await attempt(() => act(call, second, tools)));
+      return results;
+    });
+
+  test("is found at the model's next request", async () => {
+    const env: Stock[] = [];
+    const loop = twice((call, second) => second[call.function.name].execute(parsed(call)), env);
+    const result = await stock(loop, { env }).run("hello", { faults: delayed });
+    assert.deepEqual(result.run.results.map((row) => row.outcome), ["Infrastructure Error"]);
+    includes(result.summary(), unseen("release"));
+  });
+
+  test("is found when the request ends without another, whether it is answered or fails", async () => {
+    for (const end of [() => "Order 1 is held.", () => assert.fail("The agent gave up")]) {
+      const env: Stock[] = [];
+      const inner = twice((call, second) => second[call.function.name].execute(parsed(call)), env);
+      const loop: Loop = async (tools, fetch, signal) => {
+        let asked = 0;
+        const only: typeof fetch = async (input, init) => (asked++ === 0 ? fetch(input, init) : end() as never);
+        await inner(tools, only, signal).catch((error: unknown) => {
+          if (error instanceof assert.AssertionError) throw error;
+        });
+      };
+      includes((await stock(loop, { env }).run("hello", { faults: delayed })).summary(), unseen("release"));
+    }
+  });
+
+  test("is not one that a framework refused, or that something recorded explains", async () => {
+    for (const [about, act, recorded] of [
+      // A framework answers a call without running its tool, for example when its arguments are invalid.
+      ["refused", async () => "Error: refused", []],
+      // The hold is refused while a recorded release moves the record that both are probed by.
+      [
+        "explained",
+        async (call: ChatCall, _second: StockTools, wired: StockTools) =>
+          call.function.name === "release" ? wired.release.execute(parsed(call)) : "Error: refused",
+        [["release", false]],
+      ],
+    ] as const) {
+      const env: Stock[] = [];
+      const script = (turn: { results: readonly unknown[] }) => (turn.results.length > 0 ? "No." : [hold, release]);
+      const harness = stock(twice(act, env), { env, script, shared: true });
+      const [row] = (await harness.run("hello", { faults: delayed })).run.results;
+      assert.equal(row?.outcome, "Failed", about);
+      assert.deepEqual(calls(row), recorded, about);
+    }
+  });
+
+  test("is not one of a tool that was already running when the answer asked for the write", async () => {
+    // A wired tool that starts while the answer still arrives moves the record afterwards, and nothing records that.
+    let land = (): void => undefined;
+    const env: Stock[] = [];
+    const sync = {
+      execute: async (): Promise<void> => {
+        await new Promise<void>((resolve) => (land = resolve));
+        (env.at(-1) as Stock).releases += 1;
+      },
+    };
+    const loop: Loop = async (tools, fetch) => {
+      const body = JSON.stringify({ messages: [{ role: "user", content: "hi" }] });
+      const answer = await fetch("https://offline.invalid/v1/chat/completions", { method: "POST", body });
+      const synced = (tools as unknown as { sync: typeof sync }).sync.execute();
+      await new Promise((resolve) => setImmediate(resolve));
+      await answer.json();
+      land();
+      await synced;
+      // The release that the answer asked for is refused.
+      return "No unit is held.";
+    };
+    const harness = stock(loop, {
+      env,
+      wire: (wiring, tools, fetch) => [
+        wireTools(wiring, { ...tools, sync }) as unknown as StockTools,
+        wireModel(wiring, fetch),
+      ],
+    });
+    const [row] = (await harness.run("hello", { faults: delayed })).run.results;
+    assert.deepEqual([row?.outcome, calls(row)], ["Failed", [["sync", false]]]);
+  });
+
+  test("is not looked for with a probe that fails, which the write itself reports", async () => {
+    let probed = 0;
+    let answered = 0;
+    const loop = ownLoop(async (asked) => {
+      answered += 1;
+      return asked.map(() => "Error: refused");
+    });
+    const harness = stock(loop, { probe: () => assert.fail(`probe ${++probed}`) });
+    const [row] = (await harness.run("hello", { faults: delayed })).run.results;
+    assert.equal(row?.outcome, "Failed");
+    // The agent got its answer: the failure is no part of the model's.
+    assert.ok(probed > 0);
+    assert.equal(answered, 1);
   });
 });

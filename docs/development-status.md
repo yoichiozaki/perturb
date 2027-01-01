@@ -2680,10 +2680,34 @@ What the work showed:
 
 Mutation controls, each run by hand and caught by the suite of its module: eight in the harness, five in the tools and eleven in the model seam. The scan found one older control whose line had moved, and it was reworded. Another left a symbol unused at first, so it did not compile.
 
-Remaining for #89:
+Remaining for #89 after this slice, besides the first two, which [the next one](#tools-an-sdk-built-and-unwired-functions-in-typescript-89) settles:
 - constructed OpenAI Agents tools;
 - a raw function under the name of a registered tool, which `wireModel` cannot tell from the wired one;
 - a live run of the Node.js host, and hosts and scaffolds on other JavaScript frameworks.
+
+### Tools an SDK built, and unwired functions, in TypeScript (#89)
+
+Decision ([ADR 0077, amendment](adr/0077-typescript-tools.md#amendment-tools-that-an-sdk-built-89)): `wireTools` wires a local `shellTool` and an `applyPatchTool` of the OpenAI Agents SDK through the methods of the host's shell and editor, because the SDK's runner awaits them and tells the model what they throw. What `tool()`, `agent.asTool()` or `computerTool()` built, and the tools that the provider runs, are refused at discovery, each with what to do instead.
+
+Decision ([ADR 0087, amendment](adr/0087-typescript-attach-harness.md#amendment-a-function-that-the-harness-did-not-wire-89)): `wireModel` reads every tool that a request or its conversation offers, not only functions. Two rules find a function that runs unwired under the name of a wired tool. Until the agent's work in an arm ends, the definitions that `wireTools` was given refuse to run outside an operation. And a write whose record changes after an answer asked for it, though the arm recorded nothing in between, ran outside Perturb.
+
+What the work showed:
+- **An open gap.** A request could offer a local shell, an editor or a computer, and the harness said nothing: those tools ran on the host while `capabilities()` listed only the wired ones. Ten new cases of `fetch.test.ts` failed before the change.
+- **No counterpart to port.** Python and C# have no check of a raw function under a wired tool's name. Their adapters that own the tool loop see every call. `wire_tools` and `wiring.Tool` do not see a raw one.
+- **What is no proof.** A call that the agent answered without running its tool is not a defect. Frameworks do that for invalid arguments, a rejected approval or a call they have answered before. So a read through another copy of its function stays unseen, and the ADR says so.
+
+Measured on the workstation:
+- On the real runner of `@openai/agents` 0.25.0, offline: a shell and an editor make four writes in the control, and the model is told of a lost reply and of a failure as the SDK reports them.
+- An agent used as a tool, stated with `wiring.offer`, runs its own two wired tools as a gather.
+- Reference application A writes the same 35 files, byte for byte, before and after the change.
+
+Mutation controls, each run by hand and caught by the suite of its module: 26 new ones, and nine older ones whose lines moved. One survived at first: the test of a failing probe could not tell a broken answer from a refused call, and now it can.
+
+A review of the second rule found a false alarm before it shipped: a wired tool that is still running when the answer asks for a write can move the record later, with nothing more recorded. The harness now takes no reading while an operation runs, and a test holds it.
+
+Remaining for #89:
+- a live run of the Node.js host;
+- hosts and scaffolds on other JavaScript frameworks.
 
 ## Resume here
 

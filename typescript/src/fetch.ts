@@ -381,10 +381,12 @@ export interface WireModelOptions {
  *
  * JavaScript gives Perturb no seam between a framework and a tool that was
  * passed to it unwired, so a tool is checked where the agent offers it: a Chat
- * Completions or Responses request that offers a function the harness did not
+ * Completions or Responses request that offers a tool the harness did not
  * register ends the arm as Infrastructure Error before it is sent. Wire the
  * tool with wireTools of perturb-agents/tools, or state one that needs no
- * faults with wiring.offer, which registers it as an opaque call.
+ * faults with wiring.offer, which registers it as an opaque call. A built-in
+ * tool that the agent's host runs, such as a local shell, is one of them, by
+ * its type; what the provider runs itself is part of its answer and passes.
  */
 export function wireModel<E extends object>(wiring: Wiring<E>, inner: Fetch, options: WireModelOptions = {}): Fetch {
   const operation = options.operation ?? "model";
@@ -412,6 +414,7 @@ export function wireModel<E extends object>(wiring: Wiring<E>, inner: Fetch, opt
         ),
       );
     }
+    await answers.check();
     const response = await send(input, sent);
     return answers.routed.size === 0 ? response : observed(response, surface, (calls) => answers.place(calls));
   };
@@ -426,7 +429,11 @@ const FINISHED = /"finish_reason":\s*"|"type":\s*"response\.(?:completed|incompl
  * completes a stream. The body keeps its pace and its errors, so a cut still
  * acts when the agent reads up to it. Any other response is returned itself.
  */
-function observed(response: Response, surface: Api, place: (calls: readonly AnsweredCall[]) => void): Response {
+function observed(
+  response: Response,
+  surface: Api,
+  place: (calls: readonly AnsweredCall[]) => Promise<void>,
+): Response {
   const type = (response.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
   const streamed = type === "text/event-stream";
   if (!response.ok || response.body === null || (!streamed && type !== "application/json")) return response;
@@ -446,7 +453,7 @@ function observed(response: Response, surface: Api, place: (calls: readonly Answ
           whole += events;
           pending = pending.slice(end);
           if (done || FINISHED.test(events)) {
-            place(answeredCalls(surface, streamed, whole));
+            await place(answeredCalls(surface, streamed, whole));
             placed = true;
             whole = pending = "";
           }
@@ -509,7 +516,32 @@ function answeredCalls(surface: Api, streamed: boolean, text: string): AnsweredC
   return [...calls.values()];
 }
 
-/** The functions a request offers the model, by name; tools the provider runs itself are not the agent's. */
+/** The tools of the Responses API that the provider runs itself, within its answer. */
+const PROVIDED: ReadonlySet<string> = new Set([
+  "clock",
+  "code_interpreter",
+  "file_search",
+  "image_generation",
+  "mcp",
+  "programmatic_tool_calling",
+]);
+
+/** Whether the provider runs a tool: some types run where the request says. */
+function provided(tool: Json, type: string): boolean {
+  if (type === "tool_search" || type === "video_read") return get(tool, "execution") !== "client";
+  if (type === "shell") {
+    const environment = get(tool, "environment");
+    return isObject(environment) && get(environment, "type") !== "local";
+  }
+  return PROVIDED.has(type) || type.startsWith("web_search");
+}
+
+/**
+ * The tools a request offers the model that the agent's host runs, by the
+ * names the model calls them by: those of the request, and those that an item
+ * of its conversation adds. A built-in tool goes by its type, and so does one
+ * of a type that Perturb does not know, which may be the host's to run.
+ */
 function offeredBy(body: Uint8Array): string[] {
   const named = (tool: unknown): string[] => {
     if (!isObject(tool)) return [];
@@ -517,7 +549,8 @@ function offeredBy(body: Uint8Array): string[] {
     const group = get(tool, "tools");
     if (Array.isArray(group)) return group.flatMap(named);
     const type = get(tool, "type");
-    if (type !== "function" && type !== "custom") return [];
+    if (typeof type !== "string" || provided(tool, type)) return [];
+    if (type !== "function" && type !== "custom") return [type];
     // Chat Completions nests what Responses states beside the type.
     const nested = get(tool, type);
     const name = get(isObject(nested) ? nested : tool, "name");
@@ -530,8 +563,17 @@ function offeredBy(body: Uint8Array): string[] {
     // No request the API could read: the provider refuses it.
     return [];
   }
-  const tools = isObject(request) ? get(request, "tools") : undefined;
-  return Array.isArray(tools) ? tools.flatMap(named) : [];
+  if (!isObject(request)) return [];
+  const input = get(request, "input");
+  const holders = [request, ...(Array.isArray(input) ? input.filter(isObject) : [])];
+  return holders.flatMap((holder) => {
+    const tools = get(holder, "tools");
+    if (Array.isArray(tools)) return tools.flatMap(named);
+    if (!isObject(tools)) return [];
+    // A configuration update defines tools to add, or to put in place of the others.
+    const lists = [get(tools, "add"), get(tools, "replace")].filter((list) => Array.isArray(list)) as unknown[][];
+    return lists.flat().flatMap((entry) => (isObject(entry) ? named(get(entry, "definition")) : []));
+  });
 }
 
 class FaultFetch {

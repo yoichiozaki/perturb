@@ -39,7 +39,18 @@ import {
 import type { JsonObject } from "../src/model.js";
 import { pythonJson } from "../src/report.js";
 import { wireTools } from "../src/tools.js";
-import { attempt, control, made, stock, type Api, type Loop, type Tools } from "./stock.js";
+import {
+  attempt,
+  control,
+  made,
+  ownLoop,
+  stock,
+  toolbox,
+  type Api,
+  type Loop,
+  type Stock,
+  type Tools,
+} from "./stock.js";
 import { ROOT } from "./support.js";
 
 const STREAM = "text/event-stream";
@@ -2475,7 +2486,17 @@ for (const [about, url, tool] of [
     RESPONSES,
     { type: "namespace", name: "billing", tools: [{ type: "function", name: "refund" }] },
   ],
+  ["a local shell", RESPONSES, { type: "shell", environment: { type: "local" } }],
+  ["a shell that names no environment", RESPONSES, { type: "shell" }],
+  ["an earlier local shell", RESPONSES, { type: "local_shell" }],
+  ["an editor", RESPONSES, { type: "apply_patch" }],
+  ["a computer", RESPONSES, { type: "computer" }],
+  ["a preview computer", RESPONSES, { type: "computer_use_preview", environment: "browser" }],
+  ["a tool search that the client runs", RESPONSES, { type: "tool_search", execution: "client" }],
+  ["a video reader that the client runs", RESPONSES, { type: "video_read", execution: "client" }],
+  ["a tool of a type that Perturb does not know", RESPONSES, { type: "teleport" }],
 ] as const) {
+  const name = tool.type === "function" || tool.type === "custom" || tool.type === "namespace" ? "refund" : tool.type;
   test(`${about} that is offered to the model but not wired ends the arm before the request`, async () => {
     const init = (): RequestInit => ({ body: JSON.stringify({ tools: [{ type: "web_search" }, tool] }) });
     const { harness, received } = asking({ url, init });
@@ -2486,18 +2507,54 @@ for (const [about, url, tool] of [
     );
     // The desk took the error for a failed request; the model never saw it.
     assert.deepStrictEqual(received, []);
-    assert.match(result.summary(), /error: The agent offers its model the tool 'refund', which is not wired, so its calls/);
+    const refused = `error: The agent offers its model the tool '${name}', which is not wired, so its calls would run`;
+    assert.ok(result.summary().includes(refused), result.summary());
     // Stated as an opaque call, it is a gap of the report and no defect.
-    const stated = asking({ url, init, offer: ["refund"] });
-    assert.match((await stated.harness.capabilities()).gaps.join("\n"), /^refund: side effects unknown/);
+    const stated = asking({ url, init, offer: [name] });
+    assert.ok((await stated.harness.capabilities()).gaps.join("\n").startsWith(`${name}: side effects unknown`));
     (await stated.harness.run("hello", { faults: WAIT })).assertPassed();
     assert.equal(stated.received.length, 2);
   });
 }
 
+test("a tool that the conversation adds is read like one of the request's tools", async () => {
+  const refund = { type: "function", name: "refund" };
+  const [found, update] = ["tool_search_output", "configuration_update"];
+  for (const [about, type, tools, name] of [
+    ["found by a tool search", found, [refund], "refund"],
+    ["of a namespace found by one", found, [{ type: "namespace", tools: [refund] }], "refund"],
+    ["an update adds", update, { add: [{ definition: refund }] }, "refund"],
+    [
+      "an update puts in place of others",
+      update,
+      { replace: [{ reference: refund }, { definition: { type: "apply_patch" } }] },
+      "apply_patch",
+    ],
+  ] as const) {
+    const input = [{ role: "user", content: "hi" }, { type, tools }];
+    const init = (): RequestInit => ({ body: JSON.stringify({ input }) });
+    const { harness, received } = asking({ url: RESPONSES, init });
+    const result = await harness.run("hello", { faults: WAIT });
+    assert.ok(result.summary().includes(`the tool '${name}', which is not wired`), `${about}: ${result.summary()}`);
+    assert.deepStrictEqual(received, []);
+    (await asking({ url: RESPONSES, init, offer: [name] }).harness.run("hello", { faults: WAIT })).assertPassed();
+  }
+});
+
 test("a request whose tools the provider runs, or that the API cannot read, passes", async () => {
+  const hosted = [
+    ...["web_search", "web_search_2025_08_26", "web_search_preview", "web_search_preview_2025_03_11", "file_search"],
+    ...["code_interpreter", "image_generation", "clock", "programmatic_tool_calling", "tool_search"],
+  ];
+  const shells = ["container_auto", "container_reference"].map((type) => ({ type: "shell", environment: { type } }));
+  const servers = ["tool_search", "video_read"].map((type) => ({ type, execution: "server" }));
+  const tools = [...hosted.map((type) => ({ type })), ...shells, ...servers];
+  // What a provider's MCP server offers is the provider's to run.
+  const listed = { type: "mcp_list_tools", server_label: "s", tools: [{ name: "refund", input_schema: {} }] };
   for (const [url, body] of [
-    [RESPONSES, JSON.stringify({ tools: [{ type: "web_search" }, { type: "mcp", name: "refund" }, null] })],
+    [RESPONSES, JSON.stringify({ tools, input: [listed] })],
+    [RESPONSES, JSON.stringify({ tools: [{ type: "mcp", name: "refund" }, null, { type: 7 }] })],
+    [RESPONSES, JSON.stringify({ input: [null, { tools: null }, { tools: { add: 7, replace: [null, {}] } }] })],
     [RESPONSES, JSON.stringify({ tools: "refund" })],
     [RESPONSES, JSON.stringify([FUNCTION])],
     [COMPLETIONS, JSON.stringify({ tools: [{ type: "function", function: { name: 7 } }] })],
@@ -2700,4 +2757,32 @@ test("an answer that no client could read passes as it is, and its calls run alo
   assert.deepEqual(texts, [...garbled, ...garbled]);
   assert.deepEqual(made(row), [["release", false], ["hold", false]]);
   assert.equal(row.outcome, "Passed");
+});
+
+test("a write outside Perturb ends the arm before the model's next request", async () => {
+  const env: Stock[] = [];
+  let received = 0;
+  const loop = ownLoop(async (calls) => {
+    // The agent runs a copy of its tools that nobody wired.
+    const copy = toolbox(env.at(-1) as Stock);
+    return Promise.all(calls.map(({ function: { name, arguments: text } }) => copy[name].execute(JSON.parse(text))));
+  });
+  const harness = stock(loop, {
+    env,
+    // What the record showed is read before the agent gets the answer, however slow the reading is.
+    probe: async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      return env.at(-1)?.releases;
+    },
+    wire: (wiring, tools, fetch) => [
+      wireTools(wiring, tools) as Tools,
+      wireModel(wiring, async (input, init) => {
+        received += 1;
+        return fetch(input, init);
+      }),
+    ],
+  });
+  const row = await control(harness);
+  assert.equal(row.outcome, "Infrastructure Error");
+  assert.equal(received, 1);
 });

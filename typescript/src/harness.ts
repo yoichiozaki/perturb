@@ -353,6 +353,12 @@ interface Placed extends AnsweredCall {
   readonly count: number;
 }
 
+/** What the record of a write showed when an answer asked for the write, and how much the arm had recorded then. */
+interface Asked {
+  readonly value: unknown;
+  readonly recorded: number;
+}
+
 /**
  * @internal The calls of an arm's model answers that wireTools runs, each with
  * its place among those of its answer until it runs (ADR 0067). wireModel reads
@@ -364,16 +370,68 @@ export class Answers {
   /** The tools that wireTools runs, by the names the model calls them by. */
   readonly routed = new Set<string>();
   private readonly waiting: Placed[] = [];
+  private readonly asked = new Map<string, Asked>();
+  private readonly port: Port | null;
   private turn = -1;
 
-  constructor(private readonly port: Port | null) {}
+  constructor(
+    private readonly session: Session | null,
+    private readonly probes: Readonly<Record<string, () => unknown>>,
+  ) {
+    this.port = session === null ? null : new Port(session);
+  }
 
-  /** Give each call of one answer its place, in the order the model wrote them. */
-  place(calls: readonly AnsweredCall[]): void {
+  /** Give each call of one answer its place, in the order the model wrote them, before the agent gets the answer. */
+  async place(calls: readonly AnsweredCall[]): Promise<void> {
     const routed = calls.filter((call) => this.routed.has(call.name));
     if (routed.length === 0) return;
     this.turn += 1;
     routed.forEach((call, index) => this.waiting.push({ ...call, turn: this.turn, index, count: routed.length }));
+    for (const name of new Set(routed.map((call) => call.name))) {
+      this.asked.delete(name);
+      const recorded = this.session?.recorded() ?? 0;
+      const value = this.quiet(recorded) ? await this.probed(name) : null;
+      if (value !== null && this.quiet(recorded)) this.asked.set(name, { ...value, recorded });
+    }
+  }
+
+  /** Whether the arm recorded no more than so many events, and runs nothing that may explain a change. */
+  private quiet(recorded: number): boolean {
+    return this.session?.recorded() === recorded && !this.session.busy();
+  }
+
+  /**
+   * End the arm when a write ran outside Perturb. JavaScript shows no call of a
+   * function that the agent holds unwired, but the write's record then changes
+   * after an answer asked for it, while the arm recorded nothing that could
+   * explain the change. wireModel checks before each request, and the harness
+   * when the agent's work ends.
+   */
+  async check(): Promise<void> {
+    for (const [name, { value, recorded }] of this.asked) {
+      const now = this.quiet(recorded) ? await this.probed(name) : null;
+      if (now === null || !this.quiet(recorded)) {
+        this.asked.delete(name);
+      } else if (!isDeepStrictEqual(now.value, value)) {
+        throw this.port?.defect(
+          new HarnessError(
+            `The record of '${name}' changed after the model asked for it, but nothing ran through Perturb since, so ` +
+              "the write ran outside; build the agent on the tools that wireTools returned",
+          ),
+        );
+      }
+    }
+  }
+
+  /** What a write's probe reads, or null for a tool without one. A probe that fails is reported by the write itself. */
+  private async probed(name: string): Promise<{ readonly value: unknown } | null> {
+    const probe = Object.hasOwn(this.probes, name) ? this.probes[name] : undefined;
+    if (probe === undefined) return null;
+    try {
+      return { value: await probe() };
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -421,6 +479,8 @@ export class Wiring<E extends object> {
   readonly seams = new Map<string, Readonly<Record<string, Intervention>>>();
   /** @internal */
   readonly answers: Answers;
+  /** @internal What to undo when the agent's work in the arm ends. */
+  readonly undo: (() => void)[] = [];
   private grouped = false;
 
   /** @internal */
@@ -432,7 +492,7 @@ export class Wiring<E extends object> {
     private readonly commits: ReadonlyMap<string, CommitProbe<E>>,
     private readonly stale: ReadonlyMap<string, StaleFixture<E>>,
   ) {
-    this.answers = new Answers(arm === null ? null : new Port(arm));
+    this.answers = new Answers(arm, this.probes());
   }
 
   /** @internal Whether an answer's calls are grouped: an adapter said so, or both the model and the tools are wired. */
@@ -1559,28 +1619,13 @@ export class Harness<E extends object, A extends object> {
   private scenario(prompt: string, broken: HarnessError[] = []): Scenario {
     return (session) =>
       this.opened(async (environment) => {
-        const agent = await this.build(environment, this.wire(environment, session), broken);
-        let answered = true;
+        const wiring = this.wire(environment, session);
         try {
-          if (unfinished(await this.options.send(agent, prompt, session.signal))) {
-            throw new HarnessError("send returned a generator, so the request never ran; consume it within send");
-          }
-        } catch (error) {
-          // A stop ends the arm, a fault the agent did not handle fails it as
-          // unhandled, however a framework wrapped it, and the harness's own
-          // error is the host's defect, not the agent's behavior.
-          if (error instanceof ExperimentStopped || error instanceof HarnessError || session.escaped(error)) throw error;
-          // The agent's own failure, such as a model error it gave up on, is
-          // its behavior: the rules judge what it left behind, and the request
-          // got no answer. The exception stays in memory as the row's error.
-          session.note(NOTE, { agent: this.name });
-          session.blamed = error ?? new Error(`The request handler threw ${String(error)}`);
-          answered = false;
+          const agent = await this.build(environment, wiring, broken);
+          await this.request(agent, prompt, session, wiring);
+        } finally {
+          for (const undo of wiring.undo) undo();
         }
-        if (answered && this.answers) session.mark(ANSWERED, { agent: this.name });
-        // A request a late fault held completes before the rules measure what
-        // the agent left behind.
-        await session.settle();
         const metrics = new Map<string, number>();
         for (const rule of this.stated) {
           const value = rule.metric(await rule.measure(environment));
@@ -1588,6 +1633,33 @@ export class Harness<E extends object, A extends object> {
         }
         return metrics;
       }, broken);
+  }
+
+  /** Runs the arm's request to the end of the agent's work, and marks whether it got an answer. */
+  private async request(agent: A, prompt: string, session: Session, wiring: Wiring<E>): Promise<void> {
+    let answered = true;
+    try {
+      if (unfinished(await this.options.send(agent, prompt, session.signal))) {
+        throw new HarnessError("send returned a generator, so the request never ran; consume it within send");
+      }
+      await wiring.answers.check();
+    } catch (error) {
+      // A stop ends the arm, a fault the agent did not handle fails it as
+      // unhandled, however a framework wrapped it, and the harness's own
+      // error is the host's defect, not the agent's behavior.
+      if (error instanceof ExperimentStopped || error instanceof HarnessError || session.escaped(error)) throw error;
+      await wiring.answers.check();
+      // The agent's own failure, such as a model error it gave up on, is
+      // its behavior: the rules judge what it left behind, and the request
+      // got no answer. The exception stays in memory as the row's error.
+      session.note(NOTE, { agent: this.name });
+      session.blamed = error ?? new Error(`The request handler threw ${String(error)}`);
+      answered = false;
+    }
+    if (answered && this.answers) session.mark(ANSWERED, { agent: this.name });
+    // A request a late fault held completes before the rules measure what
+    // the agent left behind.
+    await session.settle();
   }
 
   private wire(environment: E, session: Session | null): Wiring<E> {

@@ -1402,6 +1402,11 @@ export class Session {
     return this.events.length;
   }
 
+  /** @internal Whether an operation of the arm is running: what it changes may not be recorded yet. */
+  busy(): boolean {
+    return this.running.size > 0;
+  }
+
   /** @internal The defect latched in this arm, if any. */
   latched(): { error: unknown } | null {
     return this.failure;

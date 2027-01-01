@@ -216,8 +216,13 @@ Searched 15 candidates of up to 2 faults; complete.
 - A tool is wired when the agent gets the definition that `wireTools` returned.
   JavaScript shows Perturb no call of a raw function, so `wireModel` checks
   what the model is offered: a request with a tool that the harness does not
-  know ends the arm as Infrastructure Error before it is sent.
-  `wiring.offer([{ name }])` states a tool that needs no fault.
+  know, or a built-in one that your host runs, ends the arm as Infrastructure
+  Error before it is sent. `wiring.offer([{ name }])` states a tool that needs
+  no fault.
+- An agent built on the definitions that `wireTools` was given, instead of the
+  ones it returned, ends the arm at its first tool call. An agent that runs
+  another copy of a write is found when the write's record changes though
+  nothing ran through Perturb. Another copy of a read leaves no trace.
 - The tool calls of one answer that start together run as one gather, in the
   model's order, and a search makes each of them wait for the others (`defer`).
   The Vercel AI SDK, the OpenAI Agents SDK and LangChain pass each call's id to
@@ -507,14 +512,33 @@ returned map is frozen, but its definitions are not: do not modify them after
 checking. For OpenAI, check the options before constructing SDK tools.
 
 This slice supports Vercel AI SDK tool definitions and the tested LangChain
-`DynamicStructuredTool` invocation path. A constructed OpenAI Agents SDK tool
-exposes `invoke`, not its `execute` function, and may consume execution errors
-before returning; it is refused rather than reporting an unobserved write.
-For that SDK, instrument the options object before passing it to `tool(...)`,
-then pass the resulting SDK tool to the agent. A spread of the returned
-options, as in `tool({ name, ...options })`, keeps the wrapped function; the
-adapter refuses to instrument such a spread again, which would record each call
-twice.
+`DynamicStructuredTool` invocation path. For the OpenAI Agents SDK, instrument
+the options object before passing it to `tool(...)`, then pass the resulting SDK
+tool to the agent. A spread of the returned options, as in
+`tool({ name, ...options })`, keeps the wrapped function; the adapter refuses to
+instrument such a spread again, which would record each call twice.
+
+Tools that the OpenAI Agents SDK has already built are told apart by their type
+([ADR 0077](../docs/adr/0077-typescript-tools.md#amendment-tools-that-an-sdk-built-89)):
+
+- `shellTool({ shell })` and `applyPatchTool({ editor })` are wired as they are,
+  under the keys `shell` and `apply_patch`, through the methods of your shell
+  and your editor:
+
+  ```ts
+  const tools = wireTools(wiring, {
+    shell: shellTool({ shell: env.shell }),
+    apply_patch: applyPatchTool({ editor: env.editor }),
+  });
+  const agent = new Agent({ name: "fixer", model, tools: Object.values(tools) });
+  ```
+
+- What `tool(...)` or `agent.asTool(...)` built hides its function and its
+  errors, and a computer runs several actions in one call. Both are refused:
+  pass the options instead, or state the tool with `wiring.offer`.
+- A tool that the provider runs, such as `webSearchTool()`, is refused too: give
+  it to the agent as it is. Its work is part of the model's answer.
+
 The host must supply the entire map and actually use the checked snapshot.
 Calls through other objects, alternative entry points or captured originals
 are invisible to this adapter. In a [harness](#attach-the-agent-you-already-have),

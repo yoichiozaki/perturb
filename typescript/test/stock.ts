@@ -32,7 +32,7 @@ const PARAMETERS = {
 };
 
 /** The tools: each takes its arguments parsed, or as the JSON text the model wrote. */
-function toolbox(env: Stock, fixed: boolean) {
+export function toolbox(env: Stock, fixed = false) {
   const order = (input: unknown): number =>
     ((typeof input === "string" ? JSON.parse(input) : input) as { order: number }).order;
   return {
@@ -147,6 +147,12 @@ export type Loop = (tools: Tools, fetch: Fetch, signal: AbortSignal) => Promise<
 export interface StockOptions {
   readonly api?: Api;
   readonly fixed?: boolean;
+  /** Receives each arm's environment. */
+  readonly env?: Stock[];
+  /** Whether one version of the stock is the record of both tools; each has its own by default. */
+  readonly shared?: boolean;
+  /** Reads the record of each tool in place of its own. */
+  readonly probe?: () => unknown;
   /** How the factory wires the two; both by default, the tools first. */
   readonly wire?: (wiring: Wiring<Stock>, tools: Tools, fetch: Fetch) => readonly [Tools, Fetch];
   readonly script?: (turn: Turn) => Step;
@@ -159,6 +165,8 @@ interface Asked {
 /** The harness of an agent whose handler is loop. */
 export function stock(loop: Loop, options: StockOptions = {}): Harness<Stock, Asked> {
   const { api = "chat", fixed = false, script } = options;
+  const record = (read: (env: Stock) => number) => (env: Stock): unknown =>
+    options.probe !== undefined ? options.probe() : options.shared === true ? env.releases + env.holds : read(env);
   const both: NonNullable<StockOptions["wire"]> = (wiring, tools, fetch) => [
     wireTools(wiring, tools) as Tools,
     wireModel(wiring, fetch),
@@ -169,10 +177,14 @@ export function stock(loop: Loop, options: StockOptions = {}): Harness<Stock, As
       return { ask: (signal) => loop(tools, fetch, signal) };
     },
     {
-      environment: () => new Stock(),
+      environment: () => {
+        const env = new Stock();
+        options.env?.push(env);
+        return env;
+      },
       send: (agent, _prompt, signal) => agent.ask(signal),
       name: "stock",
-      commits: { release: (env) => env.releases, hold: (env) => env.holds },
+      commits: { release: record((env) => env.releases), hold: record((env) => env.holds) },
     },
   );
   harness.invariant(OVERSOLD, (env) => env.oversold, { atMost: 0 });

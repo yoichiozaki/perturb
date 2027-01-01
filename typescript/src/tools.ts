@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 import { ExperimentStopped, Injected, Port, Receipt, Session } from "./engine.js";
-import type { Answers, Wiring } from "./harness.js";
+import { HarnessError, type Answers, type Wiring } from "./harness.js";
 import { ValidationError, label } from "./model.js";
 
 export type Probe = () => unknown;
@@ -28,7 +28,7 @@ export type InstrumentedTools<T extends Record<string, object>> = {
   [Name in keyof T]: InstrumentedDefinition<T[Name]>;
 };
 
-const wired = new WeakMap<object, { session: Session; name: string; method: string; execute: unknown }>();
+const wired = new WeakMap<object, { session: Session; name: string; intact: () => boolean }>();
 /** The instrumented methods, which a spread of a wired definition takes along. */
 const wrappers = new WeakSet<object>();
 
@@ -52,6 +52,23 @@ function optionEntries(value: unknown, name: string): Map<string, unknown> {
     entries.set(key as string, descriptor.value);
   }
   return entries;
+}
+
+/** An own property's value, without running a getter. */
+function own(holder: unknown, key: string): unknown {
+  if (typeof holder !== "object" || holder === null) return undefined;
+  return Object.getOwnPropertyDescriptor(holder, key)?.value;
+}
+
+/** A copy of source with functions or parts in place of its own, each as visible as what it replaces. */
+function replaced(source: object, members: Readonly<Record<string, unknown>>): object {
+  const descriptors = Object.getOwnPropertyDescriptors(source) as PropertyDescriptorMap;
+  for (const [key, value] of Object.entries(members)) {
+    // Visible, so that tool({ name, ...definition }) keeps it.
+    const enumerable = descriptors[key]?.enumerable ?? false;
+    descriptors[key] = { value, enumerable, configurable: true, writable: true };
+  }
+  return Object.create(Object.getPrototypeOf(source) as object | null, descriptors) as object;
 }
 
 function functionKind(fn: Function): string | undefined {
@@ -100,9 +117,7 @@ export function assertWiredTools<T extends Record<string, object>>(session: Sess
       if (property === undefined || !("value" in property)) throw new TypeError("Tool definitions must be values");
       const definition: unknown = property.value;
       const proof = typeof definition === "object" && definition !== null ? wired.get(definition) : undefined;
-      const execution = proof === undefined ? undefined : Object.getOwnPropertyDescriptor(definition as object, proof.method);
-      if (proof === undefined || proof.session !== session || proof.name !== key ||
-          execution === undefined || execution.value !== proof.execute) {
+      if (proof === undefined || proof.session !== session || proof.name !== key || !proof.intact()) {
         throw new ValidationError(`Tool '${key}' is not wired for this arm`);
       }
       Object.defineProperty(checked, key, { value: definition, enumerable: property.enumerable ?? false });
@@ -148,10 +163,11 @@ export function wireTools<E extends object, T extends Record<string, object>>(
     Reflect.ownKeys(definitions).map((key) => {
       const name = String(key);
       const definition = Reflect.get(definitions, key) as Record<string, unknown>;
-      executor(name, definition);
-      const own = definition["name"];
-      if (typeof own === "string" && own !== name) {
-        throw new ValidationError(`Tool '${name}' is '${own}' to its framework; key it by the name the model calls`);
+      const { part } = executor(name, definition);
+      // The model calls a built-in tool by its type.
+      const called = definition[part === null ? "name" : "type"];
+      if (typeof called === "string" && called !== name) {
+        throw new ValidationError(`Tool '${name}' is '${called}' to its framework; key it by the name the model calls`);
       }
       const description = definition["description"];
       return {
@@ -168,24 +184,134 @@ export function wireTools<E extends object, T extends Record<string, object>>(
     fixtures: wiring.fixtures(),
     agent: options.agent ?? wiring.agent,
   };
-  return instrumented(wiring.session, definitions, wires, wiring.answers);
+  const tools = instrumented(wiring.session, definitions, wires, wiring.answers);
+  for (const name of Object.getOwnPropertyNames(definitions)) {
+    watch(wiring, name, Reflect.get(definitions, name) as Record<string, unknown>);
+  }
+  return tools;
 }
 
-/** The method that runs a definition: its execute, else its _call. */
-function executor(name: string, definition: Record<string, unknown>): "execute" | "_call" {
-  const method = typeof definition["execute"] === "function" ? "execute" : "_call";
-  if (typeof definition[method] !== "function") {
-    throw new TypeError(`Tool '${name}' needs an execute or _call function`);
+/** What stands in a definition while arms that wired it run: those arms, and how to put back what it replaced. */
+interface Guard {
+  readonly sessions: Set<Session>;
+  readonly restore: () => void;
+}
+const guards = new WeakMap<object, Guard>();
+
+/**
+ * Until the agent's work in the arm ends, refuse a call of the functions that
+ * wireTools was given: an agent that keeps them, instead of the tools it
+ * returned, would run them where no fault reaches. A definition is an object
+ * whose function is looked up when the tool is called, so the refusal stands in
+ * its place; a frozen definition cannot be watched. A wired tool may use the
+ * function of another within its own call. Arms that run at once can share a
+ * definition, and then share its guard.
+ */
+function watch<E extends object>(wiring: Wiring<E>, name: string, definition: Record<string, unknown>): void {
+  const { session } = wiring;
+  const { part, methods } = executor(name, definition);
+  for (const key of part === null ? methods : [part]) {
+    const original = definition[key] as object;
+    let guard = guards.get(original);
+    if (guard === undefined) {
+      const sessions = new Set<Session>();
+      const stub = (fn: Function, receiver: object): Function => {
+        const refuse = (...args: unknown[]): unknown => {
+          if ([...sessions].some((arm) => arm.attempt !== null)) return Reflect.apply(fn, receiver, args);
+          const error = new HarnessError(
+            `The agent called the function of '${name}' that wireTools was given, which runs outside Perturb; ` +
+              "build the agent on the tools that wireTools returned",
+          );
+          for (const arm of sessions) new Port(arm).defect(error);
+          throw error;
+        };
+        return Object.defineProperty(refuse, "name", { value: fn.name, configurable: true });
+      };
+      const stubs = (): object =>
+        Object.fromEntries(methods.map((method) => [method, stub(Reflect.get(original, method), original)]));
+      const stand =
+        part === null
+          ? stub(original as Function, definition)
+          : replaced(original, stubs() as Readonly<Record<string, unknown>>);
+      const before = Object.getOwnPropertyDescriptor(definition, key);
+      const shape = before ?? { configurable: true, enumerable: false, writable: true };
+      if (!("writable" in shape) || !Reflect.defineProperty(definition, key, { ...shape, value: stand })) continue;
+      const restore = (): void => {
+        if (before === undefined) Reflect.deleteProperty(definition, key);
+        else Reflect.defineProperty(definition, key, before);
+      };
+      guard = { sessions, restore };
+      guards.set(stand, guard);
+    }
+    const { sessions, restore } = guard;
+    sessions.add(session);
+    wiring.undo.push(() => {
+      sessions.delete(session);
+      if (sessions.size === 0) restore();
+    });
   }
-  if (functionKind(definition[method]) === "AsyncGeneratorFunction") {
-    throw new TypeError(`Tool '${name}' must not stream`);
+}
+
+/** The functions that run a definition: its own, or those of the part that its host gave a built-in tool. */
+interface Executor {
+  readonly part: "shell" | "editor" | null;
+  readonly methods: readonly string[];
+}
+
+const PLAIN: readonly Executor[] = [
+  { part: null, methods: ["execute"] },
+  { part: null, methods: ["_call"] },
+];
+/**
+ * The built-in tools of the OpenAI Agents SDK that the agent's host runs, by
+ * their type. The SDK calls these methods and tells the model what they throw.
+ */
+const BUILT_IN: Readonly<Record<string, Executor>> = {
+  shell: { part: "shell", methods: ["run"] },
+  apply_patch: { part: "editor", methods: ["createFile", "updateFile", "deleteFile"] },
+};
+/** Why a tool has no function that can be wired, by its type, and what to do with it. */
+const REFUSED: Readonly<Record<string, string>> = {
+  function:
+    "is already built by the OpenAI Agents SDK, which hides its function and the errors it raises; pass its options " +
+    "to wireTools and build it from the result, as tool({ name, ...options }), or state it with wiring.offer",
+  computer:
+    "runs several actions in one call and shows the model no error, so no fault can act on it; " +
+    "state it with wiring.offer",
+  shell: "runs at the model's provider, within the model's answer; give it to the agent as it is, not to wireTools",
+  hosted_tool:
+    "runs at the model's provider, within the model's answer; give it to the agent as it is, not to wireTools",
+};
+
+/** Where a definition keeps the functions that run it. */
+function executor(name: string, definition: Record<string, unknown>): Executor {
+  const type = typeof definition["type"] === "string" ? definition["type"] : "";
+  const holder = (part: Executor["part"]): Record<string, unknown> =>
+    (part === null ? definition : (definition[part] ?? {})) as Record<string, unknown>;
+  const builtIn = Object.hasOwn(BUILT_IN, type) ? [BUILT_IN[type] as Executor] : [];
+  const found = [...PLAIN, ...builtIn].find(({ part, methods }) =>
+    methods.every((method) => typeof holder(part)[method] === "function"),
+  );
+  if (found === undefined) {
+    const built = type !== "function" || typeof definition["invoke"] === "function";
+    const why = built && Object.hasOwn(REFUSED, type) ? REFUSED[type] : null;
+    throw new TypeError(
+      `Tool '${name}' ${why ?? "needs an execute or _call function; state a tool that has none with wiring.offer"}`,
+    );
   }
-  return method;
+  for (const method of found.methods) {
+    if (functionKind(holder(found.part)[method] as Function) === "AsyncGeneratorFunction") {
+      throw new TypeError(`Tool '${name}' must not stream`);
+    }
+  }
+  return found;
 }
 
 /**
  * Copy tool definitions and instrument their execute or StructuredTool _call
- * methods. Operation names are the keys of definitions.
+ * methods. Operation names are the keys of definitions. Of the built-in tools
+ * of the OpenAI Agents SDK, a local shell is instrumented through its shell's
+ * run, and an apply_patch tool through its editor's methods.
  */
 export function instrumentTools<T extends Record<string, object>>(
   session: Session,
@@ -256,27 +382,22 @@ function copyTools<T extends Record<string, object>>(
     const definition = definitions[name] as object;
     const kind = session.operations.get(name);
     if (kind === undefined) refuse(new ValidationError(`Register tool '${name}' with the Perturb scenario`));
-    const method = executor(name, definition as Record<string, unknown>);
-    const original = (definition as Record<string, unknown>)[method];
-    if (wrappers.has(original as Function)) refuse(new ValidationError(`Tool '${name}' is already instrumented`));
+    const { part, methods } = executor(name, definition as Record<string, unknown>);
+    const holder = (part === null ? definition : Reflect.get(definition, part)) as Record<string, unknown>;
+    if (methods.some((method) => wrappers.has(holder[method] as Function))) {
+      refuse(new ValidationError(`Tool '${name}' is already instrumented`));
+    }
     const probe = commits.get(name);
     if (kind === "write" && probe === undefined) refuse(new ValidationError(`Provide a commit probe for ${name}`));
     const fixture = fixtures.get(name) as Fixture | undefined;
-    const descriptors = Object.getOwnPropertyDescriptors(definition) as PropertyDescriptorMap;
-    // As visible as the definition's own, so that tool({ name, ...definition }) keeps it.
-    const enumerable = descriptors[method]?.enumerable ?? false;
-    delete descriptors[method];
-    const copy = Object.create(Object.getPrototypeOf(definition), descriptors) as Record<string, unknown>;
-    Object.defineProperty(copy, method, {
-      configurable: true,
-      enumerable,
-      writable: true,
-      value: async (...args: unknown[]): Promise<unknown> => {
+    const wrap = (method: string): Function => {
+      const original = holder[method];
+      const execute = async (...args: unknown[]): Promise<unknown> => {
         let held = false;
         const invoke = async (heldWrite = false): Promise<unknown> => {
           const result = await Reflect.apply(
             original as (...args: unknown[]) => unknown,
-            definition,
+            holder,
             heldWrite ? withArmSignal(args, method, session.signal) : args,
           );
           if (result !== null && (typeof result === "object" || typeof result === "function") &&
@@ -367,13 +488,19 @@ function copyTools<T extends Record<string, object>>(
         };
         if (answers === null) return route();
         return answers.run(name, id, args[0], route, signal instanceof AbortSignal ? signal : null);
-      },
-    });
-    const execute = Object.getOwnPropertyDescriptor(copy, method)?.value as Function;
-    // The OpenAI Agents SDK names a tool without a name after its function.
-    Object.defineProperty(execute, "name", { value: (original as Function).name, configurable: true });
-    wired.set(copy, { session, name, method, execute });
-    wrappers.add(execute);
+      };
+      // The OpenAI Agents SDK names a tool without a name after its function.
+      Object.defineProperty(execute, "name", { value: (original as Function).name, configurable: true });
+      wrappers.add(execute);
+      return execute;
+    };
+    const executes = Object.fromEntries(methods.map((method) => [method, wrap(method)]));
+    const held = replaced(holder, executes);
+    const copy = part === null ? held : replaced(definition, { [part]: held });
+    const intact = (): boolean =>
+      (part === null ? copy : own(copy, part)) === held &&
+      methods.every((method) => own(held, method) === executes[method]);
+    wired.set(copy, { session, name, intact });
     Object.defineProperty(copies, name, {
       value: copy,
       enumerable: Object.getOwnPropertyDescriptor(definitions, name)?.enumerable ?? false,

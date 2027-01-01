@@ -120,10 +120,52 @@ No definition, record or rule of the contract changes.
 
 ## Limits
 
-- A raw function under the name of a registered tool is not detected: the
-  model is offered a name that the harness knows. `assertWiredTools`
-  ([ADR 0077](0077-typescript-tools.md)) inside the `instrument` option checks
-  the map that an agent holds.
+- A raw function under the name of a registered tool is detected only as the
+  [amendment](#amendment-a-function-that-the-harness-did-not-wire-89) says.
+  `assertWiredTools` ([ADR 0077](0077-typescript-tools.md)) inside the
+  `instrument` option checks the map that an agent holds.
 - An agent that reaches its model without `wireModel` is not checked. The
   capability report then says that the model is not wired.
 - MCP and A2A seams are not wired by the harness, as in the other runtimes.
+
+## Amendment: a function that the harness did not wire (#89)
+
+The first version refused a request that offers the model an unregistered
+function. It let a built-in tool pass that the agent's host runs, such as a
+local shell, and it could not see an agent that ran an unwired function under
+the name of a wired one.
+
+- **Built-in tools.** `wireModel` reads every tool a request offers. One that
+  the agent's host runs goes by its type: `apply_patch`, `computer`,
+  `computer_use_preview`, `local_shell`, `shell` unless it runs in a container,
+  and `tool_search` and `video_read` when the client runs them. A type that
+  Perturb does not know is treated as one of them, because it may be the host's
+  to run ([ADR 0038](0038-typescript-engine.md)). `wireTools` wires a local
+  shell and an editor ([ADR 0077](0077-typescript-tools.md#amendment-tools-that-an-sdk-built-89));
+  `wiring.offer([{ name: "computer" }])` states another. What the provider runs
+  passes, as part of its answer.
+- **Tools that the conversation adds.** Those of a `tool_search_output` or a
+  `configuration_update` item are read like the request's own.
+- **The definitions that `wireTools` was given.** A definition is an object, and
+  its function is looked up when the tool is called. Until the agent's work in
+  an arm ends, a refusal stands in its place: a call outside an operation ends
+  the arm as Infrastructure Error before the tool runs. So an agent built on the
+  definitions, instead of what `wireTools` returned, is found at its first call
+  of any tool. A wired tool may use the function of another within its own call.
+  Afterwards the definitions are as they were. A frozen one cannot be watched.
+- **Another copy of a write's function.** JavaScript cannot intercept a call of
+  a function that someone holds. A write leaves a trace, though: an answer asks
+  for it, its commit probe then reads another value, and the arm recorded
+  nothing in between, nor was it running a tool that could explain the change.
+  The harness looks for that before each request to the model and when the
+  agent's work ends, and ends the arm. For this it reads the probe once more for
+  each answer that asks for a write.
+- **What stays unseen.** A read or an opaque call through another copy of its
+  function leaves no trace, nor does a write while the arm recorded something
+  else. A call that was answered and never ran is no proof, because frameworks
+  do that too: for invalid arguments, a rejected approval or a call they have
+  answered before. An arm must not fail for it.
+- **The other languages have no counterpart.** An adapter that owns the tool
+  loop, Agent Framework's middleware or `wiring.Chat`, sees every call and needs
+  none. Python's `wire_tools` and C#'s `wiring.Tool` do not see a raw function
+  either.

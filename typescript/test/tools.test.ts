@@ -3,19 +3,30 @@ import { createRequire } from "node:module";
 import { test } from "node:test";
 
 import { Experiment, Fault, Injected, ValidationError, attach, run } from "../src/index.js";
-import { wireModel } from "../src/fetch.js";
+import { wireModel, type Fetch } from "../src/fetch.js";
 import { assertWiredTools, instrumentTools, wireTools } from "../src/tools.js";
-import { attempt, control, made, ownLoop, stock, type ChatCall, type Tools } from "./stock.js";
+import { attempt, control, made, ownLoop, releaseAndHold, stock, type ChatCall, type Tools } from "./stock.js";
 
 const require = createRequire(import.meta.url);
 const { tool: aiTool, jsonSchema } = require("ai") as {
   tool: (options: object) => { execute: (...args: unknown[]) => Promise<unknown> };
   jsonSchema: (schema: object) => unknown;
 };
-const { tool: agentTool, RunContext } = require("@openai/agents") as {
+const sdk = require("@openai/agents") as {
   tool: (options: object) => { invoke: (context: object, input: string) => Promise<unknown> };
   RunContext: new () => object;
+  Agent: new (options: object) => { asTool: (options: object) => object };
+  run: (agent: object, prompt: string, options: object) => Promise<{ finalOutput: unknown }>;
+  OpenAIResponsesModel: new (client: object, model: string) => object;
+  OpenAIChatCompletionsModel: new (client: object, model: string) => object;
+  setTracingDisabled: (disabled: boolean) => void;
+  shellTool: (options: object) => { shell: { run: (action: object) => Promise<unknown> } };
+  applyPatchTool: (options: object) => object;
+  computerTool: (options: object) => object;
+  hostedMcpTool: (options: object) => object;
+  webSearchTool: () => object;
 };
+const { tool: agentTool, RunContext } = sdk;
 const { tool: langTool } = require("@langchain/core/tools") as {
   tool: (fn: () => Promise<string>, options: object) => { invoke: (args: object) => Promise<unknown> };
 };
@@ -896,9 +907,34 @@ test("wireTools refuses while it discovers what no arm could wire", async () => 
     strict: true,
     execute: async () => "refunded",
   });
+  const desk = new sdk.Agent({ name: "desk", instructions: "" }).asTool({ toolName: "desk", toolDescription: "" });
+  const container = sdk.shellTool({ environment: { type: "container_reference", containerId: "c-1" } });
+  const { shell } = sdk.shellTool({ shell: { run: async () => ({ output: [] }) } });
   const execute = async (): Promise<string> => "refunded";
+  const built =
+    "is already built by the OpenAI Agents SDK, which hides its function and the errors it raises; pass its options " +
+    "to wireTools and build it from the result, as tool({ name, ...options }), or state it with wiring.offer";
+  const hosted =
+    "runs at the model's provider, within the model's answer; give it to the agent as it is, not to wireTools";
+  const actions =
+    "runs several actions in one call and shows the model no error, so no fault can act on it; " +
+    "state it with wiring.offer";
+  const none = "needs an execute or _call function; state a tool that has none with wiring.offer";
+  const server = { serverLabel: "s", serverUrl: "https://offline.invalid/mcp" };
   for (const [definitions, error, message] of [
-    [{ refund: constructed }, TypeError, /Tool 'refund' needs an execute or _call function/],
+    [{ refund: constructed }, TypeError, built],
+    [{ desk }, TypeError, built],
+    [{ web_search: sdk.webSearchTool() }, TypeError, hosted],
+    [{ hosted_mcp: sdk.hostedMcpTool(server) }, TypeError, hosted],
+    [{ shell: container }, TypeError, hosted],
+    [{ computer: sdk.computerTool({ name: "computer", computer: {} }) }, TypeError, actions],
+    [{ refund: { description: "Refund" } }, TypeError, none],
+    [{ refund: { type: "function", function: { name: "refund" } } }, TypeError, none],
+    [
+      { terminal: { type: "shell", name: "terminal", shell } },
+      ValidationError,
+      "is 'shell' to its framework; key it by the name the model calls",
+    ],
     [{ refund: { async *execute() { yield "refunded"; } } }, TypeError, /Tool 'refund' must not stream/],
     [{ refund: { name: "issue_refund", execute } }, ValidationError, /'refund' is 'issue_refund' to its framework; key it/],
     [[{ name: "refund", execute }], TypeError, /Pass a map of tool definitions/],
@@ -908,7 +944,10 @@ test("wireTools refuses while it discovers what no arm could wire", async () => 
       environment: () => new Ledger(),
       send: () => undefined,
     });
-    await assert.rejects(harness.capabilities(), (raised: Error) => raised instanceof error && message.test(raised.message));
+    const [name = ""] = Object.keys(definitions);
+    const said = (text: string): boolean =>
+      typeof message === "string" ? text === `Tool '${name}' ${message}` : message.test(text);
+    await assert.rejects(harness.capabilities(), (raised: Error) => raised instanceof error && said(raised.message));
   }
 });
 
@@ -1019,4 +1058,340 @@ test("a call that its own signal ends while it waits leaves the others their pla
   );
   // The hold is alone in its batch, so it runs as an ordinary call.
   assert.deepEqual(made(row), [["hold", false]]);
+});
+
+/** The files of one arm, behind the Agents SDK's shell and editor. Only an instance reaches its private state. */
+class Disk {
+  readonly #files = new Map<string, string>();
+  version = 0;
+  get files(): readonly string[] {
+    return [...this.#files.keys()].sort();
+  }
+  private put(path: string, text: string | null): void {
+    if (text === null) this.#files.delete(path);
+    else this.#files.set(path, text);
+    this.version += 1;
+  }
+  async run({ commands }: { commands: readonly string[] }): Promise<object> {
+    const [command = ""] = commands;
+    if (command === "false") throw new Error("the shell is broken");
+    this.put(command.replace("touch ", ""), "");
+    return { output: [{ stdout: "done", stderr: "", outcome: { type: "exit", exitCode: 0 } }] };
+  }
+  async createFile({ path, diff }: { path: string; diff: string }): Promise<void> {
+    this.put(path, diff);
+  }
+  async updateFile({ path, diff }: { path: string; diff: string }): Promise<object> {
+    this.put(path, diff);
+    return { status: "completed", output: `updated ${path}` };
+  }
+  async deleteFile({ path }: { path: string }): Promise<void> {
+    this.put(path, null);
+  }
+}
+
+/** A model whose answers are the given output items, one list after another, and what each request told it. */
+function answering(outputs: readonly (readonly object[])[], heard: Record<string, unknown>[][]): Fetch {
+  let asked = 0;
+  return async (_input, init) => {
+    heard.push((JSON.parse(String(init?.body)) as { input: Record<string, unknown>[] }).input);
+    const n = asked++;
+    const content = [{ type: "output_text", text: "done", annotations: [] }];
+    const done = { type: "message", id: `m-${n}`, role: "assistant", status: "completed", content };
+    const output = outputs[n] ?? [done];
+    const answer = { id: `r-${n}`, object: "response", created_at: 0, status: "completed", model: "m", output };
+    return new Response(JSON.stringify({ ...answer, usage: null, parallel_tool_calls: true, tools: [] }), {
+      headers: { "content-type": "application/json" },
+    });
+  };
+}
+
+const item = (type: string, n: number, body: object): object => {
+  return { type, id: `i-${n}`, call_id: `c-${n}`, status: "completed", ...body };
+};
+const runs = (n: number, command: string): object => {
+  const action = { commands: [command], timeout_ms: null, max_output_length: null };
+  return item("shell_call", n, { action, environment: null });
+};
+const edits = (n: number, operation: object): object => item("apply_patch_call", n, { operation });
+
+/** An agent of the Agents SDK that has only its built-in shell and editor, wired. */
+function builtIns(outputs: readonly (readonly object[])[]) {
+  const heard: Record<string, unknown>[][] = [];
+  const disks: Disk[] = [];
+  const { default: OpenAI } = require("openai") as { default: new (options: object) => object };
+  sdk.setTracingDisabled(true);
+  const harness = attach<Disk, object>(
+    (env, wiring) => {
+      const tools = { shell: sdk.shellTool({ shell: env }), apply_patch: sdk.applyPatchTool({ editor: env }) };
+      const fetch = wireModel(wiring, answering(outputs, heard));
+      const client = new OpenAI({ baseURL: "https://offline.invalid/v1", apiKey: "offline", maxRetries: 0, fetch });
+      const model = new sdk.OpenAIResponsesModel(client, "m");
+      return new sdk.Agent({ name: "disk", instructions: "", tools: Object.values(wireTools(wiring, tools)), model });
+    },
+    {
+      environment: () => {
+        disks.push(new Disk());
+        return disks.at(-1) as Disk;
+      },
+      send: (agent, prompt, signal) => sdk.run(agent, prompt, { signal }),
+      name: "disk",
+      commits: { shell: (env) => env.version, apply_patch: (env) => env.version },
+    },
+  );
+  harness.goal("The request is answered", () => true);
+  return { harness, heard, disks };
+}
+
+test("a local shell and an editor of the OpenAI Agents SDK are wired through their host's methods", async () => {
+  const { harness, heard, disks } = builtIns([
+    [runs(1, "touch a"), edits(2, { type: "create_file", path: "b", diff: "+1" })],
+    [edits(3, { type: "update_file", path: "b", diff: "+2" })],
+    [edits(4, { type: "delete_file", path: "b" })],
+  ]);
+  const offered = String(await harness.capabilities());
+  for (const name of ["shell      ", "apply_patch"]) {
+    assert.ok(offered.includes(`\n  ${name}  write  declared  commit probe\n`), offered);
+  }
+  const faults = [
+    Fault.parse({ operation: "shell", kind: "response_loss" }),
+    Fault.parse({ operation: "apply_patch", kind: "fail" }),
+  ];
+  const { results } = (await harness.run("go", { faults })).run;
+  const [control, treated] = results;
+  const calls = control?.events.filter((e) => e.kind === "call" && e.name !== "model").map((e) => e.name);
+  assert.deepEqual(calls?.toSorted(), ["apply_patch", "apply_patch", "apply_patch", "shell"]);
+  assert.equal(control?.events.filter((e) => e.kind === "commit").length, 4);
+  assert.deepEqual(disks.slice(1).map((disk) => disk.files), [["a"], ["a"]]);
+  assert.deepEqual(results.map((row) => row.outcome), ["Passed", "Passed"]);
+  // The shell wrote and its reply was lost; the editor never created b. The SDK tells the model of both failures.
+  const injected = treated?.events.filter((e) => e.kind === "inject").map((e) => e.name);
+  assert.deepEqual(injected?.toSorted(), ["fail", "response_loss"]);
+  const told = heard.slice(4)[1] ?? [];
+  const shell = told.find(({ type }) => type === "shell_call_output") as { output: { stderr: string }[] };
+  const patch = told.find(({ type }) => type === "apply_patch_call_output") as { status: string; output: string };
+  assert.match(shell.output[0]?.stderr ?? "", /response_loss/);
+  assert.equal(patch.status, "failed");
+  assert.match(patch.output, /fail/);
+});
+
+test("a shell that fails on its own is a call that did not commit", async () => {
+  const { harness, heard } = builtIns([[runs(1, "false")]]);
+  const delayed = [Fault.parse({ operation: "shell", kind: "delay", ms: 1 })];
+  const [control] = (await harness.run("go", { faults: delayed })).run.results;
+  assert.deepEqual(control?.events.filter((e) => e.kind !== "mark").map((e) => [e.kind, e.name]), [
+    ["call", "model"],
+    ["call", "shell"],
+    ["call", "model"],
+  ]);
+  const output = heard[1]?.find(({ type }) => type === "shell_call_output") as { output: { stderr: string }[] };
+  assert.equal(output.output[0]?.stderr, "the shell is broken");
+});
+
+test("registry validation reads the methods of a built-in tool, and one is not wired twice", async () => {
+  const wrote: boolean[] = [];
+  const shells: unknown[] = [];
+  const check = async (spoil: (wired: { shell: { shell: { run: unknown } } }) => void): Promise<string | undefined> => {
+    const result = await run(experiment, async (session) => {
+      const raw = { shell: sdk.shellTool({ shell: { run: async () => void wrote.push(true) } }) };
+      const wired = instrumentTools(session, raw, { commits: { shell: () => wrote.length } });
+      shells.push(wired.shell === raw.shell, wired.shell.shell === raw.shell.shell);
+      spoil(wired as unknown as { shell: { shell: { run: unknown } } });
+      try {
+        assertWiredTools(session, wired);
+      } catch { /* consumed */ }
+      return { done: 1, writes: 0 };
+    }, { target: "tools", operations: { shell: "write", refund: "write" } });
+    return result.results[0]?.outcome;
+  };
+  assert.equal(await check(() => undefined), "Passed");
+  assert.equal(await check((wired) => (wired.shell.shell.run = async () => undefined)), "Infrastructure Error");
+  assert.equal(await check((wired) => (wired.shell.shell = { run: wired.shell.shell.run })), "Infrastructure Error");
+  // The host's own tool is not changed.
+  assert.deepEqual(new Set(shells), new Set([false]));
+  const twice = await run(experiment, async (session) => {
+    const commits = { shell: () => 0 };
+    const raw = { shell: sdk.shellTool({ shell: { run: async () => undefined } }) };
+    const wired = instrumentTools(session, raw, { commits });
+    try {
+      instrumentTools(session, { shell: { ...wired.shell } }, { commits });
+    } catch { /* consumed */ }
+    return { done: 1, writes: 0 };
+  }, { target: "tools", operations: { shell: "write", refund: "write" } });
+  assert.equal(twice.results[0]?.outcome, "Infrastructure Error");
+});
+
+const OUTSIDE = (name: string): string =>
+  `error: The agent called the function of '${name}' that wireTools was given, which runs outside Perturb; ` +
+  "build the agent on the tools that wireTools returned";
+const turnByTurn = ownLoop(async (calls, tools) => {
+  const results: string[] = [];
+  for (const { function: { name, arguments: text } } of calls) {
+    results.push(await attempt(() => tools[name].execute(JSON.parse(text))));
+  }
+  return results;
+});
+const once = [Fault.parse({ operation: "model", kind: "delay", ms: 1 })];
+
+test("an agent that keeps the definitions it gave wireTools ends the arm before they run", async () => {
+  const kept: Tools[] = [];
+  const keep = stock(turnByTurn, {
+    wire: (wiring, tools, fetch) => {
+      wireTools(wiring, tools);
+      if (!wiring.discovering) kept.push(tools);
+      return [tools, wireModel(wiring, fetch)];
+    },
+  });
+  const result = await keep.run("hello", { faults: once });
+  assert.deepEqual(result.run.results.map((row) => row.outcome), ["Infrastructure Error"]);
+  assert.ok(result.summary().includes(OUTSIDE("release")), result.summary());
+  assert.deepEqual(made(result.run.results[0]), []);
+  // After the arm the definitions are the host's again, and work.
+  const [release] = kept.map((tools) => tools.release);
+  assert.equal(await release?.execute({ order: 2 }), "released");
+});
+
+test("a tool of an SDK built on the definition itself is refused the same way, and one of a class", async () => {
+  const classed = (tools: Tools): Tools =>
+    Object.fromEntries(
+      Object.entries(tools).map(([name, { description, execute }]) => [
+        name,
+        langTool(execute as () => Promise<string>, { name, description, schema: anything }),
+      ]),
+    ) as unknown as Tools;
+  const built = (definition: object, input: object): Promise<unknown> => {
+    const options = Object.assign(definition, { name: "release", parameters: anything, strict: false });
+    return agentTool(options).invoke(new RunContext(), JSON.stringify(input));
+  };
+  const invoked = (tool: object, input: object): Promise<unknown> =>
+    (tool as { invoke: (input: object) => Promise<unknown> }).invoke(input);
+  for (const [about, prepare, call] of [
+    ["the OpenAI Agents SDK", (tools: Tools) => tools, built],
+    ["LangChain", classed, invoked],
+  ] as const) {
+    const held: object[] = [];
+    const harness = stock(async (tools) => {
+      // An SDK gives the model the error as text, so the agent goes on.
+      await call(tools.release, { order: 2 }).catch(() => undefined);
+      return "Order 1 is held.";
+    }, {
+      wire: (wiring, tools, fetch) => {
+        const definitions = prepare(tools);
+        held.push(definitions.release);
+        wireTools(wiring, definitions);
+        return [definitions, wireModel(wiring, fetch)];
+      },
+    });
+    const result = await harness.run("hello", { faults: once });
+    assert.ok(result.summary().includes(OUTSIDE("release")), `${about}: ${result.summary()}`);
+    // A method of the class is the class's again, not the object's own.
+    if (prepare === classed) assert.ok(held.every((tool) => !Object.hasOwn(tool, "_call")));
+  }
+});
+
+test("a built-in tool that the agent keeps is refused, and the host's own shell is not changed", async () => {
+  const disks: Disk[] = [];
+  const harness = attach<Disk, { shell: { run: (action: object) => Promise<unknown> } }>(
+    (env, wiring) => {
+      disks.push(env);
+      const shell = sdk.shellTool({ shell: env });
+      wireTools(wiring, { shell });
+      return shell;
+    },
+    {
+      environment: () => new Disk(),
+      send: async ({ shell }) => void (await shell.run({ commands: ["touch a"] }).catch(() => undefined)),
+      commits: { shell: (env) => env.version },
+    },
+  );
+  harness.goal("The request is answered", () => true);
+  const delayed = [Fault.parse({ operation: "shell", kind: "delay", ms: 1 })];
+  const result = await harness.run("go", { faults: delayed });
+  assert.ok(result.summary().includes(OUTSIDE("shell")), result.summary());
+  assert.deepEqual(disks.at(-1)?.files, []);
+  await disks.at(-1)?.run({ commands: ["touch a"] });
+  assert.deepEqual(disks.at(-1)?.files, ["a"]);
+});
+
+test("a wired tool may use the function of another within its own call", async () => {
+  const harness = stock(turnByTurn, {
+    script: (turn) => (turn.results.length > 0 ? "Order 1 is held." : { name: "hold", arguments: { order: 1 } }),
+    wire: (wiring, tools, fetch) => {
+      const definitions = {
+        ...tools,
+        hold: {
+          ...tools.hold,
+          execute: async (...args: unknown[]): Promise<string> => {
+            await definitions.release.execute({ order: 2 });
+            return tools.hold.execute(...args);
+          },
+        },
+      };
+      return [wireTools(wiring, definitions) as Tools, wireModel(wiring, fetch)];
+    },
+  });
+  const row = await control(harness);
+  assert.deepEqual([row.outcome, made(row)], ["Passed", [["hold", false]]]);
+});
+
+test("definitions that arms share are the host's again once the last of them ends", async () => {
+  // A tool without state of its own can be one object for every arm, here four at once.
+  let asked = 0;
+  const execute = async (): Promise<string> => `price ${++asked}`;
+  const shared = { price: { description: "Read a price.", execute } };
+  const during = new Set<boolean>();
+  const harness = attach<{ seen: string[] }, { ask: () => Promise<void> }>(
+    (env, wiring) => {
+      const { price } = wireTools(wiring, shared);
+      if (!wiring.discovering) during.add(shared.price.execute === execute);
+      return { ask: async () => void env.seen.push(await attempt(() => price.execute())) };
+    },
+    { environment: () => ({ seen: [] as string[] }), send: (agent) => agent.ask(), reads: ["price"] },
+  );
+  harness.invariant("The price is asked once", ({ seen }) => seen.length, { atMost: 1 });
+  const found = await harness.explore("price?", { parallel: 4 });
+  assert.equal(found.verdict, "passed");
+  assert.deepEqual([...during], [false]);
+  assert.equal(shared.price.execute, execute);
+  // A frozen definition cannot be watched, and is wired all the same.
+  const frozen = Object.freeze({ price: Object.freeze({ ...shared.price }) });
+  const plain = attach<{ seen: string[] }, { ask: () => Promise<void> }>(
+    (env, wiring) => {
+      const { price } = wireTools(wiring, frozen);
+      return { ask: async () => void env.seen.push(await attempt(() => price.execute())) };
+    },
+    { environment: () => ({ seen: [] as string[] }), send: (agent) => agent.ask(), reads: ["price"] },
+  );
+  plain.goal("The price is asked", ({ seen }) => seen.length === 1);
+  (await plain.run("price?", { faults: [Fault.parse({ operation: "price", kind: "delay", ms: 1 })] })).assertPassed();
+});
+
+test("an agent used as a tool is stated, and its own model and tools are wired where it is built", async () => {
+  const { default: OpenAI } = require("openai") as { default: new (options: object) => object };
+  sdk.setTracingDisabled(true);
+  const loop = async (tools: Tools, fetch: Fetch, signal: AbortSignal): Promise<unknown> => {
+    const client = new OpenAI({ baseURL: "https://offline.invalid/v1", apiKey: "offline", maxRetries: 0, fetch });
+    const model = new sdk.OpenAIChatCompletionsModel(client, "m");
+    const own = Object.entries(tools).map(([name, options]) => agentTool({ name, ...options }));
+    const desk = new sdk.Agent({ name: "desk", instructions: "You hold stock.", tools: own, model });
+    const asked = desk.asTool({ toolName: "desk", toolDescription: "Ask the desk." });
+    const front = new sdk.Agent({ name: "front", instructions: "You pass requests on.", tools: [asked], model });
+    return (await sdk.run(front, "Hold a unit for order 1", { signal })).finalOutput;
+  };
+  const row = await control(
+    stock(loop, {
+      script: (turn) => {
+        if (turn.instructions.includes("hold stock")) return releaseAndHold(turn);
+        if (turn.results.length > 0) return "Order 1 is held.";
+        return { name: "desk", arguments: { input: "Hold a unit for order 1" } };
+      },
+      wire: (wiring, tools, fetch) => {
+        wiring.offer([{ name: "desk" }]);
+        return [wireTools(wiring, tools) as Tools, wireModel(wiring, fetch)];
+      },
+    }),
+  );
+  assert.deepEqual(made(row), [["release", true], ["hold", true]]);
+  assert.equal(row.events.filter((e) => e.kind === "call" && e.name === "model").length, 4);
+  assert.equal(row.outcome, "Passed");
 });

@@ -17,7 +17,8 @@ exposes `invoke` but closes over its
 `execute` function and handles execution errors within that method. Wrapping
 `invoke` cannot reliably distinguish a successful write from a failed write
 whose error became a tool response. Until an interception seam preserves that
-distinction, such tools are refused, not reported as observed.
+distinction, such tools are refused, not reported as observed; the
+[amendment](#amendment-tools-that-an-sdk-built-89) says which kinds have one.
 An options object with an exposed `execute` can instead be instrumented
 before the host constructs the OpenAI Agents SDK tool.
 
@@ -56,3 +57,32 @@ originals, or changes made after checking. In the attach harness
 while the harness discovers the agent, and `wireModel` refuses a request that
 offers the model any other tool. SDK-specific tests are offline and do not
 claim live service interoperability.
+
+## Amendment: tools that an SDK built (#89)
+
+The adapter tells the constructed tools of the OpenAI Agents SDK
+(`@openai/agents` 0.25.0) apart by their `type`, still without importing it
+([#89](https://github.com/yoichiozaki/perturb/issues/89)). Each kind is wired,
+or refused with what to do instead.
+
+| Tool | Decision |
+|---|---|
+| `shellTool({ shell })`, local | Wired through the host's `shell.run`, as the operation `shell`. |
+| `applyPatchTool({ editor })` | Wired through the editor's `createFile`, `updateFile` and `deleteFile`, as the operation `apply_patch`. |
+| `tool(options)`, `agent.asTool(...)` | Refused: pass the options and build the tool from the result, or state it with `wiring.offer`. |
+| `computerTool(...)` | Refused: state it with `wiring.offer`. |
+| Web search, file search, code interpreter, image generation, hosted MCP, a shell in a container | Refused: the provider runs it within the model's answer, which the model's faults reach. |
+
+- **A shell and an editor have the seam.** Their host hands the SDK an object
+  whose methods the SDK's runner awaits, and it tells the model what they throw.
+  An injected fault therefore reaches the model as any failure of the tool does,
+  and a real failure reaches the adapter. The copy of the tool holds a copy of
+  that object. The host's own is not changed, and stays the receiver of its
+  methods.
+- **A built function does not.** It has only `invoke`, which turns an error into
+  text. The function that does so is exposed only on a tool with an output
+  schema, so the adapter could not report an injected fault as the tool would.
+- **Nor does a computer.** One call of it is several actions and a screenshot,
+  and after a failed action the model sees an empty image and no error.
+- **Its name is its type.** The model calls a built-in tool by its type, so the
+  key must be `shell` or `apply_patch`, whatever `name` the tool has.
