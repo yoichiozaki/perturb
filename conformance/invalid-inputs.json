@@ -1,0 +1,70 @@
+{
+  "description": "The invalid-input matrix of #95. Each case edits a file that the command line wrote from a base definition and gives it to every reader of its kind. Each reader exits 2 with one line on stderr that starts 'perturb: ', prints nothing on stdout and creates no output folder; the unedited base passes every reader with another exit code, which is the negative control. Edits apply in order: the structural ones (set, swap, repeat, wrap) to the parsed base, which is then written as compact JSON without escaping non-ASCII characters, and then the textual ones to those bytes: text replaces the first occurrence of a string, bytes the first occurrence of a hexadecimal byte string, append adds bytes at the end and whole replaces the file. A structural edit must change the document and a textual one must find its text, so no case can pass unedited. Placeholders: {input} is the edited file, {out} a folder that does not exist, and {NAME} the file of base NAME.",
+  "bases": {
+    "run": {"args": ["run", "experiments/stock/hold.json", "--variant", "broken", "--out", "{out}"], "exit": 1, "file": "run.json"},
+    "v1": {"args": ["run", "experiments/refund.json", "--out", "{out}"], "exit": 0, "file": "run.json"},
+    "search": {"args": ["explore", "experiments/stock/hold.json", "--depth", "1", "--budget", "6", "--out", "{out}"], "exit": 3, "file": "explore.json"},
+    "semantic": {"args": ["semantic", "run", "experiments/semantic/refund.json", "--out", "{out}"], "exit": 0, "file": "run.json"}
+  },
+  "readers": {
+    "run": [
+      ["replay", "{input}"],
+      ["report", "{input}", "--out", "{out}"],
+      ["compare", "{run}", "{input}", "--out", "{out}"],
+      ["pool", "{input}", "--out", "{out}"]
+    ],
+    "v1": [
+      ["replay", "{input}"],
+      ["report", "{input}", "--out", "{out}"],
+      ["compare", "{v1}", "{input}", "--out", "{out}"],
+      ["pool", "{input}", "--out", "{out}"]
+    ],
+    "search": [
+      ["verify-search", "{input}"],
+      ["compare-search", "{search}", "{input}", "--out", "{out}"]
+    ],
+    "semantic": [
+      ["semantic", "verify", "{input}"]
+    ]
+  },
+  "cases": [
+    {"name": "null-event", "base": "run", "why": "An event entry is null.", "edits": [{"set": "/results/0/events/0", "value": null}]},
+    {"name": "null-row", "base": "run", "why": "A result row is null.", "edits": [{"set": "/results/0", "value": null}]},
+    {"name": "results-object", "base": "run", "why": "The results are an object, not an array.", "edits": [{"set": "/results", "value": {}}]},
+    {"name": "event-kind-number", "base": "run", "why": "An event kind is a number.", "edits": [{"set": "/results/0/events/0/kind", "value": 5}]},
+    {"name": "trial-string", "base": "run", "why": "A trial number is a string.", "edits": [{"set": "/results/0/trial", "value": "1"}]},
+    {"name": "trial-fraction", "base": "run", "why": "A trial number has a fraction.", "edits": [{"text": ["\"trial\":1,", "\"trial\":1.5,"]}]},
+    {"name": "top-level-array", "base": "run", "why": "The record is inside an array.", "edits": [{"wrap": "array"}]},
+    {"name": "mixed-versions", "base": "run", "why": "The design states another contract version than the record.", "edits": [{"set": "/design/apiVersion", "value": "perturb.dev/v1"}]},
+    {"name": "decision-order", "base": "run", "why": "Two decisions of a row are swapped: each belongs to the other check.", "edits": [{"swap": ["/results/1/decisions/0", "/results/1/decisions/1"]}]},
+    {"name": "too-many-decisions", "base": "run", "why": "A row holds 34 decisions, more than 32.", "edits": [{"repeat": "/results/0/decisions", "times": 17}]},
+    {"name": "large-trial", "base": "run", "why": "A trial number is 2^64.", "edits": [{"text": ["\"trial\":1,", "\"trial\":18446744073709551616,"]}]},
+    {"name": "large-sequence", "base": "run", "why": "An event's sequence number is 10^29.", "edits": [{"text": ["\"seq\":1,", "\"seq\":100000000000000000000000000000,"]}]},
+    {"name": "impossible-outcome", "base": "run", "why": "An outcome that no arm has.", "edits": [{"set": "/results/0/outcome", "value": "Exploded"}]},
+    {"name": "impossible-arm", "base": "run", "why": "An arm that no trial has.", "edits": [{"set": "/results/0/arm", "value": "baseline"}]},
+    {"name": "impossible-verdict", "base": "run", "why": "A verdict that no run has.", "edits": [{"set": "/verdict", "value": "regressed"}]},
+    {"name": "byte-order-mark", "base": "run", "why": "The file starts with a UTF-8 byte order mark.", "edits": [{"bytes": ["7b", "efbbbf7b"]}]},
+    {"name": "invalid-utf8", "base": "run", "why": "A string holds the byte 0xFF, which is not UTF-8.", "edits": [{"bytes": ["226167656e74223a226167656e7422", "226167656e74223a226167ff656e7422"]}]},
+    {"name": "duplicate-key", "base": "run", "why": "The record states apiVersion twice.", "edits": [{"text": ["{\"apiVersion\":", "{\"apiVersion\":\"perturb.dev/v1\",\"apiVersion\":"]}]},
+    {"name": "not-a-number", "base": "run", "why": "A trial number is NaN, which JSON does not have.", "edits": [{"text": ["\"trial\":1,", "\"trial\":NaN,"]}]},
+    {"name": "trailing-bytes", "base": "run", "why": "Text follows the record.", "edits": [{"append": "2078"}]},
+    {"name": "empty", "base": "run", "why": "The file is empty.", "edits": [{"whole": ""}]},
+    {"name": "v1-null-event", "base": "v1", "why": "An event entry of a v1 record is null.", "edits": [{"set": "/results/0/events/0", "value": null}]},
+    {"name": "v1-large-trial", "base": "v1", "why": "A trial number of a v1 record is 2^64.", "edits": [{"text": ["\"trial\":1,", "\"trial\":18446744073709551616,"]}]},
+    {
+      "name": "mixed-records", "base": "run", "why": "A v1 record compared or pooled with a v3alpha1 record.", "edits": [],
+      "readers": [["compare", "{v1}", "{input}", "--out", "{out}"], ["pool", "{v1}", "{input}", "--out", "{out}"]]
+    },
+    {"name": "search-null-candidate", "base": "search", "why": "A candidate is null.", "edits": [{"set": "/candidates/0", "value": null}]},
+    {"name": "search-candidates-object", "base": "search", "why": "The candidates are an object, not an array.", "edits": [{"set": "/candidates", "value": {}}]},
+    {"name": "search-depth-string", "base": "search", "why": "The depth is a string.", "edits": [{"set": "/depth", "value": "1"}]},
+    {"name": "search-large-budget", "base": "search", "why": "The budget is 2^64.", "edits": [{"text": ["\"budget\":6,", "\"budget\":18446744073709551616,"]}]},
+    {"name": "search-mixed-versions", "base": "search", "why": "The design states another contract version than the search.", "edits": [{"set": "/design/apiVersion", "value": "perturb.dev/v1"}]},
+    {"name": "search-impossible-verdict", "base": "search", "why": "A candidate verdict that no candidate has.", "edits": [{"set": "/candidates/0/verdict", "value": "improved"}]},
+    {"name": "search-byte-order-mark", "base": "search", "why": "The file starts with a UTF-8 byte order mark.", "edits": [{"bytes": ["7b", "efbbbf7b"]}]},
+    {"name": "search-duplicate-key", "base": "search", "why": "The search states apiVersion twice.", "edits": [{"text": ["{\"apiVersion\":", "{\"apiVersion\":\"perturb.dev/v1\",\"apiVersion\":"]}]},
+    {"name": "semantic-null-results", "base": "semantic", "why": "A semantic run's results are null.", "edits": [{"set": "/results", "value": null}]},
+    {"name": "semantic-impossible-verdict", "base": "semantic", "why": "A semantic verdict that no run has.", "edits": [{"set": "/verdict", "value": "regressed"}]},
+    {"name": "semantic-mixed-versions", "base": "semantic", "why": "A semantic design that states another contract version.", "edits": [{"set": "/design/apiVersion", "value": "perturb.dev/v3alpha1"}]}
+  ]
+}

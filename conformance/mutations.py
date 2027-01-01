@@ -210,6 +210,7 @@ ORACLE = "|".join(
         "EncodingTests",
         "SarifTests",
         "MigrationTests",
+        "InvalidInputTests",
     )
 )
 
@@ -1691,6 +1692,26 @@ def check():
             "",
         ),
         ("cli.py", '            claim(args.out, "exploration")\n', ""),
+        # A reader refuses an invalid input before it writes anything: the
+        # matrix of conformance/invalid-inputs.json (#95).
+        (
+            "cli.py",
+            '            claim(args.out, "pool")\n',
+            '            claim(args.out, "pool")\n'
+            "            args.out.mkdir(parents=True, exist_ok=True)\n",
+        ),
+        (
+            "cli.py",
+            '            claim(args.out, "comparison")\n',
+            '            claim(args.out, "comparison")\n'
+            "            args.out.mkdir(parents=True, exist_ok=True)\n",
+        ),
+        (
+            "cli.py",
+            '            if args.command != "replay":\n                claim(args.out, "report")\n',
+            '            if args.command != "replay":\n                claim(args.out, "report")\n'
+            "                args.out.mkdir(parents=True, exist_ok=True)\n",
+        ),
         (
             "cli.py",
             '    if args.action in ("run", "explore"):\n        claim(args.out, "semantic")\n',
@@ -6811,6 +6832,26 @@ def check_dotnet():
             '            if (writing) Reports.Claim(directory, "semantic");\n',
             "",
         ),
+        # A reader refuses an invalid input before it writes anything: the
+        # matrix of conformance/invalid-inputs.json (#95).
+        (
+            "../Perturb.Cli/Program.cs",
+            '            Reports.Claim(directory, "pool");\n',
+            '            Reports.Claim(directory, "pool");\n'
+            "            Directory.CreateDirectory(directory);\n",
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            '            Reports.Claim(directory, "comparison");\n',
+            '            Reports.Claim(directory, "comparison");\n'
+            "            Directory.CreateDirectory(directory);\n",
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            'if (command != "run" || !options.DryRun) Reports.Claim(directory, "report");\n',
+            'if (command != "run" || !options.DryRun) Reports.Claim(directory, "report");\n'
+            '            if (command is "report" or "compare") Directory.CreateDirectory(directory);\n',
+        ),
         (
             "../Perturb.Cli/Program.cs",
             "if (name.Length > 13 && name[8..^5].All(char.IsAsciiDigit)) obsolete.Add(name);",
@@ -11788,6 +11829,24 @@ TYPESCRIPT = [
         "cli.ts",
         '      if (action === "run" || action === "explore") claim(options.out ?? "perturb-out", "semantic");\n',
         "",
+    ),
+    # A reader refuses an invalid input before it writes anything: the matrix
+    # of conformance/invalid-inputs.json (#95).
+    (
+        "cli.ts",
+        '      claim(out, "pool");\n',
+        '      claim(out, "pool");\n      mkdirSync(out, { recursive: true });\n',
+    ),
+    (
+        "cli.ts",
+        '      claim(out, "comparison");\n',
+        '      claim(out, "comparison");\n      mkdirSync(out, { recursive: true });\n',
+    ),
+    (
+        "cli.ts",
+        '      if (command !== "replay") claim(args.out ?? "perturb-out", "report");\n',
+        '      if (command !== "replay") claim(args.out ?? "perturb-out", "report");\n'
+        '      if (command !== "replay") mkdirSync(args.out ?? "perturb-out", { recursive: true });\n',
     ),
     (
         "report.ts",

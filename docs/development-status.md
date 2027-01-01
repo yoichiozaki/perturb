@@ -2050,8 +2050,35 @@ How it is tested:
 No writer or reader changed, so there are no mutation controls: the conditions' own control is that removal test.
 
 The XML declaration item was already resolved (the issue comment says why). Remaining for #95:
-- the invalid-input matrix per reader, after the v3 freeze gives it a corpus;
+- the invalid-input matrix per reader, after the v3 freeze gives it a corpus (done in slice 3 below, on today's formats);
 - the enumerated checks of the records beyond JSON Schema.
+
+### The invalid-input matrix (#95, slice 3)
+
+`conformance/invalid-inputs.json` gives 35 edits of four files that the command line writes to every reader of their kind:
+- a broken v3alpha1 run of `experiments/stock/hold.json` and a v1 run of `experiments/refund.json`, read by `replay`, `report`, `compare` and `pool`;
+- a depth-1 search of `experiments/stock/hold.json`, read by `verify-search` and `compare-search`;
+- a semantic run of `experiments/semantic/refund.json`, read by `semantic verify`.
+
+An edit is structural (`set`, `swap`, `repeat`, `wrap`) or textual (`text`, `bytes`, `append`, `whole`). A structural edit must change the document and a textual one must find its text, so no case passes unedited.
+
+Decisions:
+- The issue's "impossible change categories" became impossible outcome, arm and verdict values, the categories that a record and a search state. Its "wrong decision order" became two decisions that differ, swapped. An early probe swapped two identical decisions, which changed no byte, and that is why edits must now change the document.
+- Each reader must exit 2, write one line on standard error that starts `perturb: `, print nothing on standard output and create no output folder. The message is not compared: C# words some refusals differently ("Check the experiment schema and target capabilities", or a System.Text.Json converter's message), and messages are not contract.
+- The matrix runs on today's v1 and v3alpha1 files rather than waiting for the v3 freeze (#96). A frozen corpus adds bases, not cases.
+
+Before this slice, a probe ran every case against the three command lines, and all three already refused each one: exit 2, empty standard output, no folder. No reader changed. The matrix now pins that behaviour:
+- `python/tests/test_invalid_inputs.py`, `dotnet/Perturb.Tests/InvalidInputTests.cs` and `typescript/test/invalid.test.ts` write the bases with their own command line and run 40 tests each: 35 cases, four unedited bases and a self-test of the edits.
+- The unedited base passes every reader with exit 0, 1 or 3, the negative control.
+- `verify_invalid_inputs` in `conformance/compare.py` gives the edits of the Python command line's files to the three command lines: 339 refusals and 33 unedited runs, in 83 s locally with four workers. The unedited runs must end with the same exit code in the three.
+
+Nine mutation controls, three in each runtime, create the output folder after the pool, comparison or report claim, before the input is read; run by hand, each fails the new suite (Python 1 failed with `-x`, C# 24, 8 and 24 of 40, TypeScript 24, 8 and 24 of 40). `InvalidInputTests` joins the C# `ORACLE`. The TypeScript controls are caught in the second wave, because `cli.ts`'s first wave does not hold the `invalid` suite.
+
+The TypeScript suite runs the command line in its own process: each case imports `dist/src/cli.js` under a new query string, which runs `main` once, with `process.argv`, the working folder and the string writes to standard output and error swapped for the call. Spawning a process per reader took 27 s alone here, and in the quick gate's parallel `npm test` it passed the 60-second limit per file and pushed `cli.test.js` past it too. In its own process the suite takes 4 s, and the three mutants still fail 24, 8 and 24 of its 40 tests. `conformance/compare.py` still spawns the TypeScript command line for every case.
+
+Alongside: pull request #104's Windows `adapter-mutations` baseline failed `test_proposal_rejected[chat]` with an `IndexError`. Its run with a 250 ms deadline expects the treatment, which waits forever, to end at the deadline, but on the loaded runner the control passed 250 ms first, so the run stopped after the control and had no treatment row. The deadline is now 2,000 ms, and the test first requires two rows, naming their issues. The test passes in 16 s for both APIs.
+
+Remaining for #95: the enumerated checks of the records beyond JSON Schema, and the v3 corpus of #96 as more bases.
 
 ### Progress on the 2.0 issues
 Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, [#48](https://github.com/yoichiozaki/perturb/issues/48) in `ba7f9bb`, [#56](https://github.com/yoichiozaki/perturb/issues/56) in `768c022`, [#55](https://github.com/yoichiozaki/perturb/issues/55) in `fd438d7`, [#57](https://github.com/yoichiozaki/perturb/issues/57) in `057560e`, [#58](https://github.com/yoichiozaki/perturb/issues/58) in `66f485d`, [#59](https://github.com/yoichiozaki/perturb/issues/59) in `5d91009`, [#61](https://github.com/yoichiozaki/perturb/issues/61) in `3383737`, [#62](https://github.com/yoichiozaki/perturb/issues/62) in `ebe3815`, [#63](https://github.com/yoichiozaki/perturb/issues/63) in `a7bf7a3`, [#65](https://github.com/yoichiozaki/perturb/issues/65) in `f8b377e`, [#66](https://github.com/yoichiozaki/perturb/issues/66) in `caeb190`, [#67](https://github.com/yoichiozaki/perturb/issues/67) in `3eac927`, [#68](https://github.com/yoichiozaki/perturb/issues/68) in `a356814`, [#69](https://github.com/yoichiozaki/perturb/issues/69) in `98d0732`, [#71](https://github.com/yoichiozaki/perturb/issues/71) in `ce32160`, the delegated [#92](https://github.com/yoichiozaki/perturb/issues/92) in `dd36914` (pull request #99), the delegated [#64](https://github.com/yoichiozaki/perturb/issues/64) in `cf73ca3` (pull request #101) and the delegated [#60](https://github.com/yoichiozaki/perturb/issues/60) in `5385920` (pull request #98), the delegated [#70](https://github.com/yoichiozaki/perturb/issues/70) in `578f445` (pull request #100; its six C# mutation controls were caught by hand after the merge, and `Check.Arm` from #72 passes through the factory because nulls are not written).

@@ -495,13 +495,16 @@ def test_proposal_rejected(api):
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 10)
         for profile in (False, True):
+            # The treatment waits forever, so any bound ends it; the control
+            # must finish inside it, on a loaded runner too.
             run, _, _ = await proposal_run(
                 api,
                 "fixed",
                 waiting=asyncio.Event(),
-                plan=replace(SWAP, deadline_ms=250),
+                plan=replace(SWAP, deadline_ms=2000),
                 profile=profile,
             )
+            assert len(run.results) == 2, [r.issues for r in run.results]
             assert run.results[1].issues == ("deadline",)
 
     asyncio.run(check())
