@@ -327,8 +327,8 @@ test("shifted late faults with different calls are not moved", async () => {
   assert.equal(change.new.length, 1);
 });
 
-test("the shared moved-finding vector agrees with compareSearches", async () => {
-  const fixture = JSON.parse(readFileSync(join(ROOT, "conformance/moved-findings.json"), "utf8")) as {
+test("the shared moved-finding vectors agree with compareSearches", async () => {
+  type Group = {
     searches: Record<
       string,
       {
@@ -338,9 +338,12 @@ test("the shared moved-finding vector agrees with compareSearches", async () => 
             operation: string;
             kind: string;
             agent: string;
-            invocation: number;
+            invocation?: number;
+            start?: number;
+            limit?: number;
             ms?: number;
             value?: string;
+            calls?: number;
           }[];
           issues: readonly string[];
         }[];
@@ -350,16 +353,19 @@ test("the shared moved-finding vector agrees with compareSearches", async () => 
       name: string;
       before: string;
       after: string;
+      verdict: string;
       counts: Record<string, number>;
-      moved: readonly SearchChange[];
+      moved: readonly { faults: unknown }[];
     }[];
   };
-  const vector = fixture.comparisons.find((item) => item.name === "harmless-shift");
-  assert.ok(vector);
+  const fixture = JSON.parse(readFileSync(join(ROOT, "conformance/moved-findings.json"), "utf8")) as Group & {
+    multi_fault: Group;
+    in_memory: Group;
+  };
   const base = await search("broken");
   const source = base.candidates.find((c) => c.verdict === "violation");
   assert.ok(source);
-  const create = (item: (typeof fixture.searches)[string]["findings"][number]): Candidate =>
+  const create = (item: Group["searches"][string]["findings"][number]): Candidate =>
     candidate(
       source,
       item.faults.map(
@@ -369,45 +375,61 @@ test("the shared moved-finding vector agrees with compareSearches", async () => 
             fault.kind,
             fault.agent,
             null,
-            fault.invocation,
+            fault.invocation ?? null,
             10000,
-            1,
+            fault.start ?? 1,
             256,
-            1,
+            fault.limit ?? 1,
             fault.ms ?? null,
             fault.value ?? null,
+            null,
+            null,
+            fault.calls ?? null,
           ),
       ),
       "violation",
       item.issues,
     );
-  const earlier = fixture.searches[vector.before];
-  const later = fixture.searches[vector.after];
-  assert.ok(earlier && later);
-  const before = controlled(
-    base,
-    [create(earlier.findings[0] as (typeof earlier.findings)[number])],
-    earlier.control.map(({ operation, agent }) => [operation, agent] as const),
-  );
-  const after = controlled(
-    before,
-    [create(later.findings[0] as (typeof later.findings)[number])],
-    later.control.map(({ operation, agent }) => [operation, agent] as const),
-  );
-  const change = compareSearches(before, after);
-  assert.deepEqual(change.moved, vector.moved);
-  assert.deepEqual(
-    {
-      new: change.new.length,
-      persisting: change.persisting.length,
-      moved: change.moved.length,
-      masked: change.masked.length,
-      unsearched: change.unsearched.length,
-      fixed: change.fixed.length,
-      unresolved: change.unresolved.length,
-    },
-    vector.counts,
-  );
+  const build = (group: Group, name: string): Exploration => {
+    const stated = group.searches[name];
+    assert.ok(stated, name);
+    return controlled(
+      base,
+      stated.findings.map(create),
+      stated.control.map(({ operation, agent }) => [operation, agent] as const),
+    );
+  };
+  let compared = 0;
+  for (const group of [fixture, fixture.multi_fault, fixture.in_memory]) {
+    for (const vector of group.comparisons) {
+      const change = compareSearches(build(group, vector.before), build(group, vector.after));
+      assert.equal(change.verdict, vector.verdict, vector.name);
+      assert.deepEqual(
+        {
+          new: change.new.length,
+          persisting: change.persisting.length,
+          moved: change.moved.length,
+          masked: change.masked.length,
+          unsearched: change.unsearched.length,
+          fixed: change.fixed.length,
+          unresolved: change.unresolved.length,
+        },
+        vector.counts,
+        vector.name,
+      );
+      assert.deepEqual(
+        change.moved.map((item) => item.faults),
+        vector.moved.map((item) => item.faults),
+        vector.name,
+      );
+      compared += 1;
+    }
+  }
+  assert.equal(compared, 15);
+  const harmless = fixture.comparisons.find((item) => item.name === "harmless-shift");
+  assert.ok(harmless);
+  const change = compareSearches(build(fixture, harmless.before), build(fixture, harmless.after));
+  assert.deepEqual(change.moved, harmless.moved);
 });
 
 test("a defect in both the added and shifted call remains new beside the old identity", async () => {

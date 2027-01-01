@@ -361,6 +361,13 @@ def check():
             "later_n in claimed_later",
             "later_n in ()",
         ),
+        # A moved fault keeps all but its invocation, and a later finding the
+        # earlier search also had is never a move target (#87).
+        ("reporting.py", "fault.kind,\n        fault.agent", "fault.agent"),
+        ("reporting.py", "fault.ms or 0,", ""),
+        ("reporting.py", 'fault.value or "",', ""),
+        ("reporting.py", "fault.calls or 0,", ""),
+        ("reporting.py", "or later_key in exact_finding_keys", "or False"),
         (
             "semantic_search.py",
             'json.dumps(r, separators=(",", ":")).encode()',
@@ -4950,6 +4957,27 @@ def check_dotnet():
             "if (claimedLater.Contains(later.Finding)",
             "if (claimedLater.Contains(-later.Finding)",
         ),
+        (
+            "SearchComparison.cs",
+            "new FaultIdentity(fault.Operation, fault.Kind, fault.Agent, fault.Ms, fault.Value, fault.Calls)",
+            'new FaultIdentity(fault.Operation, "", fault.Agent, fault.Ms, fault.Value, fault.Calls)',
+        ),
+        (
+            "SearchComparison.cs",
+            "new FaultIdentity(fault.Operation, fault.Kind, fault.Agent, fault.Ms, fault.Value, fault.Calls)",
+            "new FaultIdentity(fault.Operation, fault.Kind, fault.Agent, null, fault.Value, fault.Calls)",
+        ),
+        (
+            "SearchComparison.cs",
+            "new FaultIdentity(fault.Operation, fault.Kind, fault.Agent, fault.Ms, fault.Value, fault.Calls)",
+            "new FaultIdentity(fault.Operation, fault.Kind, fault.Agent, fault.Ms, null, fault.Calls)",
+        ),
+        (
+            "SearchComparison.cs",
+            "new FaultIdentity(fault.Operation, fault.Kind, fault.Agent, fault.Ms, fault.Value, fault.Calls)",
+            "new FaultIdentity(fault.Operation, fault.Kind, fault.Agent, fault.Ms, fault.Value, null)",
+        ),
+        ("SearchComparison.cs", "claimedLater.Add(n);", ""),
         ("Experiment.cs", "Facts: facts,", "Facts: null,"),
         ("Experiment.cs", "Profile: profile,", "Profile: null,"),
         ("Experiment.cs", "Sampling: sampling,", "Sampling: null,"),
@@ -8153,6 +8181,31 @@ TYPESCRIPT = [
         "report.ts",
         "claimedLater.has(later.index) ||",
         "claimedLater.has(-later.index - 1) ||",
+    ),
+    (
+        "report.ts",
+        "JSON.stringify([fault.operation, fault.kind, fault.agent, fault.ms, fault.value, fault.calls])",
+        "JSON.stringify([fault.operation, fault.agent, fault.ms, fault.value, fault.calls])",
+    ),
+    (
+        "report.ts",
+        "JSON.stringify([fault.operation, fault.kind, fault.agent, fault.ms, fault.value, fault.calls])",
+        "JSON.stringify([fault.operation, fault.kind, fault.agent, fault.value, fault.calls])",
+    ),
+    (
+        "report.ts",
+        "JSON.stringify([fault.operation, fault.kind, fault.agent, fault.ms, fault.value, fault.calls])",
+        "JSON.stringify([fault.operation, fault.kind, fault.agent, fault.ms, fault.calls])",
+    ),
+    (
+        "report.ts",
+        "JSON.stringify([fault.operation, fault.kind, fault.agent, fault.ms, fault.value, fault.calls])",
+        "JSON.stringify([fault.operation, fault.kind, fault.agent, fault.ms, fault.value])",
+    ),
+    (
+        "report.ts",
+        "    } else {\n      laterViolations.push({ candidate: c, number: findingNumber, index });",
+        "    }\n    {\n      laterViolations.push({ candidate: c, number: findingNumber, index });",
     ),
     (
         "tools.ts",

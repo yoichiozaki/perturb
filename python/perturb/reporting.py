@@ -2390,6 +2390,18 @@ class _CallAlignment:
         return covered == self.length
 
 
+def _move_identity(fault: Fault) -> tuple[object, ...]:
+    """What a moved fault must keep: all but its invocation (ADR 0059)."""
+    return (
+        fault.operation,
+        fault.kind,
+        fault.agent or "",
+        fault.ms or 0,
+        fault.value or "",
+        fault.calls or 0,
+    )
+
+
 def _moved_alignment(
     earlier: Candidate,
     later: Candidate,
@@ -2401,24 +2413,14 @@ def _moved_alignment(
     if any(fault.invocation is None for fault in (*earlier.faults, *later.faults)):
         return False
 
-    def fault_identity(fault: Fault) -> tuple[object, ...]:
-        return (
-            fault.operation,
-            fault.kind,
-            fault.agent or "",
-            fault.ms or 0,
-            fault.value or "",
-            fault.calls or 0,
-        )
-
     earlier_faults = sorted(
-        earlier.faults, key=lambda f: (*fault_identity(f), f.invocation or 0)
+        earlier.faults, key=lambda f: (*_move_identity(f), f.invocation or 0)
     )
     later_faults = sorted(
-        later.faults, key=lambda f: (*fault_identity(f), f.invocation or 0)
+        later.faults, key=lambda f: (*_move_identity(f), f.invocation or 0)
     )
     aligned = list(zip(earlier_faults, later_faults, strict=True))
-    if any(fault_identity(a) != fault_identity(b) for a, b in aligned):
+    if any(_move_identity(a) != _move_identity(b) for a, b in aligned):
         return False
     if not any(a.invocation != b.invocation for a, b in aligned):
         return False
@@ -2583,19 +2585,7 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
     moved_sources: dict[int, tuple[int, Candidate]] = {}
 
     def fault_pattern(candidate: Candidate) -> tuple[tuple[object, ...], ...]:
-        return tuple(
-            sorted(
-                (
-                    fault.operation,
-                    fault.kind,
-                    fault.agent,
-                    fault.ms or 0,
-                    fault.value or "",
-                    fault.calls or 0,
-                )
-                for fault in candidate.faults
-            )
-        )
+        return tuple(sorted(_move_identity(fault) for fault in candidate.faults))
 
     later_by_pattern: dict[
         tuple[tuple[object, ...], ...], list[tuple[int, Candidate]]

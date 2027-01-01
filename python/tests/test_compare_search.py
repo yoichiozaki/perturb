@@ -9,6 +9,7 @@ from functools import cache
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from jsonschema import Draft202012Validator
 from perturb import Check, Experiment, Fault, Injected, explore
 from perturb.engine import Event
 from perturb.exploration import Candidate, VariedCall
@@ -29,6 +30,7 @@ INFLIGHT = ROOT / "experiments/attempts/inflight.json"
 CANARY = ROOT / "experiments/compare/canary.json"
 ROLLOUT = ROOT / "experiments/compare/canary-rollout.json"
 MOVED_FINDINGS = ROOT / "conformance/moved-findings.json"
+CHANGES_SCHEMA = json.loads((ROOT / "spec/changes.schema.json").read_bytes())
 LOST = {
     "operation": "issue_refund",
     "kind": "response_loss",
@@ -947,6 +949,18 @@ def test_shared_moved_finding_vectors():
             assert [finding["faults"] for finding in change["moved"]] == [
                 finding["faults"] for finding in vector.get("moved", [])
             ]
+            # changes.schema.json declares exact faults only, so a moved late
+            # fault's calls must validate; lasting faults are not declared.
+            sides = (section["searches"][vector[side]] for side in ("before", "after"))
+            if all(
+                "invocation" in fault
+                for side in sides
+                for finding in side["findings"]
+                for fault in finding["faults"]
+            ):
+                Draft202012Validator(CHANGES_SCHEMA).validate(
+                    json.loads(json.dumps(change))
+                )
 
 
 def test_moved_findings_require_the_same_fault_identity_and_a_joint_call_lcs():

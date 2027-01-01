@@ -62,9 +62,14 @@ public sealed class SearchComparisonTests
             var faults = finding.GetProperty("faults").EnumerateArray().Select(fault => new Fault(
                 fault.GetProperty("operation").GetString()!, fault.GetProperty("kind").GetString()!,
                 fault.GetProperty("agent").GetString(),
-                Invocation: fault.GetProperty("invocation").GetInt32(),
+                Invocation: fault.TryGetProperty("invocation", out var invocation) ? invocation.GetInt32() : null,
+                Start: fault.TryGetProperty("start", out var start) ? start.GetInt32() : 1,
+                Limit: fault.TryGetProperty("limit", out var limit) ? limit.GetInt32() : 1,
                 Ms: fault.TryGetProperty("ms", out var ms) ? ms.GetInt32() : null,
-                Value: fault.TryGetProperty("value", out var value) ? value.GetString() : null)).ToArray();
+                Value: fault.TryGetProperty("value", out var value) ? value.GetString() : null)
+            {
+                Calls = fault.TryGetProperty("calls", out var calls) ? calls.GetInt32() : null
+            }).ToArray();
             var issues = finding.GetProperty("issues").EnumerateArray().Select(issue => issue.GetString()!).ToArray();
             return Finding(faults) with { Issues = issues };
         }).ToArray();
@@ -530,20 +535,22 @@ public sealed class SearchComparisonTests
         var source = await Search("broken");
         using var vectors = JsonDocument.Parse(Read("conformance", "moved-findings.json"));
         var root = vectors.RootElement;
-        foreach (var group in new[] { root, root.GetProperty("multi_fault") })
+        foreach (var group in new[] { root, root.GetProperty("multi_fault"), root.GetProperty("in_memory") })
         {
             var searches = group.GetProperty("searches");
             foreach (var vector in group.GetProperty("comparisons").EnumerateArray())
             {
+                string name = vector.GetProperty("name").GetString()!;
                 var before = SearchVector(source, searches.GetProperty(vector.GetProperty("before").GetString()!));
                 var after = SearchVector(source, searches.GetProperty(vector.GetProperty("after").GetString()!));
                 var comparison = SearchComparison.Compute(before, after);
-                Assert.Equal(vector.GetProperty("exit").GetInt32(), comparison.ExitCode);
-                Assert.Equal(vector.GetProperty("verdict").GetString(), comparison.Verdict);
+                Assert.True(vector.GetProperty("exit").GetInt32() == comparison.ExitCode, name);
+                Assert.True(vector.GetProperty("verdict").GetString() == comparison.Verdict, name);
                 var counts = vector.GetProperty("counts");
-                Assert.Equal(counts.GetProperty("new").GetInt32(), comparison.New.Count);
-                Assert.Equal(counts.GetProperty("persisting").GetInt32(), comparison.Persisting.Count);
-                Assert.Equal(counts.GetProperty("moved").GetInt32(), comparison.Moved.Count);
+                Assert.True(counts.GetProperty("new").GetInt32() == comparison.New.Count, name);
+                Assert.True(counts.GetProperty("persisting").GetInt32() == comparison.Persisting.Count, name);
+                Assert.True(counts.GetProperty("moved").GetInt32() == comparison.Moved.Count, name);
+                Assert.True(counts.GetProperty("unresolved").GetInt32() == comparison.Unresolved.Count, name);
             }
         }
     }
