@@ -108,9 +108,12 @@ def py_contract():
                     path,
                     names,
                 )
+        # Canonical encoding is a leaf of the core, with only standard-library imports.
+        if path.stem == "_encoding":
+            assert not deps, path
         # The core: the model, the obligations decided over its facts, and the engine.
         if path.stem in {"engine", "model", "obligations"}:
-            assert deps <= {"model", "obligations"}, path
+            assert deps <= {"model", "obligations", "_encoding"}, path
         assert not any(d.startswith("adapters") for d in deps), path
         graph.add(path.stem, *deps)
         api.update(_extract_members(tree, "", names=set(perturb.__all__)))

@@ -548,6 +548,18 @@ The MCP and A2A wire adapters complete a request that `late` held ([ADR 0064](ad
 - **What reaches the server.** The completion is a copy of the request, sent through the adapter's inner transport without the client's signal or cancellation. It keeps the method, URL, HTTP version and body, and drops the fields of one connection (`Connection`, `Content-Length`, `Keep-Alive`, `Proxy-*`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`) and those that `Connection` names; Python used to send them as the client did. Its answer is read whole and discarded.
 - **Lost sessions.** A held MCP tool call whose session `session_lost` ended is answered 404 without being sent, as every later request in that session is; its commit probe decides the effect.
 
+### Canonical evidence bytes (1.21.0)
+
+A `perturb.dev/v3alpha1` run record and exploration now have one byte representation, stated by the [contract](../spec/contract.md#canonical-evidence-bytes) instead of by what Python's serializer wrote ([ADR 0080](adr/0080-canonical-evidence-bytes.md), [#95](https://github.com/yoichiozaki/perturb/issues/95)). No field, value, verdict or validation rule changes, and `v1alpha1`, `v1` and `v2` documents keep their bytes.
+
+- **What moves.** The `design` of a `v3alpha1` `run.json`, the `design` of its `explore.json` and each `v3alpha1` `finding-N.json` write their fields in one order, `apiVersion` first and `faults`, `checks` and `facts` before `trials`. A run's `metrics` are in ordinal order instead of the order the scenario returned them. `manifest` stays last, with its keys in ordinal order.
+- **Layout.** `finding-N.json`, `changes.json`, `stats.json`, `pool.json` and `comparison.json` of `v3alpha1` input are written without whitespace, where they were indented. The JSON inside its HTML reports has the same form.
+- **Readers.** They accept any field order and whitespace, so earlier `v3alpha1` records that are otherwise valid still read, and an earlier reader accepts the new bytes.
+- **Hashes and byte comparisons.** A digest or golden copy of a `v3alpha1` file made before this change no longer matches. Parse and write the old record again with this version, then compare. Never edit a record by hand to match.
+- **Comparing runtimes.** Compare the bytes before the top-level `,"manifest":` and, separately, the manifest entries that do not start with `perturb.`. Do not strip the manifest whole: a different `model` or `prompt` is a different system. Find the field by structure, because a metric may also be named `manifest`.
+- **Schemas.** The order of `properties` in `spec/experiment.schema.json` and `spec/run.schema.json` changed to state the field order. JSON Schema gives that order no meaning, so what they accept is the same.
+- **Numbers.** Rates and intervals in the derived `v3alpha1` files use ECMAScript's form (`1`, `1e-7`), where they used Python's (`1.0`, `1e-07`); every number in a run or an exploration is an integer. Printed lines and files derived from `v1` records keep Python's form.
+
 ### SARIF logs (1.21.0)
 
 `run`, `report`, `compare`, `explore` and `compare-search` take `--sarif`, and the writers an optional SARIF path ([ADR 0082](adr/0082-sarif.md), [#96](https://github.com/yoichiozaki/perturb/issues/96)). Definitions, records and readers keep their shape, and a command without the flag writes the files it wrote before.

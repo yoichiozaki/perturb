@@ -207,6 +207,7 @@ ORACLE = "|".join(
         "ReconciledTests",
         "ParallelTests",
         "UnchangedTests",
+        "EncodingTests",
         "SarifTests",
         "MigrationTests",
     )
@@ -1951,7 +1952,11 @@ def check():
             'if len(indented) + indented.count("\\n") * (len(os.linesep) - 1) <= 65536:',
             "if True:",
         ),
-        ("reporting.py", "    if len(compact) > 65536:", "    if False:"),
+        (
+            "reporting.py",
+            "        if len(compact) > 65536:\n            raise",
+            "        if False:\n            raise",
+        ),
         (
             "cli.py",
             "sized = found.boundary is not None and found.boundary.size > 0",
@@ -2748,6 +2753,25 @@ def check():
             '"replace": ("applied", "ineffective"),',
             '"replace": ("applied",),',
         ),
+        # The canonical v3 bytes (#95, ADR 0080): escaping, the order of data keys,
+        # apiVersion first, manifest last and numbers.
+        (
+            "_encoding.py",
+            'item, ensure_ascii=True, separators=(",", ":"), allow_nan=False',
+            'item, ensure_ascii=False, separators=(",", ":"), allow_nan=False',
+        ),
+        (
+            "_encoding.py",
+            'keys = sorted(value, key=lambda k: k.encode("utf-16-be", "surrogatepass"))',
+            "keys = sorted(value)",
+        ),
+        (
+            "_encoding.py",
+            'keys.insert(0, "apiVersion")',
+            'keys.append("apiVersion")',
+        ),
+        ("_encoding.py", 'keys.append("manifest")', 'keys.insert(0, "manifest")'),
+        ("_encoding.py", "return _number(item)", "return repr(item)"),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -2788,6 +2812,7 @@ def check():
             "parallel",
             "mcp",
             "unchanged",
+            "encoding",
             "sarif",
             "migrate",
         )
@@ -6991,12 +7016,12 @@ def check_dotnet():
         ("Reports.cs", 'before?.ToJson() ?? "null"', 'before?.ToJson() ?? "{}"'),
         (
             "Reports.cs",
-            '("stats.json", Lines(PythonJson.Write(Statistics.Compute(after).ToJson(), PythonJson.Layout.Indented)))',
+            '("stats.json", Summary(Statistics.Compute(after).ToJson(), v3))',
             '("stats.json", Lines(Statistics.Compute(after).ToJson()))',
         ),
         (
             "Reports.cs",
-            '("pool.json", Lines(PythonJson.Write(pool.ToJson(), PythonJson.Layout.Indented)))',
+            '("pool.json", Summary(pool.ToJson(), v3))',
             '("pool.json", Lines(pool.ToJson()))',
         ),
         # The attach harness reproduces only the rules it states, reads a
@@ -7934,6 +7959,32 @@ def check_dotnet():
             "Run.cs",
             '["replace"] = ["applied", "ineffective"],',
             '["replace"] = ["applied"],',
+        ),
+        # The canonical v3 bytes (#95, ADR 0080), as check() breaks them.
+        (
+            "CanonicalJson.cs",
+            "PythonJson.String(text, value);",
+            "text.Append('\"').Append(value).Append('\"');",
+        ),
+        (
+            "CanonicalJson.cs",
+            "        members.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));\n",
+            "",
+        ),
+        (
+            "CanonicalJson.cs",
+            "Move(members, version, 0);",
+            "Move(members, version, members.Count - 1);",
+        ),
+        (
+            "CanonicalJson.cs",
+            "Move(members, manifest, members.Count - 1);",
+            "Move(members, manifest, 0);",
+        ),
+        (
+            "CanonicalJson.cs",
+            "return Number(double.Parse(",
+            "return PythonJson.Float(double.Parse(",
         ),
     ]
 
@@ -10874,8 +10925,10 @@ TYPESCRIPT = [
     ),
     (
         "report.ts",
-        '  if (change !== null) outputs.set("comparison.json", comparisonJson(change, "indented"));\n  if (options.sarif',
-        "  if (options.sarif",
+        "  if (change !== null) {\n"
+        '    outputs.set("comparison.json", evidenceJson(after.apiVersion, comparisonValue(change), "indented"));\n'
+        "  }\n",
+        "",
     ),
     (
         "report.ts",
@@ -12419,6 +12472,28 @@ TYPESCRIPT = [
         '    if (result.status === "rejected") throw result.reason;\n  }\n  return done.map(',
         "    void result;\n  }\n  return done.map(",
     ),
+    # The canonical v3 bytes (#95, ADR 0080), as check() breaks them.
+    (
+        "model.ts",
+        'return String(value);\n  if (typeof value === "string") return pythonString(value);',
+        'return String(value);\n  if (typeof value === "string") return JSON.stringify(value);',
+    ),
+    (
+        "model.ts",
+        "filter((key) => !known.includes(key)).sort()];",
+        "filter((key) => !known.includes(key))];",
+    ),
+    (
+        "model.ts",
+        'keys = ["apiVersion", ...keys.filter((key) => key !== "apiVersion")];',
+        'keys = [...keys.filter((key) => key !== "apiVersion"), "apiVersion"];',
+    ),
+    (
+        "model.ts",
+        'keys = [...keys.filter((key) => key !== "manifest"), "manifest"];',
+        'keys = ["manifest", ...keys.filter((key) => key !== "manifest")];',
+    ),
+    ("model.ts", "return String(x);", "return pythonFloat(x);"),
 ]
 
 
@@ -12476,6 +12551,7 @@ def check_typescript():
         "migration.ts": ("migration",),
         "model.ts": (
             "definitions",
+            "encoding",
             "outage",
             "vectors",
             "privacy",
