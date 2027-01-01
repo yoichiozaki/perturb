@@ -16,6 +16,7 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Edit = {
   set?: string;
   value?: Json;
+  remove?: string;
   swap?: string[];
   repeat?: string;
   times?: number;
@@ -108,6 +109,13 @@ function edited(base: Buffer, edits: readonly Edit[]): Buffer {
       if ("set" in edit) {
         const [node, key] = parent(document, edit.set);
         put(node, key, structuredClone(edit.value ?? null));
+      } else if ("remove" in edit) {
+        const [node, key] = parent(document, edit.remove);
+        if (Array.isArray(node)) node.splice(key as number, 1);
+        else {
+          assert.ok(key in node, edit.remove);
+          delete (node as Record<string, Json>)[key];
+        }
       } else if ("swap" in edit) {
         const [one, other] = (edit.swap ?? []).map((pointer) => parent(document, pointer));
         const [a, i] = one!;
@@ -207,6 +215,8 @@ test("the edits are applied as the vectors state", () => {
   const base = Buffer.from('{"a":[1,2],"b":"x"}');
   const apply = (edits: Edit[]): string => edited(base, edits).toString("utf8");
   assert.equal(apply([{ swap: ["/a/0", "/a/1"] }]), '{"a":[2,1],"b":"x"}');
+  assert.equal(apply([{ remove: "/a/0" }, { remove: "/b" }]), '{"a":[2]}');
+  assert.equal(apply([{ set: "/c", value: null }]), '{"a":[1,2],"b":"x","c":null}');
   assert.equal(apply([{ repeat: "/a", times: 2 }]), '{"a":[1,2,1,2],"b":"x"}');
   assert.equal(apply([{ wrap: "array" }]), '[{"a":[1,2],"b":"x"}]');
   assert.equal(apply([{ text: ['"x"', '"\u00e9"'] }]), '{"a":[1,2],"b":"\u00e9"}');

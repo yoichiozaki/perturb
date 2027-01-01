@@ -2080,6 +2080,45 @@ Alongside: pull request #104's Windows `adapter-mutations` baseline failed `test
 
 Remaining for #95: the enumerated checks of the records beyond JSON Schema, and the v3 corpus of #96 as more bases.
 
+### Reader rules (#95, slice 4)
+
+The "Reader rules" section of the [contract](../spec/contract.md#reader-rules) lists what a reader enforces beyond the JSON Schema, in 22 rules:
+- `V-LEX-1..5`: UTF-8 without a byte order mark, one JSON text, unique members, integer syntax and integer range;
+- `V-SHAPE-1..6`: a known version, the exact fields, JSON types with `null` only where the schema allows it, bounds, categories, and labels and manifest text of at most 128 characters;
+- `V-REL-1..8`: the design matches the definition; the rows come in trial and arm order; the event sequence and its links hold; `Passed` if and only if there is no issue; the decisions and the verdict and assurance hold; a replay under the numbered rules gives the same record; records compared or pooled come from one executable definition;
+- `V-HOST-1..3`: registrations in ordinal order, a design that fits them, and only registered operations called or committed.
+
+`conformance/invalid-inputs.json` now has 62 cases, sorted by the `rule` each names. There are 27 new cases and a `remove` edit, which the three suites and `conformance/compare.py` apply alike; a check over the Python command line's bases gives identical bytes from the suite's editor and `compare.py`'s for all 62. Before the cases were written, a probe gave each new case to the three command lines, and all three refused it with exit 2, so no reader changed. `conformance/fitness.py` gains `check_reader_rules`, which requires:
+- each rule defined once;
+- every cited `V-` rule defined;
+- a case for every rule;
+- a defined rule named by every case.
+
+Its negative control drops the cases of one rule and expects exactly that problem.
+
+Mutation controls leave out one check at a time, and each was caught by hand before it joined the list:
+- **Python, 15:** BOM, duplicate members, an integer written as a float, the integer range, `null` for an object, unknown fields, manifest entries, the label pattern, manifest text, the record's name, the arm order, the trial count, the sequence, the verdict and the compared designs. Each fails the suite with an `AssertionError`.
+- **TypeScript, 16:** the same 15 and trailing data after the JSON text. Each fails the suite; the trailing-data mutant fails one of its 67 tests.
+- **C#, 13:**
+  - lexical and shape: a BOM stripped before deserializing; `AllowDuplicateProperties`; the metric range; `UnmappedMemberHandling.Skip`; 41 manifest entries; a space in the label pattern; 129 characters of manifest text;
+  - relations: the name; the arm order; the trial count; the sequence; the verdict; the designs in `Statistics`.
+  - Each fails one to three of the 67 tests.
+
+Decisions:
+- The rules use the prefix `V-` so that `fitness.py`'s gate over the reference oracle's numbered `R-` rules does not count them.
+- Some rules have a case but no mutation control in a runtime, because a second check refuses the same input and a mutant of the first survives:
+  - V-LEX-2 in Python: the standard library parser refuses trailing data;
+  - V-LEX-2 and V-LEX-4 in C#: System.Text.Json refuses trailing data and a fraction for an `int`;
+  - V-SHAPE-3 in C#: `RespectNullableAnnotations = false` survived, because later checks refuse the `null`;
+  - the version, outcome, kind and issue categories, the design version, call links, issues and evidence, and pooling, in every runtime.
+  - Earlier controls already cover V-REL-5 (the number of decisions) and V-HOST-1..3 (sorted registrations, a design that fits, registered operations).
+- A record without a verdict is accepted, because `verdict` and `assurance` are optional in the schema; only a verdict that differs from the one the rows give is refused.
+- V-REL-8 states the tests that `compare` and `pool` already apply, not a new one: compared records come from one executable definition, and pooled ones from one definition apart from its seed.
+
+The three suites pass 67 tests each, fitness passes, and all 2,228 mutation targets in the Python, C# and TypeScript lists occur exactly once.
+
+Remaining for #95: the v3 corpus of #96 as more bases.
+
 ### Progress on the 2.0 issues
 Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, [#48](https://github.com/yoichiozaki/perturb/issues/48) in `ba7f9bb`, [#56](https://github.com/yoichiozaki/perturb/issues/56) in `768c022`, [#55](https://github.com/yoichiozaki/perturb/issues/55) in `fd438d7`, [#57](https://github.com/yoichiozaki/perturb/issues/57) in `057560e`, [#58](https://github.com/yoichiozaki/perturb/issues/58) in `66f485d`, [#59](https://github.com/yoichiozaki/perturb/issues/59) in `5d91009`, [#61](https://github.com/yoichiozaki/perturb/issues/61) in `3383737`, [#62](https://github.com/yoichiozaki/perturb/issues/62) in `ebe3815`, [#63](https://github.com/yoichiozaki/perturb/issues/63) in `a7bf7a3`, [#65](https://github.com/yoichiozaki/perturb/issues/65) in `f8b377e`, [#66](https://github.com/yoichiozaki/perturb/issues/66) in `caeb190`, [#67](https://github.com/yoichiozaki/perturb/issues/67) in `3eac927`, [#68](https://github.com/yoichiozaki/perturb/issues/68) in `a356814`, [#69](https://github.com/yoichiozaki/perturb/issues/69) in `98d0732`, [#71](https://github.com/yoichiozaki/perturb/issues/71) in `ce32160`, the delegated [#92](https://github.com/yoichiozaki/perturb/issues/92) in `dd36914` (pull request #99), the delegated [#64](https://github.com/yoichiozaki/perturb/issues/64) in `cf73ca3` (pull request #101) and the delegated [#60](https://github.com/yoichiozaki/perturb/issues/60) in `5385920` (pull request #98), the delegated [#70](https://github.com/yoichiozaki/perturb/issues/70) in `578f445` (pull request #100; its six C# mutation controls were caught by hand after the merge, and `Check.Arm` from #72 passes through the factory because nulls are not written).
 

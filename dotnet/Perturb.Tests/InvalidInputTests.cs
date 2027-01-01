@@ -128,6 +128,12 @@ public sealed class InvalidInputTests(InvalidInputBases bases) : IDisposable, IC
                     var (parent, key) = Pointer(document!, set.GetValue<string>());
                     Put(parent, key!.GetValue<string>(), edit["value"]?.DeepClone());
                 }
+                else if (edit["remove"] is { } remove)
+                {
+                    var (parent, key) = Pointer(document!, remove.GetValue<string>());
+                    if (parent is JsonArray array) array.RemoveAt(int.Parse(key!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture));
+                    else Assert.True(parent.AsObject().Remove(key!.GetValue<string>()), remove.GetValue<string>());
+                }
                 else if (edit["swap"] is JsonArray swap)
                 {
                     var (a, i) = Pointer(document!, swap[0]!.GetValue<string>());
@@ -227,6 +233,8 @@ public sealed class InvalidInputTests(InvalidInputBases bases) : IDisposable, IC
         var text = "{\"a\":[1,2],\"b\":\"x\"}"u8.ToArray();
         string Apply(string edits) => Encoding.UTF8.GetString(Edited(text, JsonNode.Parse(edits)!.AsArray()));
         Assert.Equal("{\"a\":[2,1],\"b\":\"x\"}", Apply("[{\"swap\":[\"/a/0\",\"/a/1\"]}]"));
+        Assert.Equal("{\"a\":[2]}", Apply("[{\"remove\":\"/a/0\"},{\"remove\":\"/b\"}]"));
+        Assert.Equal("{\"a\":[1,2],\"b\":\"x\",\"c\":null}", Apply("[{\"set\":\"/c\",\"value\":null}]"));
         Assert.Equal("{\"a\":[1,2,1,2],\"b\":\"x\"}", Apply("[{\"repeat\":\"/a\",\"times\":2}]"));
         Assert.Equal("[{\"a\":[1,2],\"b\":\"x\"}]", Apply("[{\"wrap\":\"array\"}]"));
         Assert.Equal("{\"a\":[1,2],\"b\":\"\u00e9\"}", Apply("[{\"text\":[\"\\\"x\\\"\",\"\\\"\u00e9\\\"\"]}]"));

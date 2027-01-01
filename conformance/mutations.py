@@ -1712,6 +1712,77 @@ def check():
             '            if args.command != "replay":\n                claim(args.out, "report")\n'
             "                args.out.mkdir(parents=True, exist_ok=True)\n",
         ),
+        # The reader rules of the contract (V-*), each broken by a case of
+        # conformance/invalid-inputs.json that no other check refuses (#95).
+        (
+            "reporting.py",
+            "    document = decode(data.decode())\n    if len(data) > V1_RECORD_LIMIT",
+            '    document = decode(data.decode("utf-8-sig"))\n'
+            "    if len(data) > V1_RECORD_LIMIT",
+        ),
+        ("model.py", "    if len(obj) != len(pairs):\n", "    if False:\n"),
+        (
+            "model.py",
+            "        not isinstance(value, int)\n        or isinstance(value, bool)\n",
+            "        not isinstance(value, (int, float))\n"
+            "        or isinstance(value, bool)\n",
+        ),
+        (
+            "model.py",
+            "        or not low <= value <= high\n",
+            "        or not low <= value\n",
+        ),
+        (
+            "model.py",
+            "        not isinstance(obj, dict)\n        or not set(required.split())",
+            "        not set(required.split())",
+        ),
+        (
+            "model.py",
+            "        or (obj.keys() - set(required.split()) - set(optional.split()))\n",
+            "",
+        ),
+        (
+            "reporting.py",
+            "    if not isinstance(raw, dict) or len(raw) > 40:\n",
+            "    if not isinstance(raw, dict):\n",
+        ),
+        (
+            "model.py",
+            'r"[A-Za-z][A-Za-z0-9_.-]{0,63}", value',
+            'r"[A-Za-z][A-Za-z0-9_. -]{0,63}", value',
+        ),
+        (
+            "reporting.py",
+            "{label(k): text(v, 128) for k, v in raw.items()}",
+            "{label(k): text(v, 129) for k, v in raw.items()}",
+        ),
+        (
+            "reporting.py",
+            '        obj["name"],\n        obj["target"],\n        "redacted",',
+            '        plan.name,\n        obj["target"],\n        "redacted",',
+        ),
+        ("reporting.py", '            or row["arm"] != arm\n', ""),
+        (
+            "reporting.py",
+            "        rows[-1].trial != plan.trials\n",
+            "        False\n",
+        ),
+        (
+            "reporting.py",
+            '                or integer(event["seq"], 1, 2048) != seq\n',
+            "",
+        ),
+        (
+            "reporting.py",
+            '    if "verdict" in obj and obj["verdict"] != record.verdict:\n',
+            "    if False:\n",
+        ),
+        (
+            "reporting.py",
+            "        if before.design != after.design:\n",
+            "        if False:\n",
+        ),
         (
             "cli.py",
             '    if args.action in ("run", "explore"):\n        claim(args.out, "semantic")\n',
@@ -6852,6 +6923,70 @@ def check_dotnet():
             'if (command != "run" || !options.DryRun) Reports.Claim(directory, "report");\n'
             '            if (command is "report" or "compare") Directory.CreateDirectory(directory);\n',
         ),
+        # The reader rules of the contract (V-*), each broken by a case of
+        # conformance/invalid-inputs.json that no other check refuses (#95).
+        (
+            "Run.cs",
+            "var run = JsonSerializer.Deserialize(utf8, Json.Contract<Record>())",
+            'var run = JsonSerializer.Deserialize(utf8.StartsWith("\\uFEFF"u8) ? utf8[3..] : utf8, '
+            "Json.Contract<Record>())",
+        ),
+        (
+            "Run.cs",
+            "AllowDuplicateProperties = false,",
+            "AllowDuplicateProperties = true,",
+        ),
+        (
+            "Run.cs",
+            'if (value is < 0 or > 1_000_000) throw new FormatException("Invalid metric.");',
+            'if (value is < 0) throw new FormatException("Invalid metric.");',
+        ),
+        (
+            "Run.cs",
+            "UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,",
+            "UnmappedMemberHandling = JsonUnmappedMemberHandling.Skip,",
+        ),
+        ("Run.cs", "if (manifest.Count == 40 ||", "if (manifest.Count == 41 ||"),
+        (
+            "Experiment.cs",
+            '[GeneratedRegex(@"\\A[A-Za-z][A-Za-z0-9_.-]{0,63}\\z")]',
+            '[GeneratedRegex(@"\\A[A-Za-z][A-Za-z0-9_. -]{0,63}\\z")]',
+        ),
+        (
+            "Runner.cs",
+            '[GeneratedRegex(@"\\A[ -~]{1,128}\\z")]',
+            '[GeneratedRegex(@"\\A[ -~]{1,129}\\z")]',
+        ),
+        (
+            "Run.cs",
+            "if (plan.Name != run.Name || plan.Target != run.Target",
+            "if (plan.Target != run.Target",
+        ),
+        (
+            "Run.cs",
+            'if (trial > plan.Trials || row.Trial != trial || row.Arm != arm || arm == "ended")',
+            'if (trial > plan.Trials || row.Trial != trial || arm == "ended")',
+        ),
+        (
+            "Run.cs",
+            'if (arm == "treatment" || (arm != "ended" && trial != plan.Trials + 1))',
+            'if (arm == "treatment")',
+        ),
+        (
+            "Run.cs",
+            "if (e == null || e.Seq != ++sequence\n"
+            '                || e.Kind is not ("call" or "commit" or "unknown"',
+            "if (e == null || e.Seq != ++sequence && false\n"
+            '                || e.Kind is not ("call" or "commit" or "unknown"',
+        ),
+        ("Run.cs", "|| run.Verdict.GetString() != parsed.Verdict))", "|| false))"),
+        (
+            "Statistics.cs",
+            "        if (!JsonElement.DeepEquals(before.ExecutableDesign(), after.ExecutableDesign()))\n"
+            '            throw new ArgumentException("Compare records made with the same executable '
+            'experiment definition.", nameof(after));\n',
+            "",
+        ),
         (
             "../Perturb.Cli/Program.cs",
             "if (name.Length > 13 && name[8..^5].All(char.IsAsciiDigit)) obsolete.Add(name);",
@@ -11847,6 +11982,76 @@ TYPESCRIPT = [
         '      if (command !== "replay") claim(args.out ?? "perturb-out", "report");\n',
         '      if (command !== "replay") claim(args.out ?? "perturb-out", "report");\n'
         '      if (command !== "replay") mkdirSync(args.out ?? "perturb-out", { recursive: true });\n',
+    ),
+    # The reader rules of the contract (V-*), each broken by a case of
+    # conformance/invalid-inputs.json that no other check refuses (#95).
+    (
+        "model.ts",
+        'new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);',
+        'new TextDecoder("utf-8", { fatal: true }).decode(data);',
+    ),
+    (
+        "model.ts",
+        'if (has(obj, key)) refuse("Remove duplicate JSON properties");',
+        'if (has(obj, key) && false) refuse("Remove duplicate JSON properties");',
+    ),
+    (
+        "model.ts",
+        '  if (at !== source.length) fail("extra data");',
+        '  if (at !== source.length && false) fail("extra data");',
+    ),
+    (
+        "model.ts",
+        "    if (match[1] !== undefined || match[2] !== undefined) {\n",
+        "    if ((match[1] !== undefined || match[2] !== undefined) && Number(match[0]) % 1 !== 0) {\n",
+    ),
+    ("model.ts", "    value < low ||\n    value > high\n", "    value < low\n"),
+    (
+        "model.ts",
+        '    typeof value === "object" &&\n    value !== null &&\n',
+        '    typeof value === "object" &&\n',
+    ),
+    (
+        "model.ts",
+        "    Object.keys(obj).some((key) => !allowed.has(key)) ||\n",
+        "    Object.keys(obj).some((key) => !allowed.has(key) && false) ||\n",
+    ),
+    (
+        "reader.ts",
+        'if (!isObject(raw) || Object.keys(raw).length > 40) refuse("Invalid manifest");',
+        'if (!isObject(raw)) refuse("Invalid manifest");',
+    ),
+    (
+        "model.ts",
+        "const LABEL = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;",
+        "const LABEL = /^[A-Za-z][A-Za-z0-9_. -]{0,63}$/;",
+    ),
+    (
+        "reader.ts",
+        "provenance[label(key)] = text(value, 128);",
+        "provenance[label(key)] = text(value, 129);",
+    ),
+    (
+        "reader.ts",
+        '    !same(plan.definition(version), design) ||\n    plan.name !== obj["name"] ||\n',
+        "    !same(plan.definition(version), design) ||\n",
+    ),
+    ("reader.ts", '      row["arm"] !== arm ||\n', ""),
+    ("reader.ts", "    (last.trial !== plan.trials &&\n", "    (false &&\n"),
+    (
+        "reader.ts",
+        '        integer(event["seq"], 1, 2048) !== seq\n',
+        "        false\n",
+    ),
+    (
+        "reader.ts",
+        '  if (has(obj, "verdict") && obj["verdict"] !== record.verdict) {\n',
+        "  if (false) {\n",
+    ),
+    (
+        "report.ts",
+        "    if (executable(before, true) !== executable(after, true)) throw new ValidationError(DIFFERENT);\n",
+        "",
     ),
     (
         "report.ts",

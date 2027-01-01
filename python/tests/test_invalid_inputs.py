@@ -4,6 +4,7 @@ conformance/invalid-inputs.json with exit 2 and writes nothing."""
 import io
 import json
 import sys
+import traceback
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,10 @@ def _perturb(args: list[str]) -> tuple[Any, str, str]:
                 code: Any = cli.main()
             except SystemExit as exit:
                 code = exit.code
+            except Exception:
+                # A reader that crashes would end the process with exit 1.
+                traceback.print_exc()
+                code = 1
     finally:
         sys.argv = argv
     return code, out.getvalue(), err.getvalue()
@@ -53,6 +58,9 @@ def edited(base: bytes, edits: list[dict[str, Any]]) -> bytes:
             if "set" in edit:
                 parent, key = _parent(document, edit["set"])
                 parent[key] = edit["value"]
+            elif "remove" in edit:
+                parent, key = _parent(document, edit["remove"])
+                del parent[key]
             elif "swap" in edit:
                 (a, i), (b, j) = (_parent(document, p) for p in edit["swap"])
                 a[i], b[j] = b[j], a[i]
@@ -147,6 +155,10 @@ def test_every_reader_takes_the_unedited_base(
 def test_the_edits_are_applied_as_the_vectors_state() -> None:
     base = b'{"a":[1,2],"b":"x"}'
     assert edited(base, [{"swap": ["/a/0", "/a/1"]}]) == b'{"a":[2,1],"b":"x"}'
+    assert edited(base, [{"remove": "/a/0"}, {"remove": "/b"}]) == b'{"a":[2]}'
+    assert (
+        edited(base, [{"set": "/c", "value": None}]) == b'{"a":[1,2],"b":"x","c":null}'
+    )
     assert edited(base, [{"repeat": "/a", "times": 2}]) == b'{"a":[1,2,1,2],"b":"x"}'
     assert edited(base, [{"wrap": "array"}]) == b'[{"a":[1,2],"b":"x"}]'
     assert (

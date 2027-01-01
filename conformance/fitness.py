@@ -751,6 +751,39 @@ def numbered_rules(contract: str, oracle: list[str], cases: list[dict]) -> list[
     return problems
 
 
+def reader_rules(contract: str, cases: list[dict]) -> list[str]:
+    """Every reader rule of the contract (V-*) is broken by a case of
+    conformance/invalid-inputs.json, and every case names one (#95)."""
+    defined = re.findall(r"^- \*\*(V-[A-Z]+-\d+)\.\*\*", contract, re.MULTILINE)
+    problems = [
+        f"{r} is defined twice" for r in sorted(set(defined)) if defined.count(r) > 1
+    ]
+    problems += [
+        f"{r} is cited but not defined"
+        for r in sorted(set(re.findall(r"\bV-[A-Z]+-\d+\b", contract)) - set(defined))
+    ]
+    named = {case.get("rule") for case in cases}
+    problems += [f"{r} has no invalid input" for r in defined if r not in named]
+    problems += [
+        f"{case['name']} names {case.get('rule')}, which the contract does not define"
+        for case in cases
+        if case.get("rule") not in defined
+    ]
+    return problems
+
+
+def check_reader_rules():
+    contract = (ROOT / "spec/contract.md").read_text(encoding="utf-8")
+    cases = json.loads((ROOT / "conformance/invalid-inputs.json").read_bytes())["cases"]
+    problems = reader_rules(contract, cases)
+    assert not problems, problems
+    # Negative control: the gate notices a rule whose cases are gone.
+    rule = cases[0]["rule"]
+    assert reader_rules(contract, [c for c in cases if c["rule"] != rule]) == [
+        f"{rule} has no invalid input"
+    ]
+
+
 def foreign_imports(source: str) -> list[str]:
     """Modules outside the standard library that the reference interpreter or
     its generator imports; an SDK among them would make the reference agree
@@ -974,6 +1007,7 @@ def check_versions():
 
 def main():
     check_numbered_rules()
+    check_reader_rules()
     check_target_lists()
     check_versions()
     for adapter in (ROOT / "integrations").iterdir():
@@ -1009,8 +1043,8 @@ def main():
         "API surface changed. Review compatibility before updating api.json."
     )
     print(
-        "Layer, import graph, public declaration, numbered rule, target list "
-        "and version gates passed"
+        "Layer, import graph, public declaration, numbered rule, reader rule, "
+        "target list and version gates passed"
     )
 
 

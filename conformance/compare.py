@@ -2906,6 +2906,9 @@ def _invalid_input(base, edits):
             if "set" in edit:
                 node, key = parent(document, edit["set"])
                 node[key] = edit["value"]
+            elif "remove" in edit:
+                node, key = parent(document, edit["remove"])
+                del node[key]
             elif "swap" in edit:
                 (a, i), (b, j) = (parent(document, p) for p in edit["swap"])
                 a[i], b[j] = b[j], a[i]
