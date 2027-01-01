@@ -208,6 +208,7 @@ ORACLE = "|".join(
         "ReconciledTests",
         "ParallelTests",
         "UnchangedTests",
+        "EncodingTests",
         "SarifTests",
         "MigrationTests",
     )
@@ -1960,7 +1961,11 @@ def check():
             'if len(indented) + indented.count("\\n") * (len(os.linesep) - 1) <= 65536:',
             "if True:",
         ),
-        ("reporting.py", "    if len(compact) > 65536:", "    if False:"),
+        (
+            "reporting.py",
+            "        if len(compact) > 65536:\n            raise",
+            "        if False:\n            raise",
+        ),
         (
             "cli.py",
             "sized = found.boundary is not None and found.boundary.size > 0",
@@ -2815,6 +2820,25 @@ def check():
         ),
         ("reporting.py", 'if output != "campaign" and ', "if False and "),
         ("reporting.py", '        ("changes.xml", "changes.xml", "any"),\n', ""),
+        # The canonical v3 bytes (#95, ADR 0080): escaping, the order of data keys,
+        # apiVersion first, manifest last and numbers.
+        (
+            "_encoding.py",
+            'item, ensure_ascii=True, separators=(",", ":"), allow_nan=False',
+            'item, ensure_ascii=False, separators=(",", ":"), allow_nan=False',
+        ),
+        (
+            "_encoding.py",
+            'keys = sorted(value, key=lambda k: k.encode("utf-16-be", "surrogatepass"))',
+            "keys = sorted(value)",
+        ),
+        (
+            "_encoding.py",
+            'keys.insert(0, "apiVersion")',
+            'keys.append("apiVersion")',
+        ),
+        ("_encoding.py", 'keys.append("manifest")', 'keys.insert(0, "manifest")'),
+        ("_encoding.py", "return _number(item)", "return repr(item)"),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -2856,6 +2880,7 @@ def check():
             "parallel",
             "mcp",
             "unchanged",
+            "encoding",
             "sarif",
             "migrate",
         )
@@ -7059,12 +7084,12 @@ def check_dotnet():
         ("Reports.cs", 'before?.ToJson() ?? "null"', 'before?.ToJson() ?? "{}"'),
         (
             "Reports.cs",
-            '("stats.json", Lines(PythonJson.Write(Statistics.Compute(after).ToJson(), PythonJson.Layout.Indented)))',
+            '("stats.json", Summary(Statistics.Compute(after).ToJson(), v3))',
             '("stats.json", Lines(Statistics.Compute(after).ToJson()))',
         ),
         (
             "Reports.cs",
-            '("pool.json", Lines(PythonJson.Write(pool.ToJson(), PythonJson.Layout.Indented)))',
+            '("pool.json", Summary(pool.ToJson(), v3))',
             '("pool.json", Lines(pool.ToJson()))',
         ),
         # The attach harness reproduces only the rules it states, reads a
@@ -8097,6 +8122,32 @@ def check_dotnet():
             "observations.Add(new(cell.Task",
             "observations.Insert(0, new(cell.Task",
         ),
+        # The canonical v3 bytes (#95, ADR 0080), as check() breaks them.
+        (
+            "CanonicalJson.cs",
+            "PythonJson.String(text, value);",
+            "text.Append('\"').Append(value).Append('\"');",
+        ),
+        (
+            "CanonicalJson.cs",
+            "        members.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));\n",
+            "",
+        ),
+        (
+            "CanonicalJson.cs",
+            "Move(members, version, 0);",
+            "Move(members, version, members.Count - 1);",
+        ),
+        (
+            "CanonicalJson.cs",
+            "Move(members, manifest, members.Count - 1);",
+            "Move(members, manifest, 0);",
+        ),
+        (
+            "CanonicalJson.cs",
+            "return Number(double.Parse(",
+            "return PythonJson.Float(double.Parse(",
+        ),
     ]
 
     @contextmanager
@@ -8194,6 +8245,158 @@ def check_dotnet():
 # The package compiles with noUnusedLocals and noUnusedParameters, so a mutant
 # keeps every symbol it disables referenced.
 TYPESCRIPT = [
+    (
+        "tools.ts",
+        'if (typeof value !== "object" || value === null) {',
+        'if (false && (typeof value !== "object" || value === null)) {',
+    ),
+    (
+        "tools.ts",
+        'if (descriptor === undefined || !("value" in descriptor)) {',
+        'if (false && (descriptor === undefined || !("value" in descriptor))) {',
+    ),
+    (
+        "tools.ts",
+        'if (type === "AsyncGeneratorFunction") refuse(',
+        'if (type === "AsyncGeneratorFunction" && false) refuse(',
+    ),
+    (
+        "tools.ts",
+        'typeof (result as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === "function")',
+        'typeof (result as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === "function" && false)',
+    ),
+    (
+        "tools.ts",
+        "heldWrite ? withArmSignal(args, method, session.signal) : args,",
+        "heldWrite && false ? withArmSignal(args, method, session.signal) : args,",
+    ),
+    (
+        "tools.ts",
+        "if (!held && signal instanceof AbortSignal) signal.throwIfAborted();",
+        "if (!held && signal instanceof AbortSignal) void signal.aborted;",
+    ),
+    (
+        "tools.ts",
+        "if (wired.has(definition)) refuse(",
+        "if (wired.has(definition) && false) refuse(",
+    ),
+    (
+        "tools.ts",
+        "if (prototype !== Object.prototype && prototype !== null) {\n"
+        "    throw new TypeError(`Tool ${name} must be a plain object`);",
+        "if (false && (prototype !== Object.prototype && prototype !== null)) {\n"
+        "    throw new TypeError(`Tool ${name} must be a plain object`);",
+    ),
+    (
+        "tools.ts",
+        "for (const key of Reflect.ownKeys(container)) {\n"
+        '    if (typeof key !== "string") throw new TypeError(`Tool ${name} keys must be strings`);',
+        "for (const key of Object.keys(container)) {\n"
+        '    if (typeof key !== "string") throw new TypeError(`Tool ${name} keys must be strings`);',
+    ),
+    (
+        "tools.ts",
+        'if (typeof key !== "string") throw new TypeError(`Tool ${name} keys must be strings`);',
+        'if (typeof key !== "string" && false) throw new TypeError(`Tool ${name} keys must be strings`);',
+    ),
+    (
+        "tools.ts",
+        "original as (...args: unknown[]) => unknown,\n"
+        "            definition,\n"
+        "            heldWrite ? withArmSignal",
+        "original as (...args: unknown[]) => unknown,\n"
+        "            copy,\n"
+        "            heldWrite ? withArmSignal",
+    ),
+    (
+        "engine.ts",
+        'throw this.raise("response_loss");',
+        'throw this.raise("timeout");',
+    ),
+    (
+        "engine.ts",
+        'throw this.raise("response_loss");',
+        "void this.schedule;",
+    ),
+    (
+        "engine.ts",
+        "        return result;\n      } finally {\n        this.running.delete(call);",
+        "        return (void result, undefined as unknown as T);\n      } finally {\n        this.running.delete(call);",
+    ),
+    (
+        "tools.ts",
+        "  for (const key of Reflect.ownKeys(definitions)) {\n    if (typeof key",
+        "  for (const key of Object.keys(definitions)) {\n    if (typeof key",
+    ),
+    (
+        "tools.ts",
+        "throw new ValidationError(`Tool '${key}' is not wired for this arm`);",
+        "void new ValidationError(`Tool '${key}' is not wired for this arm`);",
+    ),
+    (
+        "tools.ts",
+        "    if (kind === undefined) refuse(new ValidationError(`Register tool '${name}' with the Perturb scenario`));",
+        "    if (kind === undefined) { Object.defineProperty(copies, name, { value: definition, enumerable: true }); continue; }",
+    ),
+    (
+        "tools.ts",
+        'if (kind === "write" && probe === undefined)',
+        'if (kind === "write" && probe === undefined && false)',
+    ),
+    (
+        "tools.ts",
+        "const answer = fixture(value, args[0]);",
+        "const answer = (void fixture, value);",
+    ),
+    (
+        "tools.ts",
+        'typeof (answer as { then?: unknown }).then === "function"',
+        'typeof (answer as { then?: unknown }).then === "function" && false',
+    ),
+    (
+        "tools.ts",
+        "const dispatch = signal instanceof AbortSignal ? { agent, signal } : { agent };",
+        "const dispatch = { agent };",
+    ),
+    (
+        "tools.ts",
+        'signal = (details as Record<string, unknown>)["signal"];',
+        "signal = (void details, undefined);",
+    ),
+    (
+        "tools.ts",
+        'if (kind === "call") return port.call(name, invoke, dispatch);',
+        'if (kind === "call") return invoke();',
+    ),
+    (
+        "tools.ts",
+        "return new Receipt(result, !isDeepStrictEqual(await observe(), before));",
+        "return new Receipt(result, (await observe(), void before, false));",
+    ),
+    (
+        "tools.ts",
+        "        const observe = async (): Promise<unknown> => {\n"
+        "          try {\n"
+        "            return await (probe as Probe)();\n"
+        "          } catch (error) {\n"
+        "            if (cancelled(error)) throw error;\n"
+        "            throw port.defect(error);\n"
+        "          }\n"
+        "        };",
+        "        const observe = async (): Promise<unknown> => {\n"
+        "          try {\n"
+        "            return await (probe as Probe)();\n"
+        "          } catch (error) {\n"
+        "            if (cancelled(error)) throw error;\n"
+        "            throw error;\n"
+        "          }\n"
+        "        };",
+    ),
+    (
+        "tools.ts",
+        "if (!(error instanceof Error)) throw port.defect(error);",
+        "if (!(error instanceof Error)) throw error;",
+    ),
     # A fault meant for one agent applies to every agent, yet the parameter stays
     # read, as the compiler requires.
     (
@@ -11036,8 +11239,10 @@ TYPESCRIPT = [
     ),
     (
         "report.ts",
-        '  if (change !== null) outputs.set("comparison.json", comparisonJson(change, "indented"));\n  if (options.sarif',
-        "  if (options.sarif",
+        "  if (change !== null) {\n"
+        '    outputs.set("comparison.json", evidenceJson(after.apiVersion, comparisonValue(change), "indented"));\n'
+        "  }\n",
+        "",
     ),
     (
         "report.ts",
@@ -12653,6 +12858,28 @@ TYPESCRIPT = [
     ),
     ("report.ts", 'if (output !== "campaign" && ', "if (false && "),
     ("report.ts", '    ["changes.xml", "changes.xml", "any"],\n', ""),
+    # The canonical v3 bytes (#95, ADR 0080), as check() breaks them.
+    (
+        "model.ts",
+        'return String(value);\n  if (typeof value === "string") return pythonString(value);',
+        'return String(value);\n  if (typeof value === "string") return JSON.stringify(value);',
+    ),
+    (
+        "model.ts",
+        "filter((key) => !known.includes(key)).sort()];",
+        "filter((key) => !known.includes(key))];",
+    ),
+    (
+        "model.ts",
+        'keys = ["apiVersion", ...keys.filter((key) => key !== "apiVersion")];',
+        'keys = [...keys.filter((key) => key !== "apiVersion"), "apiVersion"];',
+    ),
+    (
+        "model.ts",
+        'keys = [...keys.filter((key) => key !== "manifest"), "manifest"];',
+        'keys = ["manifest", ...keys.filter((key) => key !== "manifest")];',
+    ),
+    ("model.ts", "return String(x);", "return pythonFloat(x);"),
 ]
 
 
@@ -12672,6 +12899,7 @@ def check_typescript():
         "fetch.ts": "dist/test/fetch.test.js",
         "mcp.ts": "dist/test/mcp.test.js",
         "a2a.ts": "dist/test/a2a.test.js",
+        "tools.ts": "dist/test/tools.test.js",
         # The shared report template, copied into the package by its build.
         "../../python/perturb/explore.html": "dist/test/explore-page.test.js",
         "../../python/perturb/changes.html": "dist/test/changes-page.test.js",
@@ -12711,6 +12939,7 @@ def check_typescript():
         "migration.ts": ("migration",),
         "model.ts": (
             "definitions",
+            "encoding",
             "outage",
             "vectors",
             "privacy",

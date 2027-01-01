@@ -15,6 +15,7 @@ from typing import Literal, NotRequired, TypedDict, TypeVar, cast
 from urllib.parse import quote
 from xml.etree import ElementTree as ET
 
+from ._encoding import canonical_json
 from .engine import (
     MAX_METRICS,
     Assurance,
@@ -3293,9 +3294,14 @@ def report_pool(
     change = comparison(before, after) if before is not None else None
     claim(directory, "pool")
     directory.mkdir(parents=True, exist_ok=True)
-    outputs = {"pool.json": json.dumps(summary, indent=2)}
+    v3 = after[0].api_version == V3
+    outputs = {
+        "pool.json": canonical_json(summary) if v3 else json.dumps(summary, indent=2)
+    }
     if change is not None:
-        outputs["comparison.json"] = json.dumps(change, indent=2)
+        outputs["comparison.json"] = (
+            canonical_json(change) if v3 else json.dumps(change, indent=2)
+        )
     _publish(directory, outputs)
     return summary
 
@@ -3305,6 +3311,14 @@ def _finding(plan: Experiment, number: int) -> str:
     platform's line ends, holds at most the 64 KiB a definition may take, else
     compact. A finding that does not fit even compact is refused (#62)."""
     definition = _ordered(plan.definition())
+    if plan.api_version == V3:
+        compact = canonical_json(definition)
+        if len(compact) > 65536:
+            raise ValueError(
+                f"Finding {number} takes {len(compact)} bytes even compact, and run "
+                "reads a definition of at most 65,536; nothing was written"
+            )
+        return compact
     indented = json.dumps(definition, indent=2)
     if len(indented) + indented.count("\n") * (len(os.linesep) - 1) <= 65536:
         return indented
@@ -3342,7 +3356,11 @@ def report_exploration(
     }
     directory.mkdir(parents=True, exist_ok=True)
     document = exploration.document()
-    compact = json.dumps(document, separators=(",", ":"))
+    compact = (
+        canonical_json(document)
+        if exploration.design.api_version == V3
+        else json.dumps(document, separators=(",", ":"))
+    )
     outputs["explore.html"] = template.replace(
         "__PERTURB_DATA__", compact.replace("<", r"\u003c")
     )
@@ -3382,9 +3400,15 @@ def report_search_comparison(
     if template.count("__PERTURB_DATA__") != 1:
         raise ValueError("Report template is incomplete; reinstall Perturb")
     directory.mkdir(parents=True, exist_ok=True)
-    compact = json.dumps(change, separators=(",", ":"))
+    compact = (
+        canonical_json(change)
+        if after.design.api_version == V3
+        else json.dumps(change, separators=(",", ":"))
+    )
     outputs = {
-        "changes.json": json.dumps(change, indent=2),
+        "changes.json": (
+            compact if after.design.api_version == V3 else json.dumps(change, indent=2)
+        ),
         "changes.xml": _search_junit(change),
         "changes.html": template.replace(
             "__PERTURB_DATA__", compact.replace("<", r"\u003c")
@@ -3414,13 +3438,15 @@ def report(
     directory.mkdir(parents=True, exist_ok=True)
     template = files("perturb").joinpath("report.html").read_text(encoding="utf-8")
     document = after.document()
-    embedded = json.dumps(
-        {
-            "before": before.document() if before else None,
-            "after": document,
-            "comparison": change,
-        },
-        separators=(",", ":"),
+    page = {
+        "before": before.document() if before else None,
+        "after": document,
+        "comparison": change,
+    }
+    embedded = (
+        canonical_json(page)
+        if after.api_version == V3
+        else json.dumps(page, separators=(",", ":"))
     ).replace("<", r"\u003c")
     if template.count("__PERTURB_DATA__") != 1:
         raise ValueError("Report template is incomplete; reinstall Perturb")
@@ -3461,13 +3487,25 @@ def report(
     outputs["junit.xml"] = "<?xml version='1.0' encoding='utf-8'?>\n" + ET.tostring(
         suite, encoding="unicode"
     )
-    outputs["stats.json"] = json.dumps(statistics(after), indent=2)
+    outputs["stats.json"] = (
+        canonical_json(statistics(after))
+        if after.api_version == V3
+        else json.dumps(statistics(after), indent=2)
+    )
     if change is not None:
-        outputs["comparison.json"] = json.dumps(change, indent=2)
+        outputs["comparison.json"] = (
+            canonical_json(change)
+            if after.api_version == V3
+            else json.dumps(change, indent=2)
+        )
     if sarif is not None:
         outputs["report.sarif"] = _sarif(_run_sarif(after), sarif)
     # The record goes last: it is the evidence the other files are derived from.
     # It is compact, as the .NET SDK writes it, so that the largest record a run
     # can produce stays within its version's limit.
-    outputs["run.json"] = json.dumps(document, separators=(",", ":"))
+    outputs["run.json"] = (
+        canonical_json(document)
+        if after.api_version == V3
+        else json.dumps(document, separators=(",", ":"))
+    )
     _publish(directory, outputs)
