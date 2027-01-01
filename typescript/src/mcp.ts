@@ -43,6 +43,7 @@ import {
   compact,
   decode,
   detached,
+  disconnected,
   hextets,
   ipv4,
   isObject,
@@ -525,7 +526,7 @@ class Wire {
 function injected(kind: string): Response {
   if (kind === "timeout") throw new DOMException("Perturb injected a read timeout", "TimeoutError");
   if (kind === "response_loss") {
-    throw new TypeError("Perturb injected response_loss: the connection closed before the response");
+    throw disconnected("Perturb injected response_loss: the connection closed before the response");
   }
   return new Response(`Perturb injected ${kind}`, { status: 500 });
 }

@@ -46,12 +46,13 @@ import {
   ownLoop,
   stock,
   toolbox,
+  vercel,
   type Api,
   type Loop,
   type Stock,
   type Tools,
 } from "./stock.js";
-import { ROOT } from "./support.js";
+import { ROOT, disconnected, rejection } from "./support.js";
 
 const STREAM = "text/event-stream";
 const CUSTOM = new Set(Object.keys(INTERVENTIONS));
@@ -450,6 +451,52 @@ test("a cut of a status without a body rejects as a lost connection", async () =
   });
   assert.equal(seen.length, 1);
   assert.ok(seen[0] instanceof TypeError && /connection closed early/.test(seen[0].message), String(seen[0]));
+});
+
+test("a cut body fails as fetch fails when the server closes the connection", async () => {
+  const seen = new Map<number, unknown>();
+  for (const status of [200, 204]) {
+    await execute(plan([{ operation: "model", kind: "cut" }]), async (session) => {
+      const send = faultFetch(session, async () => new Response(status === 200 ? "{}" : null, { status }));
+      await send("https://offline.invalid/v1/chat/completions", { method: "POST", body: "{}" })
+        .then((response) => response.text())
+        .catch((error: unknown) => seen.set(status, error));
+      return { done: 1 };
+    });
+  }
+  assert.deepEqual(rejection(seen.get(200)), rejection(await disconnected("halfway")));
+  assert.deepEqual(rejection(seen.get(204)), rejection(await disconnected("before")));
+  assert.deepEqual(rejection(seen.get(200)), [true, "TypeError", "SocketError", "UND_ERR_SOCKET"]);
+});
+
+test("the Vercel AI SDK sends a request again whose body was cut, and not one that timed out", async () => {
+  // It reads the cause of a failed request. Its wait before the retry is the
+  // one that the answer's headers ask for.
+  const { ai, createOpenAI } = vercel();
+  const told: unknown[] = [];
+  for (const kind of ["cut", "timeout"]) {
+    const [, treated] = rows(
+      await execute(plan([{ operation: "model", kind }]), async (session) => {
+        const fetch = faultFetch(session, async () => {
+          const choice = { index: 0, message: { role: "assistant", content: "Hello." }, finish_reason: "stop" };
+          const body = { id: "c", object: "chat.completion", created: 0, model: "m", choices: [choice] };
+          return new Response(JSON.stringify(body), {
+            headers: { "content-type": "application/json", "retry-after-ms": "1" },
+          });
+        });
+        const model = createOpenAI({ baseURL: "https://offline.invalid/v1", apiKey: "offline", fetch }).chat("m");
+        try {
+          const { text } = await ai.generateText({ model, prompt: "Hello", maxRetries: 1 });
+          if (session.treatment) told.push(text);
+        } catch (error) {
+          told.push([error instanceof DOMException, (error as Error).name]);
+        }
+        return { done: 1 };
+      }),
+    );
+    told.push(treated.events.map((e) => e.name));
+  }
+  assert.deepEqual(told, ["Hello.", ["model", "cut", "model"], [true, "TimeoutError"], ["model", "timeout"]]);
 });
 
 const PROMPT_FILTER = conformance("prompt-filter.json");

@@ -236,10 +236,15 @@ interface AiSdk {
 }
 type OpenAiProvider = Readonly<Record<Api, (model: string) => object>>;
 
+/** The Vercel AI SDK and its OpenAI provider. */
+export function vercel(): { ai: AiSdk; createOpenAI: (options: object) => OpenAiProvider } {
+  const { createOpenAI } = require("@ai-sdk/openai") as { createOpenAI: (options: object) => OpenAiProvider };
+  return { ai: require("ai") as AiSdk, createOpenAI };
+}
+
 /** A loop on the Vercel AI SDK, which starts an answer's tool calls together unless more says otherwise. */
 export function aiSdk(api: Api, stream: boolean, more: object = {}): Loop {
-  const ai = require("ai") as AiSdk;
-  const { createOpenAI } = require("@ai-sdk/openai") as { createOpenAI: (options: object) => OpenAiProvider };
+  const { ai, createOpenAI } = vercel();
   return async (tools, fetch, abortSignal) => {
     const openai = createOpenAI({ baseURL: "https://scripted.invalid/v1", apiKey: "offline", fetch });
     const options = {

@@ -44,6 +44,7 @@ import {
   compact,
   decode,
   detached,
+  disconnected,
   hextets,
   ipv4,
   isObject,
@@ -396,7 +397,7 @@ class Wire {
       if (!(error instanceof Injected)) throw error;
       if (error.kind === "timeout") throw new DOMException("Perturb injected a read timeout", "TimeoutError");
       if (error.kind === "response_loss") {
-        throw new TypeError("Perturb injected response_loss: the connection closed before the response");
+        throw disconnected("Perturb injected response_loss: the connection closed before the response");
       }
       if (error.kind === TASK_FAILED) {
         const result = taskOf(sent, TASK_FAILED, "TASK_STATE_FAILED");

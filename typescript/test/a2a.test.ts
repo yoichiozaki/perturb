@@ -33,7 +33,7 @@ import {
 } from "../src/index.js";
 import { INTERVENTIONS, wireFetch, type Fetch, type Fixture } from "../src/a2a.js";
 import type { JsonObject } from "../src/model.js";
-import { ROOT, received, receivedFields } from "./support.js";
+import { ROOT, disconnected, rejection, received, receivedFields } from "./support.js";
 
 type Row = Run["results"][number];
 
@@ -787,6 +787,26 @@ test("a write's answer is read whole before its commit probe runs", async () => 
       ["commit", "pay"],
     ],
   );
+});
+
+test("a lost response fails as fetch fails when the agent closes the connection", async () => {
+  const seen: unknown[] = [];
+  await execute(
+    plan([{ operation: "pay", kind: "response_loss" }]),
+    async (session) => {
+      let paid = 0;
+      const answer: Fetch = async () => {
+        paid += 1;
+        return new Response('{"jsonrpc":"2.0","id":1,"result":{}}', { headers: { "content-type": "application/json" } });
+      };
+      const send = wireFetch(session, answer, { agents: { [`${BASE}/pay`]: "pay" }, commits: { pay: () => paid } });
+      await send(`${BASE}/pay`, { method: "POST", body: JSON.stringify(SEND) }).catch((error: unknown) => seen.push(error));
+      return { done: 1 };
+    },
+    { pay: "write" },
+  );
+  assert.equal(seen.length, 1);
+  assert.deepEqual(rejection(seen[0]), rejection(await disconnected("before")));
 });
 
 test("a write that its agent answers without a change records no commit", async () => {

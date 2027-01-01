@@ -231,6 +231,16 @@ export function aborted(input: string | URL | Request, init: RequestInit | undef
   return signal?.aborted === true;
 }
 
+/**
+ * The error that fetch gives for a connection that closed early: a TypeError
+ * whose cause is the socket's error. A client may read its code to decide
+ * whether to send the request again, as the Vercel AI SDK does.
+ */
+export function disconnected(message: string): TypeError {
+  const cause = Object.assign(new Error("other side closed"), { name: "SocketError", code: "UND_ERR_SOCKET" });
+  return new TypeError(message, { cause });
+}
+
 /** The bytes of a request's body, and the init that sends the same body again. */
 export async function read(
   input: string | URL | Request,

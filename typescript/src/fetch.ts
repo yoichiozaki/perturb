@@ -25,7 +25,7 @@ import {
 } from "./engine.js";
 import { HarnessError, type AnsweredCall, type Wiring } from "./harness.js";
 import { ValidationError, decode, integer, label } from "./model.js";
-import { DEPTH, DIGITS, DROPPED, read, Unreadable } from "./wire.js";
+import { DEPTH, DIGITS, DROPPED, disconnected, read, Unreadable } from "./wire.js";
 import { Fact } from "./obligations.js";
 
 /** The fetch function a client calls: the global one, or any with its signature. */
@@ -701,8 +701,7 @@ class FaultFetch {
    */
   private async cut(response: Response, flight: Flight, signal: AbortSignal | null): Promise<Response> {
     const body = await this.body(response, signal);
-    const lost = (): TypeError =>
-      new TypeError("Perturb cut the response body: the connection closed early");
+    const lost = (): TypeError => disconnected("Perturb cut the response body: the connection closed early");
     const [attempt, rule] = flight.injections[flight.injections.length - 1] as [number, number];
     for (const [other, otherRule] of flight.injections.slice(0, -1)) this.port.expose(other, otherRule, false);
     flight.injections.length = 0;

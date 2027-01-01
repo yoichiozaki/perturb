@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -28,6 +30,37 @@ export function receivedFields(item: Record<string, unknown>, heard: Array<[unkn
   if (held === undefined) return null;
   const names = new Set(((item["headers"] ?? []) as Array<[string, string]>).map(([name]) => name.toLowerCase()));
   return [...names].filter((name) => held[1].has(name)).sort();
+}
+
+/**
+ * What fetch rejects with when a server really closes the connection: before it
+ * answers, or halfway through the body.
+ */
+export async function disconnected(when: "before" | "halfway"): Promise<unknown> {
+  const server = createServer((request, response) => {
+    if (when === "before") {
+      request.socket.destroy();
+      return;
+    }
+    response.writeHead(200, { "content-length": "20" });
+    response.write("only half", () => response.destroy());
+  });
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  try {
+    await (await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`)).text();
+    return null;
+  } catch (error) {
+    return error;
+  } finally {
+    server.closeAllConnections();
+    await new Promise((closed) => server.close(closed));
+  }
+}
+
+/** What a client can read in the error of a failed request, apart from its words. */
+export function rejection(error: unknown): unknown[] {
+  const cause = error instanceof Error ? (error.cause as { name?: unknown; code?: unknown } | undefined) : undefined;
+  return [error instanceof TypeError, error instanceof Error ? error.name : null, cause?.name, cause?.code];
 }
 
 /** Whether the reader accepts a record; any error but a refusal fails the test. */

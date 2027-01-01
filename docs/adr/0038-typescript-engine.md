@@ -319,6 +319,16 @@ that names the TypeScript track of the roadmap.
   closed connection's `TypeError`. `timeout` rejects with the `DOMException`
   named `TimeoutError`. An abort of the request's own signal leaves the
   effect's exposure unknown and is not noted, as in the other two.
+- **A lost connection has its cause (amended for #89).** When a connection
+  closes, `fetch` gives a `TypeError` whose `cause` is the socket's error, with
+  the code `UND_ERR_SOCKET`, before the answer and in the middle of a body
+  alike. `cut` here, and `response_loss` in slices 5b and 5c, gave the
+  `TypeError` alone. The Vercel AI SDK decides by that code whether to send a
+  request again, so it gave up offline where it retries in production.
+  `disconnected` in the wire module
+  ([ADR 0051](0051-one-wire-module-per-runtime.md)) now builds the error for
+  the three adapters, and their tests compare it with the error of a local
+  server that closes its connection.
 - **Tests through the real SDK.** The OpenAI SDK for Node.js, a development
   dependency that no source imports, drives the adapter as `openai` and
   OpenAI .NET drive the other two. The suite skips the SDK's backoff wait

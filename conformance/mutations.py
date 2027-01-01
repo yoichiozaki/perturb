@@ -13686,8 +13686,8 @@ TYPESCRIPT = [
     ),
     (
         "a2a.ts",
-        '    throw new TypeError("Perturb injected response_loss',
-        '    throw new Error("Perturb injected response_loss',
+        'throw disconnected("Perturb injected response_loss: the connection closed before the response");',
+        'throw new Error(disconnected("Perturb injected response_loss: the connection closed before the response").message);',
     ),
     (
         "a2a.ts",
@@ -14566,6 +14566,22 @@ TYPESCRIPT = [
         "fetch.ts",
         "      report(true);\n      throw lost();",
         "      throw lost();",
+    ),
+    # A connection closes as Node.js reports it: a client may read the code of the
+    # cause to decide whether to send the request again, as the Vercel AI SDK does.
+    ("wire.ts", 'code: "UND_ERR_SOCKET" }', 'code: "UND_ERR_ABORTED" }'),
+    (
+        "fetch.ts",
+        'disconnected("Perturb cut the response body: the connection closed early");',
+        'new TypeError(disconnected("Perturb cut the response body: the connection closed early").message);',
+    ),
+    *(
+        (
+            adapter,
+            'throw disconnected("Perturb injected response_loss: the connection closed before the response");',
+            'throw new TypeError(disconnected("Perturb injected response_loss: the connection closed before the response").message);',
+        )
+        for adapter in ("mcp.ts", "a2a.ts")
     ),
     ("fetch.ts", "      { highWaterMark: 0 },\n", ""),
     (

@@ -628,7 +628,9 @@ const result = await run(
   SDK's own back-off decide the wait. `unauthorized` answers 401 and
   `forbidden` 403, without retry headers: the SDK does not retry them.
 - `cut` returns the real status and headers, but the body stops after half
-  of its bytes with the `TypeError` of a closed connection.
+  of its bytes with the `TypeError` of a closed connection. As in a real
+  `fetch`, its `cause` has the code `UND_ERR_SOCKET`, by which a client may
+  decide to send the request again.
 - `truncate`, `content_filter`, `malformed_arguments`, `unknown_tool`,
   `wrong_type_arguments`, `repeated_call`, `refusal` and `stream_error`
   rewrite a Chat Completions or Responses result, streamed or not, as the
