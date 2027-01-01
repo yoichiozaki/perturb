@@ -99,6 +99,10 @@ def test_script_requires_v3_and_registered_operations():
     script = _script([["a"] * 16] * 256, control=[["b"]] * 256)
     plan = replace(BASE, script=script)
     plan.validate(plan.target, OPERATIONS)
+    # The canonical definition follows experiment.schema.json's order.
+    document = plan.definition()
+    assert list(document)[-1] == "script"
+    assert list(document["script"]) == ["operation", "control", "treatment"]
     with pytest.raises(ValueError):
         Experiment.parse({**plan.definition(), "apiVersion": VERSION})
     for operation in ("a", "b", "model"):

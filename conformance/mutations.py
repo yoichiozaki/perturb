@@ -2931,6 +2931,12 @@ def check():
         ),
         ("_encoding.py", 'keys.append("manifest")', 'keys.insert(0, "manifest")'),
         ("_encoding.py", "return _number(item)", "return repr(item)"),
+        # A recorded script keeps experiment.schema.json's field order.
+        (
+            "_encoding.py",
+            '    "script": "operation control treatment",\n',
+            "",
+        ),
         *(python for _, python, _ in SHARED),
         *DISTILL_PYTHON,
     ]

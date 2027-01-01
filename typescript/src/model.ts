@@ -1743,7 +1743,8 @@ const SHAPES: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map(
   Object.entries({
     definition:
       "name target hypothesis faults:rule checks:check facts:declaration trials seed max_calls deadline_ms " +
-      "profile:profile sampling tolerance confidence domains:map",
+      "profile:profile sampling tolerance confidence domains:map script:script",
+    script: "operation control treatment",
     rule: "operation kind agent after invocation chance start end limit ms value domain until calls",
     check:
       "kind metric limit event prior reset then steps name reference operation role min max per grant consume " +

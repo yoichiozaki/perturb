@@ -289,8 +289,8 @@ A `v3alpha1` run record and exploration have one byte representation ([ADR 0080]
 |---|---|
 | Run record | [run.schema.json](run.schema.json) `/properties`: `apiVersion`, `name`, `target`, `variant`, `results`, `design`, `registered`, `verdict`, `assurance`, `manifest` |
 | Row, event, fact, decision, `registered`, `assurance` | [run.schema.json](run.schema.json) `/$defs/row`, its `events` items, `/$defs/fact`, `/$defs/decision`, `/$defs/registered`, `/$defs/assurance` |
-| Definition (`design`, finding) | [experiment.schema.json](experiment.schema.json) `/properties`: `apiVersion`, `name`, `target`, `hypothesis`, `faults`, `checks`, `facts`, `trials`, `seed`, `max_calls`, `deadline_ms`, `profile`, `sampling`, `tolerance`, `confidence`, `domains` |
-| Fault, check, fact declaration, `profile` | [experiment.schema.json](experiment.schema.json) `/$defs/fault`, the matching branch of `/$defs/check`, `/$defs/declaration`, `/properties/profile` |
+| Definition (`design`, finding) | [experiment.schema.json](experiment.schema.json) `/properties`: `apiVersion`, `name`, `target`, `hypothesis`, `faults`, `checks`, `facts`, `trials`, `seed`, `max_calls`, `deadline_ms`, `profile`, `sampling`, `tolerance`, `confidence`, `domains`, `script` |
+| Fault, check, fact declaration, `profile`, `script` | [experiment.schema.json](experiment.schema.json) `/$defs/fault`, the matching branch of `/$defs/check`, `/$defs/declaration`, `/properties/profile`, `/properties/script` (`operation`, `control`, `treatment`) |
 | Exploration, its candidates, varied calls and boundary | [explore.schema.json](explore.schema.json) `/properties` and the `properties` nested in it |
 | Candidate fault | [explore.schema.json](explore.schema.json) `/$defs/exact`, `/$defs/lasting`, `/$defs/outage` |
 | `changes.json` | [changes.schema.json](changes.schema.json) `/properties`, `/$defs/side`, `/$defs/change`, `/$defs/masked`, `/$defs/lost`, `/$defs/registrations`, and the items of `manifest`; its faults are candidate faults |
