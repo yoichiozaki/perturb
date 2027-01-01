@@ -272,6 +272,8 @@ def gates(job=None, quick=False, gather=False):
         return
     # The three SDKs against the reference on 10,000 more sampled cases.
     yield [PY, "conformance/generate.py", "--sweep", "10000"]
+    # The three command lines' readers on edited records, searches and definitions.
+    yield [PY, "conformance/readers.py"]
     # The benchmarks need a quiet machine, so they only have to build here.
     yield ["dotnet", "build", "dotnet/Bench", "-c", "Release"]
     yield ["dotnet", "restore", "benchmarks/AgentOverhead", "--locked-mode"]
