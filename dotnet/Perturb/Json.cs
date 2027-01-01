@@ -14,7 +14,6 @@ namespace Perturb;
 [JsonSerializable(typeof(SemanticRun.Document), TypeInfoPropertyName = "SemanticDocument")]
 [JsonSerializable(typeof(SemanticRun.Row), TypeInfoPropertyName = "SemanticRow")]
 [JsonSerializable(typeof(SemanticPlan))]
-[JsonSerializable(typeof(SemanticSearch.Catalog))]
 [JsonSerializable(typeof(SemanticSearch.SearchDocument))]
 [JsonSerializable(typeof(Statistics))]
 [JsonSerializable(typeof(Statistics.Signature))]

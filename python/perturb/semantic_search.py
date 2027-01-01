@@ -1,12 +1,12 @@
-"""Explore only declared transformations, independent of generic fault BFS."""
+"""The searches of perturb.dev/v2 that Perturb 1.x wrote: a run of each declared
+transformation, read and verified, no longer written (ADR 0092)."""
 
 import json
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Self
 
 from .model import _fields, decode, integer, label
-from .semantics import LIMIT, SEMANTIC, SemanticPlan, SemanticRun, run_semantic
+from .semantics import LIMIT, SEMANTIC, SemanticPlan, SemanticRun
 
 _ORDER = ("preserve", "change")
 
@@ -157,23 +157,3 @@ def _validate(
         raise ValueError("Search evidence belongs to another case")
     if len(runs) < min(budget, len(plans)) and not (runs and _ended(runs[-1])):
         raise ValueError("Missing candidate")
-
-
-async def explore_semantic(
-    data: bytes,
-    *,
-    variant: str = "fixed",
-    budget: int = 2,
-    stop: Callable[[], bool] = lambda: False,
-) -> SemanticSearch:
-    if len(data) > 65536 or variant not in ("broken", "fixed"):
-        raise ValueError("Invalid catalog or variant")
-    integer(budget, 1, 2)
-    plans = _catalog(decode(data.decode()))
-    runs = []
-    for plan in plans[:budget]:
-        result = await run_semantic(plan, variant=variant, stop=stop)
-        runs.append(result)
-        if _ended(result):
-            break
-    return SemanticSearch(plans, variant, budget, tuple(runs))

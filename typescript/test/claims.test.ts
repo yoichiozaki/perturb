@@ -12,6 +12,7 @@ import { after, describe, test } from "node:test";
 
 import { claim, type Output } from "../src/index.js";
 import { REPLACE_WAITS, replaceFile } from "../src/report.js";
+import { corpus } from "./semantic.js";
 import { ROOT } from "./support.js";
 
 interface File {
@@ -58,15 +59,16 @@ describe("claim follows the shared cases", () => {
         claim(out, item.output);
         return;
       }
-      const noun = item.output === "semantic" ? "semantic result" : item.output;
       assert.throws(() => claim(out, item.output), {
-        message: `${out} holds ${item.refused}; write the ${noun} to another folder`,
+        message: `${out} holds ${item.refused}; write the ${item.output} to another folder`,
       });
     });
   }
 
   test("an unknown output is refused", () => {
     assert.throws(() => claim(folder(), "stats" as Output), /Unknown output "stats"/);
+    // Nothing writes a semantic result since 2.0 (ADR 0092).
+    assert.throws(() => claim(folder(), "semantic" as Output), /Unknown output "semantic"/);
   });
 });
 
@@ -90,7 +92,6 @@ function perturb(...args: string[]): { code: number | null; error: string } {
 
 const V1 = '{"apiVersion":"perturb.dev/v1"}';
 const V2 = '{"apiVersion":"perturb.dev/v2"}';
-const SAMPLE = join(ROOT, "experiments", "semantic", "refund.json");
 const REFUND = join(ROOT, "experiments", "refund.json");
 
 describe("a command claims its folder before it runs or reads anything", () => {
@@ -105,13 +106,6 @@ describe("a command claims its folder before it runs or reads anything", () => {
     ["run.json", V1, ["verify-campaign", "{missing}", "{missing}"], "holds run.json; write the campaign"],
     ["changes.xml", "", ["verify-campaign", "{missing}", "{missing}"], "holds changes.xml; write the campaign"],
     ["pool.json", "{}", ["compare-search", "{missing}", "{missing}"], "holds pool.json; write the comparison"],
-    ["run.json", V1, ["semantic", "run", "{missing}"], "holds run.json of another command; write the semantic result"],
-    [
-      "explore.json",
-      V1,
-      ["semantic", "explore", "{missing}"],
-      "holds explore.json of another command; write the semantic result",
-    ],
   ];
   for (const [held, content, command, message] of cases) {
     test(`${command.slice(0, 2).join(" ")} into a folder with ${held}`, () => {
@@ -137,46 +131,36 @@ describe("a command claims its folder before it runs or reads anything", () => {
     assert.equal(code, 0, error);
   });
 
-  test("ordinary and semantic results never touch each other", () => {
-    const semantic = join(folder(), "semantic");
-    let { code, error } = perturb("semantic", "run", SAMPLE, "--out", semantic);
-    assert.ok(code === 0 || code === 1, error);
-    writeFileSync(join(semantic, "notes.txt"), "mine", "utf8");
-    let kept = snapshot(semantic);
-    for (const [command, message] of [
-      ["run", "holds a semantic run.json; write the report"],
-      ["explore", "holds run.json; write the exploration"],
-    ] as const) {
-      ({ code, error } = perturb(command, REFUND, "--out", semantic));
-      assert.equal(code, 2);
-      assert.ok(error.includes(`${message} to another folder`), error);
-      assert.deepEqual(snapshot(semantic), kept);
-    }
-
-    const ordinary = join(folder(), "ordinary");
-    ({ code, error } = perturb("explore", REFUND, "--variant", "broken", "--out", ordinary));
-    assert.equal(code, 1, error);
-    writeFileSync(join(ordinary, "finding-3.json"), "{}", "utf8");
-    writeFileSync(join(ordinary, "notes.txt"), "mine", "utf8");
-    kept = snapshot(ordinary);
-    for (const action of ["run", "explore"]) {
-      ({ code, error } = perturb("semantic", action, SAMPLE, "--out", ordinary));
-      assert.equal(code, 2);
-      assert.ok(error.includes("holds explore.json of another command"), error);
-      assert.deepEqual(snapshot(ordinary), kept);
-    }
-  });
-
-  test("a semantic result removes every finding of its earlier search", () => {
+  test("an exploration removes every finding of the earlier one", () => {
     const out = folder();
-    writeFileSync(join(out, "explore.json"), V2, "utf8");
+    writeFileSync(join(out, "explore.json"), V1, "utf8");
     for (const name of ["finding-1.json", "finding-3.json", "finding-12.json", "finding-x.json"]) {
       writeFileSync(join(out, name), "{}", "utf8");
     }
-    const { code, error } = perturb("semantic", "run", SAMPLE, "--out", out);
-    assert.ok(code === 0 || code === 1, error);
-    assert.deepEqual(readdirSync(out).sort(), ["finding-x.json", "report.html", "run.json"]);
+    const { code, error } = perturb("explore", join(ROOT, "experiments", "explore", "refund-gate.json"), "--out", out);
+    assert.equal(code, 0, error);
+    assert.deepEqual(readdirSync(out).sort(), ["explore.html", "explore.json", "finding-x.json", "junit.xml"]);
   });
+
+  // The folders that semantic run and semantic explore of 1.x left behind.
+  for (const [held, source, command, message] of [
+    ["run.json", "records/refund-stale-broken.json", "run", "holds a semantic run.json; write the report"],
+    ["run.json", "records/refund-stale-broken.json", "explore", "holds run.json; write the exploration"],
+    ["explore.json", "searches/pairs-broken.json", "run", "holds explore.json; write the report"],
+    ["explore.json", "searches/pairs-broken.json", "explore", "holds a semantic explore.json; write the exploration"],
+  ] as const) {
+    test(`${command} does not replace a semantic ${held}`, () => {
+      const out = folder();
+      writeFileSync(join(out, held), readFileSync(corpus(source)));
+      writeFileSync(join(out, "finding-1.json"), "{}", "utf8");
+      writeFileSync(join(out, "notes.txt"), "mine", "utf8");
+      const kept = snapshot(out);
+      const { code, error } = perturb(command, REFUND, "--out", out);
+      assert.equal(code, 2);
+      assert.ok(error.includes(`${message} to another folder`), error);
+      assert.deepEqual(snapshot(out), kept);
+    });
+  }
 });
 
 // A virus scanner or an indexer may hold a new file for a moment, and Windows

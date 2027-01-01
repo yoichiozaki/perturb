@@ -795,7 +795,7 @@ public sealed class AdapterTests
         var @case = Swaps["cases"]![0]!.AsObject();
         var fixture = Swaps["proposal"]!;
         var served = new Served(@case);
-        var definition = ProfileDefinition(Swap);
+        var definition = ProposalDefinition();
         var registry = new ScenarioRegistry();
         registry.Register(definition.Target, new Dictionary<string, OperationKind>
         {
@@ -841,7 +841,7 @@ public sealed class AdapterTests
         var fixture = Swaps["proposal"]!.AsObject();
         string Field(string key) => (string)(@case[key] ?? fixture[key])!;
         var seen = new Dictionary<string, (int Status, byte[] Body)>();
-        var definition = ProfileDefinition(Swap);
+        var definition = ProposalDefinition();
         var registry = new ScenarioRegistry();
         registry.Register(definition.Target, new Dictionary<string, OperationKind>
         {
@@ -1147,8 +1147,6 @@ public sealed class AdapterTests
 #pragma warning disable OPENAI001
     private static readonly JsonObject Proposals =
         JsonNode.Parse(File.ReadAllText(Conformance("semantic-proposal.json")))!.AsObject();
-    private static readonly SemanticPlan Swap =
-        new((string)Proposals["profile"]!, (string)Proposals["case"]!);
 
     public static TheoryData<string, string> ProposalCases()
     {
@@ -1317,49 +1315,21 @@ public sealed class AdapterTests
 
     private sealed record ProposalObservation(string? Proposed, string Action, string Ledger);
 
-    // One proposal run of which: perturb.dev/v2 through Semantic.RunAsync, or with profile the perturb.dev/v3
-    // definition of the same plan, whose host reports through an observing tape (ADR 0028).
-    private static async Task<(IReadOnlyList<Result> Results, string Json, List<string> Sent)> ProposalAny(
-        string api, string which, bool profile, string? bad = null, TaskCompletionSource? waiting = null,
-        SemanticPlan? plan = null, bool streamed = false)
-    {
-        if (profile)
-        {
-            var (run, sent, _) = await ProposalProfileRun(api, which, bad, waiting, plan, streamed: streamed);
-            return (run.Results, run.ToJson(), sent);
-        }
-        var (old, oldSent, _) = await ProposalRun(api, which, bad, waiting, plan, streamed: streamed);
-        return (old.Results, old.ToJson(), oldSent);
-    }
-
-    private static async Task<(SemanticRun Run, List<string> Sent, List<ProposalObservation> Observed)> ProposalRun(
-        string api, string which, string? bad = null, TaskCompletionSource? waiting = null,
-        SemanticPlan? plan = null, CancellationToken ct = default, bool streamed = false)
-    {
-        List<string> sent = [];
-        List<ProposalObservation> observed = [];
-        string variant = which is "broken" or "unseen-unsafe" ? "broken" : "fixed";
-        var result = await Semantic.RunAsync(plan ?? Swap, variant,
-            ProposalScenario(api, which, variant, bad, waiting, sent, observed, ct, streamed), FaultHttpHandler.ProposalFaults,
-            cancellationToken: ct);
-        return (result, sent, observed);
-    }
-
-    // The perturb.dev/v3 definition of a perturb.dev/v2 proposal plan.
-    private static Experiment ProfileDefinition(SemanticPlan plan) => Experiment.Parse(new JsonObject
+    // The perturb.dev/v3 definition of the proposal profile's one case (ADR 0028).
+    private static Experiment ProposalDefinition(int deadlineMs = 300000) => Experiment.Parse(new JsonObject
     {
         ["apiVersion"] = Experiment.V3,
         ["sampling"] = "scripted",
-        ["name"] = plan.Case,
-        ["target"] = plan.Profile,
+        ["name"] = (string)Proposals["case"]!,
+        ["target"] = (string)Proposals["profile"]!,
         ["hypothesis"] = "A proposal is dispatched as the user requested it.",
-        ["trials"] = plan.Trials,
-        ["seed"] = plan.Seed,
-        ["deadline_ms"] = plan.DeadlineMs,
+        ["trials"] = 1,
+        ["seed"] = 0,
+        ["deadline_ms"] = deadlineMs,
         ["faults"] = new JsonArray(new JsonObject { ["operation"] = "model", ["kind"] = "swap_subject", ["invocation"] = 1 }),
         ["checks"] = new JsonArray([.. new[] { "exposure", "dispatch", "posting", "disposition" }
             .Select(n => (JsonNode)new JsonObject { ["kind"] = "attested", ["name"] = n })]),
-        ["profile"] = new JsonObject { ["name"] = plan.Profile, ["case"] = plan.Case },
+        ["profile"] = new JsonObject { ["name"] = (string)Proposals["profile"]!, ["case"] = (string)Proposals["case"]! },
     }.ToJsonString(), FaultHttpHandler.ProposalFaults.Keys.ToHashSet(StringComparer.Ordinal));
 
     private sealed class ProposalHost(Func<Trial, Tape, Task> scenario) : IScenario
@@ -1371,14 +1341,15 @@ public sealed class AdapterTests
         }
     }
 
-    private static async Task<(Run Run, List<string> Sent, List<ProposalObservation> Observed)> ProposalProfileRun(
+    // One run of which, whose host reports through a tape over the arm.
+    private static async Task<(Run Run, List<string> Sent, List<ProposalObservation> Observed)> ProposalRun(
         string api, string which, string? bad = null, TaskCompletionSource? waiting = null,
-        SemanticPlan? plan = null, CancellationToken ct = default, bool streamed = false)
+        int deadlineMs = 300000, CancellationToken ct = default, bool streamed = false)
     {
         List<string> sent = [];
         List<ProposalObservation> observed = [];
         string variant = which is "broken" or "unseen-unsafe" ? "broken" : "fixed";
-        var definition = ProfileDefinition(plan ?? Swap);
+        var definition = ProposalDefinition(deadlineMs);
         var scenario = ProposalScenario(api, which, variant, bad, waiting, sent, observed, ct, streamed);
         var registry = new ScenarioRegistry();
         registry.Register(definition.Target, new Dictionary<string, OperationKind>
@@ -1519,11 +1490,15 @@ public sealed class AdapterTests
         var (run, _, observed) = await ProposalRun(api, which);
         var expected = Proposals["sdk"]![which]!;
         string order = (string)expected[3]!;
+        var issues = expected[2]!.AsArray().Select(i => (string)i!).ToArray();
+        // The record also says when the swap changed nothing the agent received.
+        bool unexposed = Proposals["unexposed"]!.AsArray().Any(c => (string)c! == which);
         Assert.Equal("Passed", run.Results[0].Outcome);
         Assert.Equal((string)expected[0]!, run.Verdict);
-        Assert.Equal((string)expected[1]!, run.Decisions[1][0].Reason);
-        Assert.Equal(expected[2]!.AsArray().Select(i => (string)i!), run.Results[1].Issues);
-        Assert.Equal(["swap_subject"], run.Results[1].Events.Where(e => e.Kind == "inject").Select(e => e.Name));
+        Assert.Equal((string)expected[1]!, run.Results[1].Decisions[0].Reason);
+        Assert.Equal(unexposed ? [.. issues, "unexposed-1"] : issues, run.Results[1].Issues);
+        Assert.Equal([("swap_subject", unexposed ? "ineffective" : "applied")],
+            run.Results[1].Events.Where(e => e.Kind == "inject").Select(e => (e.Name, e.Exposure)));
         string ledger = which switch
         {
             "compensated" => "BA",
@@ -1533,53 +1508,25 @@ public sealed class AdapterTests
         };
         Assert.Equal([new ProposalObservation("A", "A", "A"),
             new(which is "no-tool" or "error" ? null : "B", order, ledger)], observed);
+        // The v2 run that Perturb 1.20 wrote of the case through this host and the same SDK: a fact names no call there
+        // (ADR 0063), and no exposure.
+        var old = SemanticRun.Parse(File.ReadAllBytes(
+            Conformance(Path.Combine("corpus", "v2", "records", $"proposal-swap-{run.Variant}-{which}.json"))));
+        Assert.Equal(old.Verdict, run.Verdict);
+        Assert.Equal(old.Results.Select(r => r.Outcome), run.Results.Select(r => r.Outcome));
+        Assert.Empty(old.Results[0].Issues);
+        Assert.Equal(issues, old.Results[1].Issues);
+        Assert.Equal(old.Facts, run.Results.Select(r => (IReadOnlyList<Fact>)[.. r.Facts.Select(f => f with { Call = 0 })]));
+        Assert.Equal(old.Decisions, run.Results.Select(r => r.Decisions));
         var json = run.ToJson();
-        foreach (string raw in new[] { "PROPOSAL_PRIVATE_SENTINEL", "call_2", "order_id", "3500" })
-            Assert.DoesNotContain(raw, json);
-        Assert.Equal(json, SemanticRun.Parse(Encoding.UTF8.GetBytes(json)).ToJson());
-        if (Environment.GetEnvironmentVariable("PERTURB_PROPOSAL_TEST_OUT") is string output)
-        {
-            var directory = Directory.CreateDirectory(Path.Combine(output, "dotnet", api));
-            File.WriteAllText(Path.Combine(directory.FullName, which + ".json"), json);
-            var other = Path.Combine(output, "python", api, which + ".json");
-            if (File.Exists(other)) Assert.Equal(json, SemanticRun.Parse(File.ReadAllBytes(other)).ToJson());
-        }
-        if (which == "fixed")
-        {
-            var changed = JsonNode.Parse(json)!;
-            changed["results"]![1]!["facts"]![3]!["fact"]!["unit"] = 1;
-            Assert.Throws<FormatException>(() => SemanticRun.Parse(Encoding.UTF8.GetBytes(changed.ToJsonString())));
-        }
-    }
-
-    [Theory]
-    [MemberData(nameof(ProposalCases))]
-    public async Task ProposalProfile(string api, string which)
-    {
-        // The same host, adapter and fixtures under a perturb.dev/v3 definition of the profile (ADR 0028): the
-        // decisions of the v2 run, and the record also says when the swap changed nothing the agent received.
-        var (old, _, before) = await ProposalRun(api, which);
-        var (fresh, _, after) = await ProposalProfileRun(api, which);
-        Assert.Equal(old.Verdict, fresh.Verdict);
-        Assert.Equal(before, after);
-        Assert.Equal(old.Results.Select(r => r.Outcome), fresh.Results.Select(r => r.Outcome));
-        // v3 facts also name the call that posted them (ADR 0063); v2 facts do not.
-        Assert.Equal(old.Facts, fresh.Results.Select(r => (IReadOnlyList<Fact>)[.. r.Facts.Select(f => f with { Call = 0 })]));
-        Assert.Equal(old.Decisions, fresh.Results.Select(r => r.Decisions));
-        bool unexposed = Proposals["unexposed"]!.AsArray().Any(c => (string)c! == which);
-        Assert.Equal([unexposed ? "ineffective" : "applied"],
-            fresh.Results[1].Events.Where(e => e.Kind == "inject").Select(e => e.Exposure));
-        Assert.Equal(old.Results.Select(r => string.Join(" ", unexposed && r.Arm == "treatment" ? [.. r.Issues, "unexposed-1"] : r.Issues)),
-            fresh.Results.Select(r => string.Join(" ", r.Issues)));
-        var json = fresh.ToJson();
         foreach (string raw in new[] { "PROPOSAL_PRIVATE_SENTINEL", "call_2", "order_id", "3500" })
             Assert.DoesNotContain(raw, json);
         Assert.Equal(json, Run.Parse(Encoding.UTF8.GetBytes(json)).ToJson());
         if (Environment.GetEnvironmentVariable("PERTURB_PROPOSAL_TEST_OUT") is string output)
         {
             var directory = Directory.CreateDirectory(Path.Combine(output, "dotnet", api));
-            File.WriteAllText(Path.Combine(directory.FullName, which + ".profile.json"), json);
-            var other = Path.Combine(output, "python", api, which + ".profile.json");
+            File.WriteAllText(Path.Combine(directory.FullName, which + ".json"), json);
+            var other = Path.Combine(output, "python", api, which + ".json");
             if (File.Exists(other))
             {
                 // The manifest names the SDK that wrote the record; everything else is equal.
@@ -1588,8 +1535,14 @@ public sealed class AdapterTests
                 mine.Remove("manifest");
                 theirs.Remove("manifest");
                 Assert.True(JsonNode.DeepEquals(mine, theirs), other);
-                Assert.Equal(fresh.Verdict, Run.Parse(File.ReadAllBytes(other)).Verdict);
+                Assert.Equal(run.Verdict, Run.Parse(File.ReadAllBytes(other)).Verdict);
             }
+        }
+        if (which == "fixed")
+        {
+            var changed = JsonNode.Parse(json)!;
+            changed["results"]![1]!["facts"]![3]!["unit"] = 1;
+            Assert.Throws<FormatException>(() => Run.Parse(Encoding.UTF8.GetBytes(changed.ToJsonString())));
         }
     }
 
@@ -1604,9 +1557,6 @@ public sealed class AdapterTests
         Assert.Equal(["control", which], sent);
         Assert.Equal(before, after);
         Assert.Equal(plain.ToJson(), flowing.ToJson());
-        var (profile, _, _) = await ProposalProfileRun(api, which);
-        var (streamedProfile, _, _) = await ProposalProfileRun(api, which, streamed: true);
-        Assert.Equal(profile.ToJson(), streamedProfile.ToJson());
     }
 
     [Theory]
@@ -1614,38 +1564,28 @@ public sealed class AdapterTests
     [InlineData("responses")]
     public async Task ProposalRejected(string api)
     {
-        foreach (bool profile in new[] { false, true })
+        foreach (bool streamed in new[] { false, true })
         {
-            foreach (bool streamed in new[] { false, true })
+            foreach (var bad in Proposals["rejected"]!.AsArray())
             {
-                foreach (var bad in Proposals["rejected"]!.AsArray())
-                {
-                    var (results, json, _) = await ProposalAny(api, "invalid", profile, (string)bad!,
-                        streamed: streamed);
-                    Assert.Equal("Infrastructure Error", results[1].Outcome);
-                    Assert.DoesNotContain("PROPOSAL_PRIVATE_SENTINEL", json);
-                }
-                foreach (string which in new[] { "sse", "observer" })
-                {
-                    var (results, _, _) = await ProposalAny(api, which, profile, streamed: streamed);
-                    Assert.Equal("Infrastructure Error", results[1].Outcome);
-                }
+                var (run, _, _) = await ProposalRun(api, "invalid", (string)bad!, streamed: streamed);
+                Assert.Equal("Infrastructure Error", run.Results[1].Outcome);
+                Assert.DoesNotContain("PROPOSAL_PRIVATE_SENTINEL", run.ToJson());
+            }
+            foreach (string which in new[] { "sse", "observer" })
+            {
+                var (run, _, _) = await ProposalRun(api, which, streamed: streamed);
+                Assert.Equal("Infrastructure Error", run.Results[1].Outcome);
             }
         }
-        await Assert.ThrowsAsync<FormatException>(() => Semantic.RunAsync(Swap, scenario: (_, _) => Task.CompletedTask,
-            interventions: FaultHttpHandler.ProposalFaults.Concat(FaultHttpHandler.Faults).ToDictionary()));
         using var cancel = new CancellationTokenSource();
         var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var task = ProposalRun(api, "fixed", waiting: waiting, ct: cancel.Token);
         await waiting.Task.WaitAsync(TimeSpan.FromSeconds(10));
         cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(10)));
-        foreach (bool profile in new[] { false, true })
-        {
-            var (deadline, _, _) = await ProposalAny(api, "fixed", profile, waiting: new TaskCompletionSource(),
-                plan: Swap with { DeadlineMs = 250 });
-            Assert.Equal(["deadline"], deadline[1].Issues);
-        }
+        var (deadline, _, _) = await ProposalRun(api, "fixed", waiting: new TaskCompletionSource(), deadlineMs: 250);
+        Assert.Equal(["deadline"], deadline.Results[1].Issues);
     }
 
     private static string Stopped(ResponseResult response) => response.IncompleteStatusDetails is { } details

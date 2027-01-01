@@ -1,13 +1,57 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
 import { V3, ValidationError, readDocument } from "../src/index.js";
 
 /** The repository root: this module runs from typescript/dist/test. */
 export const ROOT = resolve(fileURLToPath(import.meta.url), "../../../..");
+
+const CLI = join(ROOT, "typescript", "dist", "src", "cli.js");
+let runs = 0;
+
+/**
+ * One invocation of the command line in cwd, in this process: each import of the
+ * module under a new query string runs its top level, and so `main`, once.
+ * A process per reader spent most of the file's minute starting Node on a
+ * loaded runner. The command line writes strings; the test runner's binary
+ * reports, which it may flush meanwhile, pass through.
+ */
+export async function commandLine(
+  args: readonly string[],
+  cwd: string,
+): Promise<{ code: number | null; output: string; error: string }> {
+  const { argv } = process;
+  const before = process.cwd();
+  const streams = [process.stdout, process.stderr] as const;
+  const writes = streams.map((stream) => stream.write);
+  const [output, error] = [[], []] as [string[], string[]];
+  streams.forEach((stream, index) => {
+    const sink = index === 0 ? output : error;
+    const write = writes[index] as typeof stream.write;
+    stream.write = ((chunk: unknown, ...rest: unknown[]) => {
+      if (typeof chunk !== "string") return (write as (...parts: unknown[]) => boolean).call(stream, chunk, ...rest);
+      sink.push(chunk);
+      return true;
+    }) as typeof stream.write;
+  });
+  process.argv = [argv[0] as string, CLI, ...args];
+  process.chdir(cwd);
+  try {
+    runs += 1;
+    await import(`${pathToFileURL(CLI).href}?run=${runs}`);
+    return { code: Number(process.exitCode ?? 0), output: output.join(""), error: error.join("") };
+  } finally {
+    streams.forEach((stream, index) => {
+      stream.write = writes[index] as typeof stream.write;
+    });
+    process.argv = argv;
+    process.chdir(before);
+    process.exitCode = undefined;
+  }
+}
 
 /** `definition` in `version`, with scripted sampling in perturb.dev/v3 alone: an earlier contract refuses it (ADR 0092). */
 export function under(version: string, definition: object): { [key: string]: unknown } {

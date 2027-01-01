@@ -11,6 +11,5 @@
     <EmbeddedResource Include="..\..\python\perturb\report.html" LogicalName="report.html" />
     <EmbeddedResource Include="..\..\python\perturb\explore.html" LogicalName="explore.html" />
     <EmbeddedResource Include="..\..\python\perturb\changes.html" LogicalName="changes.html" />
-    <EmbeddedResource Include="..\..\python\perturb\semantic.html" LogicalName="semantic.html" />
   </ItemGroup>
 </Project>

@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using Xunit;
 
@@ -8,44 +7,22 @@ namespace Perturb.Tests;
 public sealed class SemanticPolicyTests
 {
     [Fact]
-    public async Task BothWorkflowsExerciseTheDeclaredChangeAndReplay()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "conformance", "semantic-policy.json")))
-            dir = dir.Parent;
-        Assert.NotNull(dir);
-        var vectors = File.ReadAllBytes(Path.Combine(dir.FullName, "conformance", "semantic-policy.json"));
-        using var json = JsonDocument.Parse(vectors);
-        foreach (var v in json.RootElement.EnumerateArray())
-        {
-            SemanticPlan plan = new("policy.v1", v[0].GetString()!);
-            var run = await Semantic.RunAsync(plan, v[1].GetString()!);
-            Assert.Equal(v[2].GetString(), run.Verdict);
-            Assert.Equal("Passed", run.Results[0].Outcome);
-            Assert.True(run.Decisions[1][0].Passed);
-            if (v[3].GetString() != "") Assert.Contains(run.Decisions[1], d => d.Reason == v[3].GetString());
-            var record = run.ToJson();
-            Assert.Equal(record, SemanticRun.Parse(Encoding.UTF8.GetBytes(record)).ToJson());
-        }
-    }
-
-    [Fact]
     public async Task WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair()
     {
-        var lodging = await Semantic.RunAsync(new("policy.v1", "lodging-first"), "broken");
-        Assert.Equal(["check-3"], lodging.Results[1].Issues);
-        Assert.Equal(new Decision(false, "mismatch", 7, 4), lodging.Decisions[1][2]);
-        var preserve = await Semantic.RunAsync(new("policy.v1", "preserve"), "broken");
-        Assert.Equal(["check-6"], preserve.Results[1].Issues);
-        Assert.Equal(new Decision(false, "route-drift", 8), preserve.Decisions[1][5]);
-        var late = await Semantic.RunAsync(new("policy.v1", "late"), "broken");
-        Assert.Equal(new Decision(false, "late", 6, 8), late.Decisions[1][2]);
+        var lodging = (await Profiled.RunAsync("policy.v1", "lodging-first", "broken")).Results[1];
+        Assert.Equal(["check-3"], lodging.Issues);
+        Assert.Equal(new Decision(false, "mismatch", 7, 4), lodging.Decisions[2]);
+        var preserve = (await Profiled.RunAsync("policy.v1", "preserve", "broken")).Results[1];
+        Assert.Equal(["check-6"], preserve.Issues);
+        Assert.Equal(new Decision(false, "route-drift", 8), preserve.Decisions[5]);
+        var late = (await Profiled.RunAsync("policy.v1", "late", "broken")).Results[1];
+        Assert.Equal(new Decision(false, "late", 6, 8), late.Decisions[2]);
     }
 
     [Fact]
-    public async Task ForgedCitationAndCrossTrialPairCannotReplay()
+    public void ForgedCitationAndCrossTrialPairCannotReplay()
     {
-        var run = await Semantic.RunAsync(new("policy.v1", "preserve", Trials: 2));
+        var run = Profiled.Frozen("policy-preserve-fixed-2-trials");
         foreach (bool citation in new[] { true, false })
         {
             var record = JsonNode.Parse(run.ToJson())!;
@@ -56,8 +33,8 @@ public sealed class SemanticPolicyTests
         }
     }
 
-    private static Task<SemanticRun> Probe(string mode) =>
-        Semantic.RunAsync(new("policy.v1", "empty"), scenario: async (trial, tape) =>
+    private static Task<Run> Probe(string mode) =>
+        Profiled.RunAsync("policy.v1", "empty", scenario: async (trial, tape) =>
         {
             tape.Add(new("query", 1, 30, Actor: 1, Unit: 1));
             bool treatment = await trial.ReadAsync("search", _ => Task.FromResult("current")) != "current";
@@ -85,13 +62,13 @@ public sealed class SemanticPolicyTests
     public async Task MissingOrUnchangedHistoryCannotPassOrMaskKnownViolation()
     {
         var missing = await Probe("missing");
-        Assert.Null(missing.Decisions[1][2].Passed);
+        Assert.Null(missing.Results[1].Decisions[2].Passed);
         Assert.Equal("incomplete", missing.Verdict);
         var unchanged = await Probe("unchanged");
         Assert.Equal("incomplete", unchanged.Verdict);
-        Assert.Equal("no-delta", unchanged.Decisions[1][0].Reason);
+        Assert.Equal("no-delta", unchanged.Results[1].Decisions[0].Reason);
         var mixed = await Probe("mixed");
         Assert.Equal("violation", mixed.Verdict);
-        Assert.Equal(new Decision(false, "mismatch", 6, 3), mixed.Decisions[1][2]);
+        Assert.Equal(new Decision(false, "mismatch", 6, 3), mixed.Results[1].Decisions[2]);
     }
 }

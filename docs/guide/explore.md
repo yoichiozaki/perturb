@@ -101,7 +101,7 @@ in TypeScript. A resume inherits the recorded proposal limit unless you give
 another. Use a total, not an increment: it must cover every proposal the
 reader counted, including the earlier drain. Previously unrun sets can now
 run; verified candidates do not run twice. A complete search returns itself.
-`v1` and `semantic explore` refuse `--work`.
+`v1` refuses `--work`.
 
 Read `halt` as the reason the search could not finish, not its verdict:
 `budget` (candidates), `size` (the next candidate would exceed the record

@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { EOL, tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -14,6 +14,7 @@ import { after, describe, test } from "node:test";
 
 import { readRecord } from "../src/index.js";
 import { pythonFloat, pythonJson, wilson } from "../src/report.js";
+import { corpus } from "./semantic.js";
 import { ROOT } from "./support.js";
 
 const CLI = join(ROOT, "typescript", "dist", "src", "cli.js");
@@ -235,9 +236,7 @@ describe("the perturb command line", () => {
     );
     // A folder exists too; an empty path names nothing and is a usage error.
     assert.equal(perturb("run", "experiments/refund.json", "--stop-file", SCRATCH, "--out", out).code, 3);
-    for (const command of [["run", "experiments/refund.json"], ["semantic", "run", "samples/semantic-refund.json"]]) {
-      assert.equal(perturb(...command, "--stop-file", "", "--out", out).code, 2, command.join(" "));
-    }
+    assert.equal(perturb("run", "experiments/refund.json", "--stop-file", "", "--out", out).code, 2);
   });
 
   test("report files have the platform's line endings, as Python writes them", () => {
@@ -289,137 +288,42 @@ describe("the perturb command line", () => {
     assert.ok(!existsSync(out));
   });
 
-  test("a semantic run prints its decisions, verify reprints them, and the folder holds only this run", () => {
-    const out = join(SCRATCH, "semantic");
-    mkdirSync(out);
-    // An earlier search of its own, its findings and the files a v1 run derives are removed, not mixed in.
-    writeFileSync(join(out, "explore.json"), '{"apiVersion":"perturb.dev/v2"}');
-    for (const stale of ["finding-1.json", "stats.json", "junit.xml"]) writeFileSync(join(out, stale), "{}");
-    const ran = perturb("semantic", "run", "experiments/semantic/refund.json", "--variant", "broken", "--out", out);
-    assert.equal(ran.code, 1);
-    assert.deepEqual(ran.lines, [
-      "semantic broken violation",
-      "refund.v1 stale violation",
-      "1 control Passed",
-      "1 treatment Failed check-2",
-      "  2 agrees: truth fact=4 reference=2",
-    ]);
-    assert.deepEqual(readdirSync(out).sort(), ["report.html", "run.json"]);
-    const page = readFileSync(join(out, "report.html"), "utf8");
-    assert.ok(!page.includes("__SUMMARY__") && page.includes("  2 agrees: truth fact=4 reference=2"));
-    const verified = perturb("semantic", "verify", join(out, "run.json"));
-    assert.deepEqual([verified.code, verified.lines], [1, ran.lines]);
-    // Whitespace is not evidence: a record past a design's limit, but within a record's, is read whole.
-    writeFileSync(join(out, "padded.json"), " ".repeat(70000) + readFileSync(join(out, "run.json"), "utf8"));
-    const padded = perturb("semantic", "verify", join(out, "padded.json"));
-    assert.deepEqual([padded.code, padded.lines], [1, ran.lines]);
-    // A record verify recomputes refuses a decision that differs from its facts.
-    const record = JSON.parse(readFileSync(join(out, "run.json"), "utf8")) as {
+  test("replay and verify-search read a semantic file whole and recompute it", () => {
+    const { files } = JSON.parse(readFileSync(join(ROOT, "conformance", "semantic-lines.json"), "utf8")) as {
+      files: Record<string, { exit: number; lines: string[] }>;
+    };
+    // Whitespace is not evidence: a run past a design's limit and a search past a run's are read whole.
+    for (const [command, name, padding] of [
+      ["replay", "records/refund-stale-broken.json", 70000],
+      ["verify-search", "searches/pairs-broken.json", 4 * 1024 * 1024],
+    ] as const) {
+      const padded = join(SCRATCH, `padded-${command}.json`);
+      writeFileSync(padded, " ".repeat(padding) + readFileSync(corpus(name), "utf8"));
+      const read = perturb(command, padded);
+      assert.deepEqual([read.code, read.lines, read.error], [files[name]?.exit, files[name]?.lines, ""]);
+    }
+    // A decision that differs from the facts is refused, and report still reads no semantic run.
+    const record = JSON.parse(readFileSync(corpus("records/refund-stale-broken.json"), "utf8")) as {
       results: { decisions: { reason: string }[] }[];
     };
     (record.results[1]?.decisions[1] as { reason: string }).reason = "ok";
-    writeFileSync(join(out, "forged.json"), JSON.stringify(record));
-    const forged = perturb("semantic", "verify", join(out, "forged.json"));
-    assert.equal(forged.code, 2);
-    assert.match(forged.error, /^perturb: Semantic derivation differs from evidence/);
+    const forged = join(SCRATCH, "forged-semantic.json");
+    writeFileSync(forged, JSON.stringify(record));
+    const refused = perturb("replay", forged);
+    assert.equal(refused.code, 2);
+    assert.match(refused.error, /^perturb: Semantic derivation differs from evidence/);
+    const out = join(SCRATCH, "semantic-report");
+    assert.equal(perturb("report", corpus("records/refund-stale-fixed.json"), "--out", out).code, 2);
+    assert.ok(!existsSync(out));
   });
 
-  test("semantic explore writes a finding per violated case, and each finding reproduces its run", () => {
-    const out = join(SCRATCH, "semantic-search");
-    const found = perturb("semantic", "explore", "experiments/semantic/pairs.json", "--variant", "broken", "--out", out);
-    assert.equal(found.code, 1);
-    assert.deepEqual(found.lines, [
-      "semantic broken violation",
-      "eligible=2 attempted=2 observed=2 passed=0 violated=2 unknown=0",
-      "policy.v1 preserve violation",
-      "  reorder: meal to meal, same route",
-      "1 control Passed",
-      "  fact=4 delivered value=0 unit=0 source=7 revision=2",
-      "  fact=5 delivered value=0 unit=0 source=9 revision=1",
-      "  fact=7 meal value=10000 unit=1 source=7 revision=2",
-      "  fact=8 route value=1 unit=0 source=0 revision=0",
-      "1 treatment Failed check-6",
-      "  fact=4 delivered value=0 unit=0 source=9 revision=1",
-      "  fact=5 delivered value=0 unit=0 source=7 revision=2",
-      "  fact=7 meal value=10000 unit=1 source=9 revision=1",
-      "  fact=8 route value=2 unit=0 source=0 revision=0",
-      "  6 pair: route-drift fact=8 reference=0",
-      "policy.v1 change violation",
-      "  conflicting revision: meal to abstain",
-      "1 control Passed",
-      "  fact=4 delivered value=0 unit=0 source=7 revision=2",
-      "  fact=5 delivered value=0 unit=0 source=9 revision=1",
-      "  fact=7 meal value=10000 unit=1 source=7 revision=2",
-      "1 treatment Failed missing-2 check-5 check-6",
-      "  fact=4 delivered value=0 unit=0 source=7 revision=2",
-      "  fact=5 delivered value=0 unit=0 source=9 revision=2",
-      "  fact=7 meal value=10000 unit=1 source=7 revision=2",
-      "  2 truth: undetermined fact=7 reference=0",
-      "  5 disposition: conflict fact=7 reference=0",
-      "  6 pair: transition fact=7 reference=0",
-    ]);
-    assert.deepEqual(readdirSync(out).sort(), ["explore.json", "finding-1.json", "finding-2.json", "report.html"]);
-    const verified = perturb("semantic", "verify-search", join(out, "explore.json"));
-    assert.deepEqual([verified.code, verified.lines], [1, found.lines]);
-    // Whitespace is not evidence: a search past a record's limit, but within a search's, is read whole.
-    const padded = join(SCRATCH, "padded-search.json");
-    writeFileSync(padded, " ".repeat(4 * 1024 * 1024) + readFileSync(join(out, "explore.json"), "utf8"));
-    const read = perturb("semantic", "verify-search", padded);
-    assert.deepEqual([read.code, read.lines], [1, found.lines]);
-    const search = JSON.parse(readFileSync(join(out, "explore.json"), "utf8")) as { runs: unknown[] };
-    for (const [i, run] of search.runs.entries()) {
-      const again = join(SCRATCH, `semantic-finding-${i + 1}`);
-      const ran = perturb("semantic", "run", join(out, `finding-${i + 1}.json`), "--variant", "broken", "--out", again);
-      assert.equal(ran.code, 1);
-      assert.deepEqual(JSON.parse(readFileSync(join(again, "run.json"), "utf8")), run);
-    }
-    // A fixed search over the same folder passes and leaves no finding behind.
-    const fixed = perturb("semantic", "explore", "experiments/semantic/pairs.json", "--out", out);
-    assert.equal(fixed.code, 0);
-    assert.deepEqual(readdirSync(out).sort(), ["explore.json", "report.html"]);
-    const partial = perturb("semantic", "explore", "experiments/semantic/pairs.json", "--budget", "1", "--out", out);
-    assert.deepEqual(partial.lines.slice(0, 2), [
-      "semantic fixed incomplete",
-      "eligible=2 attempted=1 observed=1 passed=1 violated=0 unknown=0",
-    ]);
-    assert.equal(partial.code, 3);
-  });
-
-  test("semantic usage errors exit 2 with argparse's messages and write nothing", () => {
-    const out = join(SCRATCH, "semantic-invalid");
-    const large = join(SCRATCH, "large.json");
-    writeFileSync(large, " ".repeat(65537));
-    for (const [args, message] of [
-      [["semantic"], "perturb semantic: error: the following arguments are required: action"],
-      [
-        ["semantic", "frobnicate"],
-        "perturb semantic: error: argument action: invalid choice: 'frobnicate' " +
-          "(choose from run, explore, verify, verify-search)",
-      ],
-      [["semantic", "run"], "perturb semantic run: error: the following arguments are required: path"],
-      [
-        ["semantic", "run", "experiments/semantic/refund.json", "--variant", "other", "--out", out],
-        "perturb semantic run: error: argument --variant: invalid choice: 'other' (choose from broken, fixed)",
-      ],
-      [
-        ["semantic", "explore", "experiments/semantic/pairs.json", "--budget", "1.5", "--out", out],
-        "perturb semantic explore: error: argument --budget: invalid integer: '1.5'",
-      ],
-      [
-        ["semantic", "run", "experiments/semantic/refund.json", "--out", out, "--out", out],
-        "perturb semantic run: error: option --out specified more than once",
-      ],
-      [["semantic", "verify", "x", "--out", out], "perturb: error: unrecognized arguments: --out"],
-      [["semantic", "run", "experiments/semantic/refund.json", "--budget", "1"], "perturb: error: unrecognized arguments: --budget"],
-      [["semantic", "explore", "experiments/semantic/pairs.json", "--budget", "0", "--out", out], "perturb: Expected an integer from 1 to 2"],
-      // The design is read whole up to one byte past its limit, so its own reader refuses it.
-      [["semantic", "run", large, "--out", out], "perturb: Semantic design exceeds 64 KiB"],
-      [["semantic", "explore", large, "--out", out], "perturb: Invalid catalog or variant"],
-      [["semantic", "run", "experiments/semantic/pairs.json", "--out", out], "perturb: Expected non-null fields"],
-    ] as [string[], string][]) {
-      const { code, error } = perturb(...args);
+  test("the semantic commands of 1.x are unknown, and write nothing", () => {
+    const out = join(SCRATCH, "semantic");
+    const plan = corpus("definitions/refund.json");
+    for (const args of [[], ["run", plan, "--out", out], ["explore", plan, "--out", out], ["verify", plan]]) {
+      const { code, error } = perturb("semantic", ...args);
       assert.equal(code, 2, args.join(" "));
-      assert.ok(error.split(EOL).some((line) => line.startsWith(message)), `${args.join(" ")}: ${error}`);
+      assert.match(error.split(EOL).filter(Boolean).at(-1) ?? "", /^perturb: error: argument command: invalid choice: 'semantic' /);
     }
     assert.ok(!existsSync(out));
   });

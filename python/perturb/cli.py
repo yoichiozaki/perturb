@@ -1,6 +1,5 @@
 import argparse
 import asyncio
-import html
 import io
 import json
 import os
@@ -41,7 +40,6 @@ from .obligations import KINDS
 from .reporting import (
     MAX_POOL,
     _is_semantic,
-    _publish,
     _replace_file,
     _trigger,
     claim,
@@ -60,8 +58,8 @@ from .reporting import (
     statistics,
 )
 from .scenarios import builtin, kinds
-from .semantic_search import SemanticSearch, explore_semantic
-from .semantics import LIMIT, SemanticPlan, SemanticRun, _profile, run_semantic
+from .semantic_search import SemanticSearch
+from .semantics import LIMIT, SemanticRun, _profile
 
 T = TypeVar("T")
 EXIT = {"passed": 0, "violation": 1, "incomplete": 3}
@@ -254,23 +252,6 @@ def main() -> int:
     )
     parser.add_argument("--version", action="version", version=f"perturb {SDK_VERSION}")
     commands = parser.add_subparsers(dest="command", required=True)
-    semantic = commands.add_parser(
-        "semantic", allow_abbrev=False, help="run or verify bounded v2 evidence"
-    )
-    actions = semantic.add_subparsers(dest="action", required=True)
-    for action in ("run", "explore", "verify", "verify-search"):
-        sub = actions.add_parser(action, allow_abbrev=False)
-        sub.add_argument("path", type=Path)
-        if action in ("run", "explore"):
-            sub.add_argument(
-                "--variant", choices=("broken", "fixed"), action=_Once, default="fixed"
-            )
-            sub.add_argument(
-                "--out", type=Path, action=_Once, default=Path("perturb-out")
-            )
-            sub.add_argument("--stop-file", type=_stop_path, action=_Once)
-        if action == "explore":
-            sub.add_argument("--budget", type=_strict_int, action=_Once, default=2)
     initializing = commands.add_parser(
         "init",
         allow_abbrev=False,
@@ -535,8 +516,6 @@ def main() -> int:
     )
     args = parser.parse_args()
     try:
-        if args.command == "semantic":
-            return _semantic(args)
         if args.command == "plan-campaign":
             plan_campaign(
                 _definition(args.path)[0],
@@ -846,65 +825,6 @@ def _cooperatively(
         return asyncio.run(work(stop))
     finally:
         signal.signal(signal.SIGINT, previous)
-
-
-def _semantic(args: argparse.Namespace) -> int:
-    if args.action in ("run", "explore"):
-        claim(args.out, "semantic")
-    limit = {"verify": LIMIT, "verify-search": 2 * LIMIT + 65536}.get(
-        args.action, 65536
-    )
-    with args.path.open("rb") as stream:
-        data = stream.read(limit + 1)
-    result: SemanticRun | SemanticSearch
-    if args.action == "verify":
-        result = SemanticRun.parse(data)
-    elif args.action == "verify-search":
-        result = SemanticSearch.parse(data)
-    elif args.action == "explore":
-        result = _cooperatively(
-            lambda stop: explore_semantic(
-                data, variant=args.variant, budget=args.budget, stop=stop
-            ),
-            args.stop_file,
-        )
-    else:
-        plan = SemanticPlan.parse(data)
-        result = _cooperatively(
-            lambda stop: run_semantic(plan, variant=args.variant, stop=stop),
-            args.stop_file,
-        )
-    summary = "\n".join(_semantic_lines(result))
-    if args.action in ("run", "explore"):
-        outputs = {}
-        name = "run.json"
-        if isinstance(result, SemanticSearch):
-            name = "explore.json"
-            for i, finding in enumerate(result.findings, 1):
-                outputs[f"finding-{i}.json"] = json.dumps(
-                    finding.document(), separators=(",", ":")
-                )
-        outputs[name] = json.dumps(result.document(), separators=(",", ":"))
-        template = (
-            files("perturb").joinpath("semantic.html").read_text(encoding="utf-8")
-        )
-        outputs["report.html"] = template.replace("__SUMMARY__", html.escape(summary))
-        claim(args.out, "semantic")
-        args.out.mkdir(parents=True, exist_ok=True)
-        obsolete = [
-            args.out / k
-            for k in ("run.json", "explore.json", "stats.json", "junit.xml")
-            if k not in outputs
-        ]
-        obsolete += [
-            stale
-            for stale in args.out.glob("finding-*.json")
-            if re.fullmatch(r"finding-[0-9]+\.json", stale.name)
-            and stale.name not in outputs
-        ]
-        _publish(args.out, outputs, remove=obsolete)
-    print(summary)
-    return EXIT[result.verdict]
 
 
 def _verify_semantic(path: Path, name: str) -> int:

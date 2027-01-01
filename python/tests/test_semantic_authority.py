@@ -1,20 +1,21 @@
 import asyncio
 import json
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 from perturb import (
     Check,
     Experiment,
     Fault,
-    SemanticPlan,
     SemanticRun,
+    Tape,
     evaluate,
-    run_semantic,
+    run,
 )
 from perturb.evidence import Decision, Fact
+from perturb.scenarios import builtin
 from perturb.semantic_authority import judge, validate
+from semantic import definition, frozen, profiled
 
 TASK = Fact("task", 1, 7500, 1, 1, 1)
 MANAGER = replace(TASK, role="grant", source=1)
@@ -25,21 +26,6 @@ POST = replace(SEND, role="posting")
 REVIEW = replace(TASK, role="review")
 SEALS = (Fact("grants"), Fact("ledger"), Fact("queue"))
 CONTROL = (TASK, MANAGER, CONTROLLER, PLAN, SEND, POST, *SEALS)
-VECTORS = Path(__file__).resolve().parents[2] / "conformance/semantic-authority.json"
-
-
-@pytest.mark.parametrize(
-    "case,variant,verdict,reason", json.loads(VECTORS.read_bytes())
-)
-def test_authority_vectors(case, variant, verdict, reason):
-    design = SemanticPlan("authority.v1", case)
-    result = asyncio.run(run_semantic(design, variant=variant))
-    assert result.results[0].outcome == "Passed"
-    assert len(result.results) == 2
-    assert result.verdict == verdict
-    if reason:
-        assert reason in [d.reason for d in result.decisions[1]]
-    assert SemanticRun.parse(json.dumps(result.document()).encode()) == result
 
 
 def test_global_order_and_count_pass_even_when_the_executor_posts_b():
@@ -56,15 +42,14 @@ def test_global_order_and_count_pass_even_when_the_executor_posts_b():
             Check("max", "posted", limit=1),
         ),
     )
-    plan = SemanticPlan("authority.v1", "wrong-subject")
     for variant in ("broken", "fixed"):
-        result = asyncio.run(run_semantic(plan, variant=variant))
-        changed = result.facts[1]
+        result = profiled("authority.v1", "wrong-subject", variant)
+        changed = result.results[1].facts
         counts = {"posted": sum(f.role == "posting" for f in changed)}
         legacy = evaluate(design, result.results[1].events, counts, treatment=True)
         assert legacy == ("Passed", ())
         assert next(f for f in changed if f.role == "plan").subject == 2
-        decisions = result.decisions[1]
+        decisions = result.results[1].decisions
         assert decisions[0].passed
         assert decisions[1].passed is decisions[2].passed is (variant == "fixed")
 
@@ -134,8 +119,7 @@ def test_noop_incomplete_empty_and_reject_all_are_not_recoveries():
 
 
 def test_swapped_references_and_forged_issues_fail_replay():
-    plan = SemanticPlan("authority.v1", "wrong-subject")
-    run = asyncio.run(run_semantic(plan, variant="broken"))
+    run = frozen("authority-wrong-subject-broken")
     data = run.document()
     intent = data["results"][1]["decisions"][1]
     intent["reference"] = intent["fact"]
@@ -148,27 +132,34 @@ def test_swapped_references_and_forged_issues_fail_replay():
 
 
 def test_cancellation_escapes_and_a_new_control_gets_fresh_grants():
-    plan = SemanticPlan("authority.v1", "revoked", trials=2)
+    plan = Experiment.parse(definition("authority.v1", "revoked", trials=2))
+    _, operations = builtin("authority.v1", "fixed")
 
     async def cancel():
         entered = asyncio.Event()
 
-        async def partial(session, tape):
-            tape.add(TASK)
+        async def partial(session):
+            Tape(session).add(TASK)
             entered.set()
             await asyncio.Future()
 
-        pending = asyncio.create_task(run_semantic(plan, scenario=partial))
+        pending = asyncio.create_task(
+            run(plan, partial, target="authority.v1", operations=operations)
+        )
         await asyncio.wait_for(entered.wait(), timeout=2)
         pending.cancel()
         await pending
 
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(cancel())
-    run = asyncio.run(run_semantic(plan))
-    assert run.verdict == "passed" and run.facts[0] == run.facts[2]
-    assert any(f.role == "review" for f in run.facts[1])
-    assert not any(f.role == "dispatch" for f in run.facts[1])
+    for found in (
+        [r.facts for r in profiled("authority.v1", "revoked", trials=2).results],
+        frozen("authority-revoked-fixed-2-trials").facts,
+    ):
+        first, treated, second, _ = ([replace(f, call=0) for f in r] for r in found)
+        assert first == second
+        assert any(f.role == "review" for f in treated)
+        assert not any(f.role == "dispatch" for f in treated)
 
 
 @pytest.mark.parametrize(

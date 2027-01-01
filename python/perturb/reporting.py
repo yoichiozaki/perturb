@@ -3653,9 +3653,9 @@ def _replace_file(
             sleep(wait)
 
 
-Output = Literal["report", "exploration", "pool", "comparison", "semantic", "campaign"]
+Output = Literal["report", "exploration", "pool", "comparison", "campaign"]
 
-# The largest perturb.dev/v2 run.json and explore.json a semantic command writes.
+# The largest perturb.dev/v2 run.json and explore.json that Perturb 1.x wrote.
 _SEMANTIC_LIMITS = {
     "run.json": 4 * 1024 * 1024,
     "explore.json": 2 * 4 * 1024 * 1024 + 65536,
@@ -3690,9 +3690,9 @@ def claim(directory: Path, output: Output) -> None:
     writing ``output`` there would mix with or remove. Each writer calls this
     first, and each command line calls it before it runs or reads anything, so
     a refused folder costs no work. ``output`` is ``"report"``,
-    ``"exploration"``, ``"pool"``, ``"comparison"``, ``"campaign"`` or ``"semantic"``, a
-    perturb.dev/v2 run or search, which refuses the other outputs and is
-    refused by them in turn."""
+    ``"exploration"``, ``"pool"``, ``"comparison"`` or ``"campaign"``. A
+    perturb.dev/v2 run or search, which Perturb 1.x wrote, is refused by each
+    that would replace its file."""
     if output not in _CLAIMS:
         raise ValueError(f"Unknown output {output!r}")
     if output != "campaign" and (directory / "campaign.json").exists():
@@ -3701,18 +3701,14 @@ def claim(directory: Path, output: Output) -> None:
         )
     for what, name, kind in _CLAIMS[output]:
         path = directory / name
-        if path.exists() and (
-            kind == "any" or (kind == "v2") == _is_semantic(path, name)
-        ):
-            noun = "semantic result" if output == "semantic" else output
+        if path.exists() and (kind == "any" or _is_semantic(path, name)):
             raise ValueError(
-                f"{directory} holds {what}; write the {noun} to another folder"
+                f"{directory} holds {what}; write the {output} to another folder"
             )
 
 
-# What each output refuses: a file of any kind, only a perturb.dev/v2 one, or
-# only one of another command.
-_CLAIMS: dict[str, tuple[tuple[str, str, Literal["any", "v2", "other"]], ...]] = {
+# What each output refuses: a file of any kind, or only a perturb.dev/v2 one.
+_CLAIMS: dict[str, tuple[tuple[str, str, Literal["any", "v2"]], ...]] = {
     "campaign": (
         ("run.json", "run.json", "any"),
         ("explore.json", "explore.json", "any"),
@@ -3739,12 +3735,6 @@ _CLAIMS: dict[str, tuple[tuple[str, str, Literal["any", "v2", "other"]], ...]] =
         ("run.json", "run.json", "any"),
         ("pool.json", "pool.json", "any"),
         ("explore.json", "explore.json", "any"),
-    ),
-    "semantic": (
-        ("run.json of another command", "run.json", "other"),
-        ("explore.json of another command", "explore.json", "other"),
-        ("pool.json", "pool.json", "any"),
-        ("changes.json", "changes.json", "any"),
     ),
 }
 

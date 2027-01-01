@@ -10,8 +10,8 @@ the experiment model, the engine, the record reader, a `perturb` command line
 with the built-in simulations and reports, facts, failure domains, semantic
 profiles, the adapter port, exploration, model faults over `fetch`, MCP
 tool calls and A2A messages over `fetch`, pools and comparisons, a
-package that installs offline, the `perturb.dev/v2` semantic envelope
-with its `semantic` commands, tool definitions, scripted and recorded models,
+package that installs offline, the readers of `perturb.dev/v2` semantic
+evidence, tool definitions, scripted and recorded models,
 an agent host, and the harness that attaches to an existing agent. Every
 command and record of the Python and .NET SDKs is supported. It is not
 published to npm.
@@ -966,20 +966,16 @@ its own model call. When a subsequent request reveals missing tools or goes
 beyond the script, `replay` requires `diverged`: Inconclusive unless a check
 failed. Stopping early is allowed.
 
-## Semantic cases
+## Semantic evidence of 1.x
 
-A `perturb.dev/v2` design names one case of a semantic profile (`refund.v1`,
-`policy.v1`, `authority.v1` or `proposal.v1`). `semantic run` runs it on the
-profile's simulation, and the facts each arm reports decide the profile's
-checks; `semantic explore` runs the transformations a `policy.v1` catalog
-names, within `--budget`, and writes a `finding-N.json` design for each case
-that violates it:
+Perturb 1.x wrote one case of a semantic profile, or a search of several, in
+`perturb.dev/v2`. 2.0 writes none: a `perturb.dev/v3` definition runs the
+[profile](#semantic-profiles) instead. `replay` verifies such a run and
+`verify-search` such a search, recomputes every decision and issue from the
+recorded facts and events, and prints the lines that 1.20 printed:
 
 ```powershell
-node typescript/dist/src/cli.js semantic run experiments/semantic/refund.json --variant broken --out out/semantic
-node typescript/dist/src/cli.js semantic verify out/semantic/run.json
-node typescript/dist/src/cli.js semantic explore experiments/semantic/pairs.json --variant broken --out out/search
-node typescript/dist/src/cli.js semantic verify-search out/search/explore.json
+node typescript/dist/src/cli.js replay conformance/corpus/v2/records/refund-stale-broken.json
 ```
 
 ```text
@@ -990,16 +986,8 @@ refund.v1 stale violation
   2 agrees: truth fact=4 reference=2
 ```
 
-`verify` and `verify-search` recompute every decision and issue from the
-recorded facts and events and print the same lines, for a record that any of
-the three runtimes wrote. In code, `runSemantic(new SemanticPlan("refund.v1",
-"stale"), { scenario })` runs a host's own agent: it reports each fact to the
-tape it is given, at most 64 an arm, and a fact the profile refuses ends the
-arm as an Infrastructure Error even if the agent catches the error.
-`exploreSemantic` searches a catalog, and `SemanticRun.parse` and
-`SemanticSearch.parse` read the records back. The run writes `run.json` and
-`report.html`, the search `explore.json`, its findings and `report.html`,
-byte for byte as the Python and .NET command lines write them.
+In code, `SemanticRun.parse` and `SemanticSearch.parse` read the files, and
+`SemanticPlan.parse` a plan, which `migrate` writes as a definition.
 
 ## What it covers
 
@@ -1019,9 +1007,9 @@ tool definitions (`perturb-agents/tools`) and scripted and recorded models
 (`perturb-agents/scripted`); the attach harness and its host command line
 (`perturb-agents/host`);
 exploration and its boundary; pools, comparisons and their paired test; the
-`perturb.dev/v2` semantic envelope, its records and its search; the
-`semantic`, `init`, `validate`, `run`, `replay`, `report`, `compare`, `pool`,
-`explore`, `verify-search`, `compare-search` and `distill` commands.
+runs and searches of `perturb.dev/v2`, read but not written; the `init`,
+`validate`, `run`, `replay`, `report`, `compare`, `pool`, `explore`,
+`verify-search`, `compare-search`, `distill` and `migrate` commands.
 
 The [roadmap](../ROADMAP.md#typescript--a-third-native-engine) lists what each
 slice added.
@@ -1045,9 +1033,9 @@ The tests run the shared conformance vectors:
 - `facts.json`: its operators, admissions, invalid definitions, and the runs
   and forgeries of the `stock` target;
 - every vector of `outage.json` with the `reconcile` target;
-- `profiles.json` with its 65 shared cases, and `semantic-refund.json`,
-  `semantic-policy.json`, `semantic-authority.json` and
-  `semantic-rejections.json` for the semantic envelope;
+- `profiles.json` with its 65 shared cases, `semantic-rejections.json`,
+  `semantic-search-budgets.json`, and `corpus/v2` with the lines of
+  `semantic-lines.json` for what Perturb 1.20 wrote in `perturb.dev/v2`;
 - `boundary.json` and `explore-varied.json` for exploration;
 - the rewrite vectors (`truncate.json`, `content-filter.json`,
   `malformed-arguments.json`, `unknown-tool.json`, `wrong-type-arguments.json`,
@@ -1071,7 +1059,7 @@ them; the tests and the agent hosts in `hosts` do.
 cases. `conformance/fitness.py` checks this package's dependencies and import
 layers, and compares its compiled declarations with `conformance/api.json`.
 `conformance/compare.py` runs every built-in definition, exploration, pool,
-comparison and semantic case in the three command lines, replays each
+comparison and semantic profile in the three command lines, replays each
 runtime's records and searches on another and requires the Python and
 TypeScript files to be the same bytes apart from a run's manifest, and
 `python conformance/mutations.py --part typescript` checks that the suite

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * The perturb command line of the TypeScript SDK: semantic, init, validate,
+ * The perturb command line of the TypeScript SDK: init, validate,
  * run, replay, report, compare, pool, explore, verify-search, compare-search
  * and campaign commands, distill and migrate, with the output and exit codes of the Python and .NET
  * command lines (0 passed, 1 a check was violated, 2 invalid input, 3 evidence
@@ -13,14 +13,7 @@ import { basename, dirname, join, resolve } from "node:path";
 
 import { Help, UsageError, codePoints, head, manifestOf, parse } from "./arguments.js";
 import { assurance, assuranceText, phaseOf, required, requireRunnable, run, type Intervention, type Run } from "./engine.js";
-import {
-  SEMANTIC_LIMIT,
-  SemanticPlan,
-  SemanticRun,
-  SemanticSearch,
-  exploreSemantic,
-  runSemantic,
-} from "./envelope.js";
+import { SEMANTIC_LIMIT, SemanticRun, SemanticSearch } from "./envelope.js";
 import {
   exact,
   exploreVerified,
@@ -69,7 +62,6 @@ import {
   reportExploration,
   reportPool,
   reportSearchComparison,
-  reportSemantic,
   replaceFile,
   searchLines,
   statistics,
@@ -77,16 +69,12 @@ import {
 } from "./report.js";
 import { builtin, kinds } from "./targets.js";
 
-const USAGE = `usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,compare-campaign,pool,explore,verify-search,compare-search,plan-campaign,verify-campaign,distill,migrate} ...
+const USAGE = `usage: perturb [-h] [--version] {init,validate,run,replay,report,compare,compare-campaign,pool,explore,verify-search,compare-search,plan-campaign,verify-campaign,distill,migrate} ...
 
 Run Perturb experiments on the built-in simulations and read records. Options
 go before or after the paths, as --name value or --name=value; -h or --help
 after any command prints this text, and --version prints the version.
 
-  semantic {run,explore,verify,verify-search} PATH
-                         run or verify bounded v2 evidence
-      run, explore: [--variant {broken,fixed}] [--out DIR] [--stop-file PATH]
-      explore: [--budget N]
   init                   write experiments/refund.json to start from
       [--agent {plain,openai,openai-agents,ai-sdk,langgraph}]
                          or a toy agent on this framework and the host that
@@ -138,7 +126,6 @@ JUnit file: SARIF 2.1.0 for code scanning, with each result located at PATH.
 Exit codes: 0 passed, 1 a check was violated, 2 invalid input, 3 evidence incomplete.`;
 
 const COMMANDS = [
-  "semantic",
   "init",
   "validate",
   "run",
@@ -407,7 +394,6 @@ function findings(found: Exploration): string[] {
   return lines;
 }
 
-const SEMANTIC_ACTIONS = ["run", "explore", "verify", "verify-search"];
 /** The roles whose facts a policy pair prints. */
 const PAIR_ROLES = ["meal", "lodging", "abstain", "route", "delivered"];
 
@@ -497,50 +483,6 @@ async function main(argv: readonly string[]): Promise<number> {
     if (!COMMANDS.includes(command)) {
       prog = "perturb";
       throw new UsageError(`argument command: invalid choice: '${command}' (choose from ${COMMANDS.join(", ")})`);
-    }
-    if (command === "semantic") {
-      const [action, ...tail] = rest;
-      if (action === "-h" || action === "--help") throw new Help();
-      if (action === undefined) throw new UsageError("the following arguments are required: action");
-      if (!SEMANTIC_ACTIONS.includes(action)) {
-        throw new UsageError(
-          `argument action: invalid choice: '${action}' (choose from ${SEMANTIC_ACTIONS.join(", ")})`,
-        );
-      }
-      prog = `perturb semantic ${action}`;
-      const options = parse(`semantic ${action}`, tail);
-      if (action === "run" || action === "explore") claim(options.out ?? "perturb-out", "semantic");
-      const limit =
-        action === "verify" ? SEMANTIC_LIMIT : action === "verify-search" ? 2 * SEMANTIC_LIMIT + 65536 : 65536;
-      const data = head(options.path, limit + 1);
-      let result: SemanticRun | SemanticSearch;
-      if (action === "verify") {
-        result = SemanticRun.parse(data);
-      } else if (action === "verify-search") {
-        result = SemanticSearch.parse(data);
-      } else if (action === "explore") {
-        const budget = options.budget === null ? 2 : Number(options.budget);
-        result = await cooperatively(
-          (stop) => exploreSemantic(data, { variant: options.variant, budget, stop }),
-          options.stopFile,
-        );
-      } else {
-        const plan = SemanticPlan.parse(data);
-        result = await cooperatively((stop) => runSemantic(plan, { variant: options.variant, stop }), options.stopFile);
-      }
-      const summary = semanticLines(result).join("\n");
-      if (action === "run" || action === "explore") {
-        const outputs = new Map<string, string>();
-        if (result instanceof SemanticSearch) {
-          result.findings.forEach((finding, i) => {
-            outputs.set(`finding-${i + 1}.json`, pythonJson(finding.document(), "compact"));
-          });
-        }
-        outputs.set(result instanceof SemanticSearch ? "explore.json" : "run.json", pythonJson(result.document(), "compact"));
-        reportSemantic(options.out ?? "perturb-out", outputs, summary);
-      }
-      print(summary);
-      return exitCode(result);
     }
     const args = parse(command, rest);
     if (command === "init") {

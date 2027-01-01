@@ -8,9 +8,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { pathToFileURL } from "node:url";
 
-import { ROOT } from "./support.js";
+import { ROOT, commandLine } from "./support.js";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Edit = {
@@ -33,51 +32,12 @@ type Vectors = {
   cases: Case[];
 };
 
-const CLI = join(ROOT, "typescript", "dist", "src", "cli.js");
 const VECTORS = JSON.parse(readFileSync(join(ROOT, "conformance", "invalid-inputs.json"), "utf8")) as Vectors;
 const TEXTUAL = ["text", "bytes", "append", "whole"];
 const SCRATCH = mkdtempSync(join(tmpdir(), "perturb-invalid-"));
 after(() => rmSync(SCRATCH, { recursive: true, force: true }));
 
-let runs = 0;
-
-/**
- * One invocation of the command line, in this process: each import of the
- * module under a new query string runs its top level, and so `main`, once.
- * A process per reader spent most of the file's minute starting Node on a
- * loaded runner. The command line writes strings; the test runner's binary
- * reports, which it may flush meanwhile, pass through.
- */
-async function perturb(args: string[]): Promise<{ code: number | null; output: string; error: string }> {
-  const { argv } = process;
-  const cwd = process.cwd();
-  const streams = [process.stdout, process.stderr] as const;
-  const writes = streams.map((stream) => stream.write);
-  const [output, error] = [[], []] as [string[], string[]];
-  streams.forEach((stream, index) => {
-    const sink = index === 0 ? output : error;
-    const write = writes[index] as typeof stream.write;
-    stream.write = ((chunk: unknown, ...rest: unknown[]) => {
-      if (typeof chunk !== "string") return (write as (...parts: unknown[]) => boolean).call(stream, chunk, ...rest);
-      sink.push(chunk);
-      return true;
-    }) as typeof stream.write;
-  });
-  process.argv = [argv[0] as string, CLI, ...args];
-  process.chdir(SCRATCH);
-  try {
-    runs += 1;
-    await import(`${pathToFileURL(CLI).href}?run=${runs}`);
-    return { code: Number(process.exitCode ?? 0), output: output.join(""), error: error.join("") };
-  } finally {
-    streams.forEach((stream, index) => {
-      stream.write = writes[index] as typeof stream.write;
-    });
-    process.argv = argv;
-    process.chdir(cwd);
-    process.exitCode = undefined;
-  }
-}
+const perturb = (args: string[]): ReturnType<typeof commandLine> => commandLine(args, SCRATCH);
 
 function compact(document: Json): Buffer {
   return Buffer.from(JSON.stringify(document), "utf8");

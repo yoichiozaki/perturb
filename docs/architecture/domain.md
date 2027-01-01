@@ -82,7 +82,7 @@ Use `before(disclosed,verified,reset=identity_changed)` with a single subject pe
 
 ## Decision-time evidence
 
-V1 `before` orders global marks, not permissions. In the [delegated example](../semantic-authority.md), an approved A and an executed B satisfy the same ordering and count as an approved and executed A. The [v2 contract](../../spec/contract.md#semantic-evidence-v2) binds the original request, actual outgoing scope, per-role grants, revocations and effect history. One permission cannot be reused. A review requires a queue entry. Neither a later grant nor a reversal justifies a past action. These are local authority observations, not remote A2A attestations.
+V1 `before` orders global marks, not permissions. In the [delegated example](../semantic-authority.md), an approved A and an executed B satisfy the same ordering and count as an approved and executed A. The [`authority.v1` profile](../../spec/contract.md#semantic-profiles) binds the original request, actual outgoing scope, per-role grants, revocations and effect history. One permission cannot be reused. A review requires a queue entry. Neither a later grant nor a reversal justifies a past action. These are local authority observations, not remote A2A attestations.
 
 The same separation applies to assertions: ledger truth is independent of what the actor knew. Only the same trial's successful control can be used by an explicit paired rule. A profile is a finite, versioned projection of the world, not a universal ontology.
 

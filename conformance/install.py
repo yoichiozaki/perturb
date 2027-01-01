@@ -33,7 +33,6 @@ SHIPPED = (
     "report.html",
     "explore.html",
     "changes.html",
-    "semantic.html",
     "refund.json",
     "scaffold/plain.mts.tmpl",
     "scaffold/openai.mts.tmpl",
@@ -409,11 +408,12 @@ def main():
             pooled = json.loads((root / "pooled/pool.json").read_bytes())
             change = json.loads((root / "pooled/comparison.json").read_bytes())
             assert (pooled["verdict"], change["verdict"]) == ("violation", "regressed")
+            # A semantic profile, and a perturb.dev/v2 search of 1.x, which has the
+            # finding too.
             check(
                 cli,
-                "semantic",
-                "explore",
-                ROOT / "experiments/semantic/pairs.json",
+                "run",
+                ROOT / "experiments/profiles/pair-preserve.json",
                 "--variant",
                 "broken",
                 "--out",
@@ -421,15 +421,15 @@ def main():
                 code=1,
                 cwd=root,
             )
-            check(
+            assert b"route-drift" in (root / "drift/report.html").read_bytes()
+            lines = check(
                 cli,
-                "semantic",
                 "verify-search",
-                "drift/explore.json",
+                ROOT / "conformance/corpus/v2/searches/pairs-broken.json",
                 code=1,
                 cwd=root,
             )
-            assert b"route-drift" in (root / "drift/report.html").read_bytes()
+            assert b"route-drift" in lines
             elapsed = time.monotonic() - start
             print(runtime, "clean install to comparison (s)", round(elapsed, 2))
             assert elapsed < 300

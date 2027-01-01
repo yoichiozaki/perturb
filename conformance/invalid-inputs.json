@@ -4,8 +4,8 @@
     "run": {"args": ["run", "experiments/stock/hold.json", "--variant", "broken", "--out", "{out}"], "exit": 1, "file": "run.json"},
     "v1": {"args": ["run", "experiments/refund.json", "--out", "{out}"], "exit": 0, "file": "run.json"},
     "search": {"args": ["explore", "experiments/stock/hold.json", "--depth", "1", "--budget", "6", "--out", "{out}"], "exit": 3, "file": "explore.json"},
-    "semantic": {"args": ["semantic", "run", "experiments/semantic/refund.json", "--out", "{out}"], "exit": 0, "file": "run.json"},
-    "semantic-search": {"args": ["semantic", "explore", "experiments/semantic/pairs.json", "--out", "{out}"], "exit": 0, "file": "explore.json"},
+    "semantic": {"file": "conformance/corpus/v2/records/refund-stale-fixed.json"},
+    "semantic-search": {"file": "conformance/corpus/v2/searches/pairs-fixed.json"},
     "assured": {"file": "conformance/corpus/v3/records/python-outage-fixed.json"},
     "timed": {"file": "conformance/corpus/v3/records/dotnet-lease-broken.json"},
     "profiled": {"file": "conformance/corpus/v3/records/typescript-policy-profile-broken.json"},
@@ -31,12 +31,10 @@
       ["compare-search", "{search}", "{input}", "--out", "{out}"]
     ],
     "semantic": [
-      ["replay", "{input}"],
-      ["semantic", "verify", "{input}"]
+      ["replay", "{input}"]
     ],
     "semantic-search": [
-      ["verify-search", "{input}"],
-      ["semantic", "verify-search", "{input}"]
+      ["verify-search", "{input}"]
     ],
     "assured": [
       ["replay", "{input}"],

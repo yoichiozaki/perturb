@@ -26,7 +26,6 @@ from perturb.adapters import _wire, sync
 from perturb.adapters.sync import scenario
 from perturb.adapters.tools import instrument
 from perturb.engine import Port, _Schedule
-from perturb.evidence import Tape
 from perturb.reporting import read_record, report
 
 
@@ -906,24 +905,6 @@ def test_two_threads_cannot_both_report_a_seal(monkeypatch):
     row = _ledger_run(plan, work).results[0]
     assert refused == ["The seal 'seal' was already reported"], refused
     assert row.outcome == "Infrastructure Error", row.outcome
-
-
-def test_a_tape_validator_can_wait_for_a_thread_that_records():
-    async def work(session):
-        joined = []
-
-        def validate(fact):
-            rival = threading.Thread(target=session.note, args=("rival",))
-            rival.start()
-            rival.join(5)
-            joined.append(not rival.is_alive())
-
-        Tape(session, validate).add(Fact("seal"))
-        assert joined == [True], "The validator ran under the ledger"
-        return {"wrong": 0}
-
-    row = _ledger_run(_ledger_plan(), work).results[0]
-    assert row.outcome == "Passed", row.error
 
 
 def test_a_stop_from_a_worker_cancels_children_on_the_loop():

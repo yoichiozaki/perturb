@@ -5,6 +5,10 @@ using System.Text.Json.Serialization;
 
 namespace Perturb;
 
+/// <summary>
+/// A perturb.dev/v2 search that Perturb 1.x wrote, a run of each declared transformation: read and verified, no longer
+/// written (ADR 0092).
+/// </summary>
 public sealed class SemanticSearch
 {
     public const int ByteLimit = 2 * SemanticRun.ByteLimit + Experiment.ByteLimit;
@@ -57,23 +61,6 @@ public sealed class SemanticSearch
         Findings = Array.AsReadOnly(runs.Where(r => Observed(r) && r.Verdict == "violation").Select(r => r.Design).ToArray());
         passed = runs.Count(r => Observed(r) && r.Verdict == "passed");
         Verdict = Findings.Count != 0 ? "violation" : passed > 0 && passed == plans.Length ? "passed" : "incomplete";
-    }
-
-    public static async Task<SemanticSearch> ExploreAsync(ReadOnlyMemory<byte> data, string variant = "fixed",
-        int budget = 2, Func<bool>? stop = null, CancellationToken cancellationToken = default)
-    {
-        Validate(variant, budget);
-        if (data.Length > Experiment.ByteLimit) throw new FormatException("Semantic catalog exceeds 64 KiB.");
-        var plans = Semantic.Decode<Catalog>(data.Span).Expand();
-        List<SemanticRun> runs = [];
-        foreach (var plan in plans.Take(budget))
-        {
-            var result = await Semantic.RunAsync(plan, variant, stop: stop, cancellationToken: cancellationToken)
-                .ConfigureAwait(false);
-            runs.Add(result);
-            if (Ended(result)) break;
-        }
-        return new SemanticSearch(plans, variant, budget, runs.ToArray());
     }
 
     public string ToJson()

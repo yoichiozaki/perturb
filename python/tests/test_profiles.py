@@ -12,12 +12,10 @@ import pytest
 from perturb import (
     Experiment,
     Receipt,
-    SemanticPlan,
     Tape,
     explore,
     phased,
     run,
-    run_semantic,
 )
 from perturb.obligations import Fact, decide, decision_document
 from perturb.reporting import (
@@ -29,6 +27,7 @@ from perturb.reporting import (
     report_exploration,
 )
 from perturb.scenarios import builtin
+from semantic import frozen
 
 ROOT = Path(__file__).resolve().parents[2]
 VECTORS = json.loads((ROOT / "conformance/profiles.json").read_bytes())
@@ -114,9 +113,8 @@ def _profile_definition(profile, case):
 def test_the_envelope_decides_as_the_v2_profile(
     profile, case, variant, verdict, reason, tmp_path
 ):
-    old = asyncio.run(
-        run_semantic(SemanticPlan(profile, case, seed=BASE["seed"]), variant=variant)
-    )
+    # The v2 run that Perturb 1.20 wrote of the case.
+    old = frozen(f"{profile.removesuffix('.v1')}-{case}-{variant}")
     plan = Experiment.parse(_profile_definition(profile, case))
     workload, ops = builtin(profile, variant)
     new = asyncio.run(
@@ -456,14 +454,8 @@ def test_a_host_tape_reports_the_proposal_to_the_row(case, tmp_path):
     new = _proposal(variant)
     assert new.verdict == case["verdict"]
     assert [list(r.issues) for r in new.results] == case["issues"]
-    old = asyncio.run(
-        run_semantic(
-            SemanticPlan("proposal.v1", "swap", new.design.trials, BASE["seed"]),
-            variant=variant,
-            scenario=lambda s, t: _proposal_host(s, t, fixed=variant == "fixed"),
-            interventions=SWAP,
-        )
-    )
+    # The v2 run that Perturb 1.20 wrote of this host.
+    old = frozen(f"proposal-swap-{variant}-{new.design.trials}-trials")
     assert old.verdict == new.verdict
     assert [(r.outcome, r.issues) for r in old.results] == [
         (r.outcome, r.issues) for r in new.results

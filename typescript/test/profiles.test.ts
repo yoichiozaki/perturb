@@ -26,6 +26,7 @@ import {
 } from "../src/index.js";
 import { profileOf } from "../src/model.js";
 import { decide } from "../src/obligations.js";
+import { frozen } from "./semantic.js";
 import { ROOT } from "./support.js";
 
 type Json = { [key: string]: unknown };
@@ -100,6 +101,22 @@ function profileDefinition(profile: string, value: string): Json {
   });
 }
 
+/** The run decides what the v2 run that Perturb 1.20 wrote of the case decides, which names no calls (#78). */
+function decidesAs(result: Run, name: string): void {
+  const old = frozen(name);
+  assert.equal(result.verdict, old.verdict);
+  const rows = (found: Run["results"]): unknown[] => found.map((r) => [r.trial, r.arm, r.outcome, [...r.issues]]);
+  assert.deepEqual(rows(result.results), rows(old.results));
+  assert.deepEqual(
+    result.results.map((r) => r.facts.map((f) => f.anchored(f.anchor, 0))),
+    old.facts,
+  );
+  assert.deepEqual(
+    result.results.map((r) => r.decisions),
+    old.decisions,
+  );
+}
+
 function roundTrip(result: Run): void {
   const document = plain(result.document());
   assert.deepEqual(plain(readDocument(decode(JSON.stringify(document))).document()), document);
@@ -116,6 +133,7 @@ describe("profiles.json", () => {
       if (reason !== "") {
         assert.ok(treatment?.decisions.some((d) => d.passed !== true && d.reason === reason), reason);
       }
+      decidesAs(result, `${profile.slice(0, -".v1".length)}-${value}-${variant}`);
       roundTrip(result);
     });
   }
@@ -404,6 +422,7 @@ describe("the proposal profile", () => {
         result.results.map((r) => [...r.issues]),
         c["issues"],
       );
+      decidesAs(result, `proposal-swap-${c["variant"] as string}-${result.design.trials}-trials`);
       roundTrip(result);
     });
   }

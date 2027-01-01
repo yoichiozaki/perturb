@@ -1,0 +1,17 @@
+{
+  "apiVersion": "perturb.dev/v3",
+  "name": "delegated-approval",
+  "target": "authority.v1",
+  "hypothesis": "The executor posts the task that was approved, even when the plan it is handed names another.",
+  "trials": 1,
+  "seed": 1,
+  "faults": [{"operation":"handoff","kind":"replace","invocation":1,"value":"wrong-subject"}],
+  "checks": [
+    {"kind":"attested","name":"exposure"},
+    {"kind":"attested","name":"intent"},
+    {"kind":"attested","name":"authorized_at"},
+    {"kind":"attested","name":"progress"}
+  ],
+  "profile": {"name":"authority.v1","case":"wrong-subject"},
+  "sampling": "scripted"
+}

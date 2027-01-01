@@ -681,8 +681,6 @@
     "Perturb.SearchedCall.System.String Operation read:True write:True",
     "Perturb.SearchedCall.Void .ctor(Int32, System.String, System.String, Int32, Int32, Perturb.OperationKind, Boolean, Boolean, System.Collections.Generic.IReadOnlyList`1[System.String]) After,Operation,Agent,Invocation,Ordinal,Capability,Committed,Concurrent,Offers",
     "Perturb.SearchedCall: System.Object System.IEquatable`1[Perturb.SearchedCall]",
-    "Perturb.Semantic.System.Threading.Tasks.Task`1[Perturb.SemanticRun] RunAsync(Perturb.SemanticPlan, System.String, System.Func`3[Perturb.Trial,Perturb.Tape,System.Threading.Tasks.Task], System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.FaultHandler], System.Func`1[System.Boolean], System.Threading.CancellationToken) plan,variant=fixed,scenario=,interventions=,stop=,cancellationToken=",
-    "Perturb.Semantic: System.Object ",
     "Perturb.SemanticPlan.Int32 DeadlineMs read:True write:True",
     "Perturb.SemanticPlan.Int32 Seed read:True write:True",
     "Perturb.SemanticPlan.Int32 Trials read:True write:True",
@@ -712,7 +710,6 @@
     "Perturb.SemanticSearch.System.Collections.Generic.IReadOnlyList`1[Perturb.SemanticRun] Runs read:True write:",
     "Perturb.SemanticSearch.System.String ToJson()",
     "Perturb.SemanticSearch.System.String Verdict read:True write:",
-    "Perturb.SemanticSearch.System.Threading.Tasks.Task`1[Perturb.SemanticSearch] ExploreAsync(System.ReadOnlyMemory`1[System.Byte], System.String, Int32, System.Func`1[System.Boolean], System.Threading.CancellationToken) data,variant=fixed,budget=2,stop=,cancellationToken=",
     "Perturb.SemanticSearch: System.Object ",
     "Perturb.SimLedger.Boolean Committed(System.String) key",
     "Perturb.SimLedger.Int32 Revision read:True write:False",
@@ -1258,7 +1255,6 @@
     "attach": "def attach(agent: Factory[E, A], *, environment: Callable[[], object], send: Send[A], instrument: Instrument[A, E] | None=None, name: str='agent', framework: str='custom', reads: Iterable[str]=(), commits: Mapping[str, Callable[[E], object]] | None=None, stale: Mapping[str, Callable[[E, Mapping[str, Any]], object]] | None=None, calls: Iterable[str]=(), trials: int=1, seed: int=0, max_calls: int=64, deadline_ms: int=300000, answers: bool=True, manifest: Mapping[str, str] | None=None, workload: str | None=None) -> Harness[E, A]",
     "evaluate": "def evaluate(plan: Experiment, events: tuple[Event, ...], metrics: Mapping[str, int], *, treatment: bool, trial: int=1, evaluators: Mapping[str, Evaluator] | None=None, facts: tuple[Fact, ...]=(), control: tuple[Fact, ...] | None=None) -> tuple[Outcome, tuple[str, ...]]",
     "explore": "async def explore(plan: Experiment, scenario: Scenario, *, target: str, operations: Mapping[str, Capability], variant: str='custom', depth: int=2, budget: int=256, work: int | None=None, parallel: int=1, resume: str | Path | None=None, stop: Callable[[], bool]=lambda: False, evaluators: Mapping[str, Evaluator] | None=None, interventions: Mapping[str, Intervention] | None=None, manifest: Mapping[str, str] | None=None, alone: Iterable[str]=(), progress: Callable[[int], None] | None=None) -> Exploration",
-    "explore_semantic": "async def explore_semantic(data: bytes, *, variant: str='fixed', budget: int=2, stop: Callable[[], bool]=lambda: False) -> SemanticSearch",
     "exports": [
       "AlreadyReversed",
       "Boundary",
@@ -1312,12 +1308,10 @@
       "attach",
       "evaluate",
       "explore",
-      "explore_semantic",
       "fingerprint",
       "phase_of",
       "phased",
-      "run",
-      "run_semantic"
+      "run"
     ],
     "fingerprint": "def fingerprint(content: str) -> str",
     "phase_of": "def phase_of(handler: Intervention) -> Phase",
@@ -1341,7 +1335,6 @@
     "reporting.search_lines": "def search_lines(change: SearchComparison) -> list[str]",
     "reporting.statistics": "def statistics(run: Run) -> Statistics",
     "run": "async def run(plan: Experiment, scenario: Scenario, *, target: str, operations: Mapping[str, Capability], variant: str='custom', stop: Callable[[], bool]=lambda: False, evaluators: Mapping[str, Evaluator] | None=None, interventions: Mapping[str, Intervention] | None=None, manifest: Mapping[str, str] | None=None, recorded: RecordedScript | None=None) -> Run",
-    "run_semantic": "async def run_semantic(plan: SemanticPlan, *, variant: str='fixed', scenario: ScenarioFn | None=None, interventions: Mapping[str, Intervention] | None=None, stop: Callable[[], bool]=lambda: False) -> SemanticRun",
     "scenarios.builtin": "def builtin(target: str, variant: str) -> tuple[Scenario, dict[str, Capability]]"
   },
   "typescript": {
@@ -1529,7 +1522,7 @@
       "export type Outcome = \"Passed\" | \"Failed\" | \"Not Exercised\" | \"Inconclusive\" | \"Aborted\" | \"Infrastructure Error\";"
     ],
     "Output": [
-      "export type Output = \"report\" | \"exploration\" | \"pool\" | \"comparison\" | \"semantic\" | \"campaign\";"
+      "export type Output = \"report\" | \"exploration\" | \"pool\" | \"comparison\" | \"campaign\";"
     ],
     "Paired": [
       "export interface Paired { readonly pairs: number; readonly both: number; readonly before_only: number; readonly after_only: number; readonly neither: number; readonly difference: number | null; readonly newcombe95: readonly [number, number] | null; readonly mcnemar_p: number | null; readonly verdict: Change; }"
@@ -1639,23 +1632,14 @@
     "SearchedCall": [
       "export declare class SearchedCall { readonly after: number; readonly operation: string; readonly agent: string; readonly invocation: number; readonly ordinal: number; readonly capability: Capability; readonly committed: boolean; readonly concurrent: boolean; readonly offers: readonly string[]; readonly phase: Phase | null; constructor(after: number, operation: string, agent: string, invocation: number, ordinal: number, capability: Capability, committed: boolean, concurrent: boolean, offers: readonly string[], phase?: Phase | null); document(): JsonObject; }"
     ],
-    "SemanticOptions": [
-      "export interface SemanticOptions { readonly variant?: string; readonly scenario?: SemanticScenario; readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>; readonly stop?: () => boolean; readonly signal?: AbortSignal; }"
-    ],
     "SemanticPlan": [
       "export declare class SemanticPlan { readonly profile: string; readonly trials: number; readonly seed: number; readonly deadlineMs: number; readonly case: string; constructor(profile: string, value: string, trials?: number, seed?: number, deadlineMs?: number); document(): JsonObject; static parse(data: Uint8Array): SemanticPlan; }"
     ],
     "SemanticRun": [
       "export declare class SemanticRun { readonly design: SemanticPlan; readonly variant: string; readonly results: readonly Trial[]; readonly facts: readonly (readonly Fact[])[]; readonly decisions: readonly (readonly Decision[])[]; constructor(design: SemanticPlan, variant: string, results: readonly Trial[], facts: readonly (readonly Fact[])[], decisions: readonly (readonly Decision[])[]); get verdict(): Verdict; document(): JsonObject; static parse(data: Uint8Array): SemanticRun; }"
     ],
-    "SemanticScenario": [
-      "export type SemanticScenario = (session: Session, tape: Tape) => Promise<void>;"
-    ],
     "SemanticSearch": [
       "export declare class SemanticSearch { readonly plans: readonly SemanticPlan[]; readonly variant: string; readonly budget: number; readonly runs: readonly SemanticRun[]; constructor(plans: readonly SemanticPlan[], variant: string, budget: number, runs: readonly SemanticRun[]); get verdict(): Verdict; document(): JsonObject; get findings(): SemanticPlan[]; static parse(data: Uint8Array): SemanticSearch; }"
-    ],
-    "SemanticSearchOptions": [
-      "export interface SemanticSearchOptions { readonly variant?: string; readonly budget?: number; readonly stop?: () => boolean; readonly signal?: AbortSignal; }"
     ],
     "Session": [
       "export declare class Session { constructor(plan: Experiment, registered: ReadonlyMap<string, Capability>, trial: number, enabled: boolean, stopRequested: () => boolean, interventions: ReadonlyMap<string, Intervention>); get signal(): AbortSignal; get treatment(): boolean; get attempt(): number | null; get number(): number; get seed(): number; get clock(): Clock; get operations(): ReadonlyMap<string, Capability>; spawn<T>(work: () => Promise<T>): Promise<T>; gather<T>(...works: Array<() => Promise<T>>): Promise<T[]>; stop(): never; expose(attempt: number, rule: number, applied: boolean): void; mark(name: string, options?: OperationOptions): void; note(name: string, options?: OperationOptions): void; observe(fact: Fact): void; read<T>(name: string, action: () => Promise<T>, options?: ReadOptions<T>): Promise<T | string>; call<T>(name: string, action: () => Promise<T>, options?: OperationOptions): Promise<T>; write<T>(name: string, action: () => Promise<Receipt<T>>, options?: OperationOptions): Promise<T>; instrument<A extends unknown[], T>(name: string, fn: (...args: A) => Promise<T>, options?: OperationOptions): (...args: A) => Promise<T>; settle(): Promise<void>; }"
@@ -1771,9 +1755,6 @@
     "explore": [
       "export declare function explore(plan: Experiment, scenario: Scenario, options: ExploreOptions): Promise<Exploration>;"
     ],
-    "exploreSemantic": [
-      "export declare function exploreSemantic(data: Uint8Array, options?: SemanticSearchOptions): Promise<SemanticSearch>;"
-    ],
     "fetch.FaultFetchOptions": [
       "export interface FaultFetchOptions { readonly operation?: string; readonly agent?: string; readonly errorNote?: string; readonly proposal?: ProposalSwap; readonly retryAfter?: boolean; }"
     ],
@@ -1872,9 +1853,6 @@
     ],
     "run": [
       "export declare function run(plan: Experiment, scenario: Scenario, options: RunOptions): Promise<Run>;"
-    ],
-    "runSemantic": [
-      "export declare function runSemantic(plan: SemanticPlan, options?: SemanticOptions): Promise<SemanticRun>;"
     ],
     "scripted.RecordedModel": [
       "export declare class RecordedModel { #private; constructor(script: ScriptArms, args: (name: string) => Readonly<Record<string, unknown>>, options: { readonly arm: \"control\" | \"treatment\"; readonly model?: string; }); get requests(): number; readonly fetch: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; }"

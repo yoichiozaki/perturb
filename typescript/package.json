@@ -45,7 +45,7 @@
     "dist/src"
   ],
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && node -e \"for (const f of ['report.html','explore.html','changes.html','semantic.html','refund.json']) require('node:fs').copyFileSync('../python/perturb/'+f,'dist/src/'+f); require('node:fs').cpSync('scaffold','dist/src/scaffold',{recursive:true})\"",
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && node -e \"for (const f of ['report.html','explore.html','changes.html','refund.json']) require('node:fs').copyFileSync('../python/perturb/'+f,'dist/src/'+f); require('node:fs').cpSync('scaffold','dist/src/scaffold',{recursive:true})\"",
     "test": "node --test --test-timeout=60000 --test-reporter=dot \"dist/test/*.test.js\""
   },
   "devDependencies": {

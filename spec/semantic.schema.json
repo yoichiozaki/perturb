@@ -1,6 +1,6 @@
 {
   "$schema":"https://json-schema.org/draft/2020-12/schema",
-  "title":"Perturb opt-in semantic designs, records and searches",
+  "title":"Semantic designs, records and searches that Perturb 1.x wrote",
   "oneOf":[{"$ref":"#/$defs/plan"},{"$ref":"#/$defs/catalog"},{"$ref":"#/$defs/run"},{"$ref":"#/$defs/search"}],
   "$defs":{
     "version":{"const":"perturb.dev/v2"},

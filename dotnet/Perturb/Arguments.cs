@@ -97,10 +97,6 @@ namespace Perturb.Cli
             ["run"] = ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out", "--sarif"],
             ["explore"] = ["--variant", "--depth", "--budget", "--work", "--parallel", "--resume", "--out", "--stop-file",
                 "--manifest", "--alone", "--sarif"],
-            ["semantic run"] = ["--variant", "--out", "--stop-file"],
-            ["semantic explore"] = ["--variant", "--out", "--stop-file", "--budget"],
-            ["semantic verify"] = [],
-            ["semantic verify-search"] = [],
             ["migrate"] = ["--check", "--out"],
             // The commands of a team's own host (ADR 0057).
             ["host capabilities"] = ["--variant"],
@@ -133,7 +129,7 @@ namespace Perturb.Cli
         private static bool Value(string? arg) => arg is not null
             && (!arg.StartsWith('-') || arg == "-" || Negative().IsMatch(arg) || arg.Contains(' '));
 
-        /// <summary>The commands and semantic actions this grammar reads.</summary>
+        /// <summary>The commands this grammar reads.</summary>
         public static bool Knows(string command) => Allowed.ContainsKey(command);
 
         /// <param name="variants">A host's variants, the first the default, which its <c>--variant</c> chooses from.</param>
@@ -209,11 +205,7 @@ namespace Perturb.Cli
                     throw new UsageException(
                         $"argument --variant: invalid choice: '{text}' (choose from {string.Join(", ", variants)})");
                 if (name == "--variant" && variants is null && text is not ("fixed" or "broken"))
-                {
-                    // Each parser lists its choices in the order it declares them.
-                    string choices = command.StartsWith("semantic ", StringComparison.Ordinal) ? "broken, fixed" : "fixed, broken";
-                    throw new UsageException($"argument --variant: invalid choice: '{text}' (choose from {choices})");
-                }
+                    throw new UsageException($"argument --variant: invalid choice: '{text}' (choose from fixed, broken)");
                 if (name == "--agent" && !Agents.Contains(text, StringComparer.Ordinal))
                     throw new UsageException(
                         $"argument --agent: invalid choice: '{text}' (choose from {string.Join(", ", Agents)})");

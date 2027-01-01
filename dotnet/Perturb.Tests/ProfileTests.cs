@@ -144,8 +144,8 @@ public sealed class ProfileTests
     public async Task TheEnvelopeDecidesAsTheV2Profile(string profile, string which, string variant, string verdict,
         string reason)
     {
-        int seed = Base["seed"]!.GetValue<int>();
-        var old = await Semantic.RunAsync(new SemanticPlan(profile, which, Seed: seed), variant);
+        // The v2 run that Perturb 1.20 wrote of the case.
+        var old = Profiled.Frozen($"{profile[..^3]}-{which}-{variant}");
         // A policy case that compares two answers adds the pair check.
         var checks = old.Decisions[0].Count == Attested[profile].Length + 1 ? [.. Attested[profile], "pair"]
             : Attested[profile];
@@ -456,8 +456,8 @@ public sealed class ProfileTests
         Assert.Equal(c["issues"]!.AsArray().Select(i => i!.AsArray().Select(x => x!.GetValue<string>()).ToArray()),
             fresh.Results.Select(r => r.Issues.ToArray()));
         int trials = JsonNode.Parse(fresh.ToJson())!["design"]!["trials"]!.GetValue<int>();
-        var old = await Semantic.RunAsync(new SemanticPlan("proposal.v1", "swap", trials, Base["seed"]!.GetValue<int>()),
-            variant, (trial, tape) => ProposalHost(trial, tape, variant == "fixed"), Swap);
+        // The v2 run that Perturb 1.20 wrote of this host.
+        var old = Profiled.Frozen($"proposal-swap-{variant}-{trials}-trials");
         Assert.Equal(old.Verdict, fresh.Verdict);
         Assert.Equal(old.Results.Select(r => (r.Outcome, string.Join(" ", r.Issues))),
             fresh.Results.Select(r => (r.Outcome, string.Join(" ", r.Issues))));

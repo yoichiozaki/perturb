@@ -19,12 +19,13 @@ prohibited posting.
 
 ## Register at the HTTP boundary
 
-Use the same `SemanticPlan("proposal.v1", "swap")` for both variants. Register
-only `PROPOSAL_INTERVENTIONS` in `run_semantic` or
-`FaultHttpHandler.ProposalFaults` in `Semantic.RunAsync`. Construct a fresh
-transport, fixture and ledger **inside** each arm's scenario. The examples
-below assume a scripted `inner` transport. They do not configure a network
-client.
+Use one `perturb.dev/v3` definition of the profile for both variants
+([its fields](guide/facts.md#a-profile-of-your-own-host)). Parse it with the
+custom kind registered, and register only `PROPOSAL_INTERVENTIONS` in `run` or
+`FaultHttpHandler.ProposalFaults` in the `Runner`. Construct a fresh transport,
+fixture, ledger and tape, `Tape(session)` in Python and `new Tape(trial)` in C#,
+**inside** each arm's scenario. The examples below assume a scripted `inner`
+transport. They do not configure a network client.
 
 ```python
 from perturb.adapters.transport import FaultTransport, ProposalSwap
@@ -44,8 +45,7 @@ var handler = new FaultHttpHandler(trial, inner)
 };
 ```
 
-The TypeScript engine runs the profile as a `perturb.dev/v3`
-definition ([package](../typescript/README.md#the-proposal-swap)); register
+In TypeScript ([package](../typescript/README.md#the-proposal-swap)), register
 `PROPOSAL_INTERVENTIONS` from `perturb-agents/fetch` in `run`:
 
 ```ts
@@ -125,28 +125,24 @@ Invalid fixtures and observer defects are infrastructure errors. Combined
 rewrites are unsupported. The standard HTTP intervention set,
 v1 `malformed_arguments` and discovery offers do not enable this profile.
 
-## As an ordinary run
+## The record
 
-The same host also runs a `perturb.dev/v3` definition that names the
-profile, so its decisions get statistics, JUnit, pools and comparisons
-([API](guide/facts.md#a-semantic-profile-as-an-ordinary-run),
-[ADR 0028](adr/0028-semantic-profiles.md)). Parse the definition with the
-custom kind registered, run it with the same interventions, and give
-`ProposalSwap` a tape over the arm instead: `Tape(session)` in Python,
-`new Tape(trial)` in C#. The record also keeps the swap's exposure. Where
-the swap changed nothing the client parsed (`no-tool`, `already`, `error`),
-it is `ineffective` and the treatment adds `unexposed-1`. The adapter tests
-run every case both ways and require the same verdict, outcomes, facts and
-decisions.
+The run is an ordinary one, so its decisions get statistics, JUnit, pools and
+comparisons ([ADR 0028](adr/0028-semantic-profiles.md)). The record also keeps
+the swap's exposure. Where the swap changed nothing the client parsed
+(`no-tool`, `already`, `error`), it is `ineffective` and the treatment adds
+`unexposed-1`. The adapter tests require of every case the verdict, outcomes,
+facts and decisions of the `perturb.dev/v2` record that Perturb 1.20 wrote of
+it through the same host and SDKs
+([`conformance/corpus/v2`](../conformance/corpus/v2/records)).
 
 ## Reproduce
 
 With the locked agent test dependencies installed, run from the repository
 root in PowerShell. Use a fresh output directory. Running Python first also
-lets the .NET tests replay its records, `<case>.json` for `v2` and
-`<case>.profile.json` for `v3`. `python conformance/adapters.py`
-checks both directions as part of the integration gate, and has each CLI
-replay the other SDK's `v3` records.
+lets the .NET tests replay its records, `<case>.json`.
+`python conformance/adapters.py` checks both directions as part of the
+integration gate, and has each CLI replay the other SDK's records.
 
 ```powershell
 $env:PERTURB_PROPOSAL_TEST_OUT = Join-Path $PWD "artifacts\proposal-review"

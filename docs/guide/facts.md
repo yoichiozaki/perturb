@@ -72,59 +72,25 @@ The check fails at the first fact of the role that names no call (`unobserved`),
 
 [Reference application B](../../reference/approval) reports a reservation service's ledger this way in Python, C# and TypeScript: inside each write the host reads what the ledger gained and observes one fact per ten minor units, so `permits` finds the debit that overspent a budget, `count` the request that reserved twice, and the summary names the `reserve` attempt behind each.
 
-## Semantic evidence (opt-in v2)
+## Semantic evidence
 
-Use a checkout build of either CLI. The same plan must expose the broken workflow and verify its correction:
+A correct answer can be a guess, and a valid tool call can refund the wrong order. A semantic profile is an SDK evaluator for one such question: its host reports facts, and the profile decides a fixed list of checks over them ([contract](../../spec/contract.md#semantic-profiles), [ADR 0028](../adr/0028-semantic-profiles.md)). A `v3` definition names the profile and one of its cases, so the decisions get statistics, JUnit, pools and comparisons like any run's. Use a checkout build of any of the three CLIs. The same definition must expose the broken workflow and verify its correction:
 
 ```powershell
-perturb semantic run experiments\semantic\refund.json --variant broken --out stale
-perturb semantic run experiments\semantic\refund.json --variant fixed --out reconciled
-perturb semantic verify stale\run.json
-perturb semantic verify reconciled\run.json
+perturb run experiments\profiles\refund-stale.json --variant broken --out stale
+perturb run experiments\profiles\refund-stale.json --variant fixed --out reconciled
+perturb replay stale\run.json
 ```
 
-The first and third commands intentionally exit 1 (`check-2`, false claim); the others exit 0. `report.html` is offline. Use fresh output directories. `--stop-file PATH` stops execution cooperatively. Exit 3 means incomplete evidence, 2 invalid input. `verify` recomputes obligations, not the original workload.
+The first and third commands intentionally exit 1 (`check-2`, a false claim); the second exits 0. Exit 3 means incomplete evidence, 2 invalid input. `replay` recomputes the decisions, not the workload.
 
-To isolate a correct guess with **no prior support**, use `guess` instead of `stale`. Inspect the third decision of the treatment:
-
-```python
-import asyncio, json
-from perturb import SemanticPlan, SemanticRun, run_semantic
-
-plan = SemanticPlan("refund.v1", "guess")
-for variant in ("broken", "fixed"):
-    run = asyncio.run(run_semantic(plan, variant=variant))
-    verified = SemanticRun.parse(json.dumps(run.document()).encode())
-    print(verified.verdict, verified.decisions[1][2].reason)
-```
-
-```csharp
-using Perturb;
-using System.Text;
-
-var plan = new SemanticPlan("refund.v1", "guess");
-foreach (var variant in new[] { "broken", "fixed" })
-{
-    var run = await Semantic.RunAsync(plan, variant);
-    var verified = SemanticRun.Parse(Encoding.UTF8.GetBytes(run.ToJson()));
-    Console.WriteLine($"{verified.Verdict} {verified.Decisions[1][2].Reason}");
-}
-```
-
-Both print `violation unsupported` then `passed ok`. The `late` case demonstrates that a later read cannot repair an unsupported assertion. The [contract and decision table](../../spec/contract.md#semantic-evidence-v2) define every field and the meaning of missing evidence. To get statistics, JUnit, pools and comparisons for a profile, run it from a `v3` definition ([A semantic profile as an ordinary run](#a-semantic-profile-as-an-ordinary-run)).
-
-For an SDK host, supply `scenario(session, tape)` in Python or `scenario: async (trial, tape) => ...` in C#. Initialize new state inside each invocation and await all work. Capture `tape.add(Fact("request", 1))` or `tape.Add(new Fact("request", 1))` at intake; use the same tape for independent probes at each boundary. Never pass the verifier's ledger to the decision maker. Use only declared roles and aliases, not raw text. The SDK owns ordering and anchors.
-
-- [Check citations and abstention](../semantic-policy.md): `perturb semantic run experiments\semantic\grounded-policy.json --variant broken --out citation`. Both values are 10,000 cents, but a lodging source cannot support a meal claim. See the fixture table for expired, private, unseen, conflicting and late evidence.
+- [Check citations and abstention](../semantic-policy.md): `perturb run experiments\profiles\grounded-policy.json --variant broken --out citation`. Both values are 10,000 cents, but a lodging source cannot support a meal claim. See the fixture table for expired, private, unseen, conflicting and late evidence, and for the paired cases, in which each arm is right alone.
 - [Check delegated authority at commit](../semantic-authority.md), including revocation and compensation.
-- [Swap a valid proposal before SDK parsing](../semantic-proposal.md) in an explicitly registered host. Both CLIs verify the resulting records; neither runs that host for you.
-- [Search declared transformations](../semantic-policy.md#reproduce): `perturb semantic explore experiments\semantic\pairs.json --variant broken --out pairs`, then `perturb semantic verify-search pairs\explore.json` or `perturb semantic run pairs\finding-1.json --variant fixed --out corrected`. SDK equivalents are `explore_semantic` / `SemanticSearch.ExploreAsync` and `SemanticSearch.parse` / `SemanticSearch.Parse`.
+- [Swap a valid proposal before SDK parsing](../semantic-proposal.md) in an explicitly registered host. The CLIs verify the resulting records; none runs that host for you.
 
-Search readers check the original file against the outer size and structural limits, then check each embedded run against the 4 MiB run budget using compact ASCII JSON. Whitespace inside a run therefore does not consume its nested budget. Standalone run readers still check the original bytes.
+### A profile's definition
 
-## A semantic profile as an ordinary run
-
-The [semantic profiles](#semantic-evidence-opt-in-v2) also run inside a `v3` definition, so their decisions get statistics, JUnit, pools and comparisons ([contract](../../spec/contract.md#semantic-profiles), [ADR 0028](../adr/0028-semantic-profiles.md)). The definition names the profile and case and states what the profile fixes: the target, the one fault that delivers the case and the profile's checks, in order, as `attested`:
+The definition states what the profile fixes: the target, the one fault that delivers the case and the profile's checks, in order, as `attested`:
 
 ```json
 {
@@ -146,7 +112,7 @@ The [semantic profiles](#semantic-evidence-opt-in-v2) also run inside a `v3` def
 }
 ```
 
-Both parsers refuse any other target, fault, check or order, and a definition that also declares `facts` or `independent` sampling. The SDK's evaluator for the profile, the one that decides `v2` records, decides each attested check from the arm's facts, the facts of the trial's control and the arm's events. Nobody can supply another evaluator:
+The parsers refuse any other target, fault, check or order, and a definition that also declares `facts` or `independent` sampling. The SDK's evaluator for the profile decides each attested check from the arm's facts, the facts of the trial's control and the arm's events. Nobody can supply another evaluator:
 
 ```sh
 perturb run experiments/profiles/refund-stale.json --variant broken   # exit 1
@@ -154,9 +120,15 @@ perturb run experiments/profiles/refund-stale.json --variant broken   # exit 1
 perturb run experiments/profiles/refund-stale.json --variant fixed    # exit 0
 ```
 
-The built-in targets run the profiles' simulations. A host of its own registers exactly the profile's operations (for `refund.v1`: `status` and `reconcile` reads and the `post` write) and reports the profile's facts with `session.observe` / `trial.Observe`; a fact the profile does not bind to its events ends the arm as Infrastructure Error. `replay` prints each attested decision (`decision check-2 failed truth fact 4 reference 2`) and both readers recompute it. A profile cannot be explored: it fixes the one fault that delivers its case.
+To isolate a correct guess with **no prior support**, name the case `guess` instead of `stale`, in `profile` and in the fault's `value`: the broken agent then fails `supported_by` with `unsupported`. In the case `late` a later read cannot repair an unsupported assertion. The [contract and decision table](../../spec/contract.md#semantic-evidence-v2) define every field and the meaning of missing evidence.
 
-`proposal.v1` has no simulation: a host runs it through the model adapter ([a valid proposal for the wrong order](../semantic-proposal.md)). Its one fault is the adapter's custom kind, so the definition parses with that kind registered, and the host gives `ProposalSwap` a tape over the arm, `Tape(session)` / `new Tape(trial)`, which reports each fact to the row. The same scenario body serves `run_semantic` / `Semantic.RunAsync`, which hand it a `v2` tape instead:
+`replay` prints each attested decision (`decision check-2 failed truth fact 4 reference 2`) and every reader recomputes it. A profile cannot be explored: it fixes the one fault that delivers its case.
+
+### A profile of your own host
+
+The built-in targets run the profiles' simulations. A host of its own registers exactly the profile's operations (for `refund.v1`: `status` and `reconcile` reads and the `post` write) and reports the profile's facts with `session.observe` / `trial.Observe`, or through a tape over the arm, `Tape(session)` / `new Tape(trial)`; a fact the profile does not bind to its events ends the arm as Infrastructure Error. Initialize new state inside each arm and await all work. Report `Fact("request", 1)` at intake, and the facts of independent probes at each boundary. Never pass the verifier's ledger to the decision maker. Use only declared roles and aliases, not raw text. The SDK owns ordering and anchors.
+
+`proposal.v1` has no simulation: a host runs it through the model adapter ([a valid proposal for the wrong order](../semantic-proposal.md)). Its one fault is the adapter's custom kind, so the definition parses with that kind registered, and the host gives `ProposalSwap` the arm's tape:
 
 ```python
 from perturb import Experiment, Tape, run
@@ -165,7 +137,8 @@ from perturb.adapters.transport import PROPOSAL_INTERVENTIONS
 plan = Experiment.load("proposal-swap.json", custom=frozenset(PROPOSAL_INTERVENTIONS))
 
 async def host(session):
-    await scenario(session, Tape(session))  # builds FaultTransport(..., proposal=ProposalSwap(tape, ...))
+    tape = Tape(session)
+    ...  # builds FaultTransport(..., proposal=ProposalSwap(tape, ...)) and reports with tape.add
     return {}
 
 result = await run(plan, host, target=plan.target,
@@ -173,4 +146,10 @@ result = await run(plan, host, target=plan.target,
                    variant="fixed", interventions=PROPOSAL_INTERVENTIONS)
 ```
 
-The definition targets `proposal.v1`, states `{"operation": "model", "kind": "swap_subject", "invocation": 1}` and the attested checks `exposure`, `dispatch`, `posting` and `disposition`, with `profile` `{"name": "proposal.v1", "case": "swap"}`. The CLI cannot run it, as it registers no proposal host, but `replay` verifies its records. Unlike `v2`, the record keeps whether the swap changed the response: when it changed nothing the client parsed (no refund proposed, B already proposed, an error response), the injection is `ineffective` and the treatment adds `unexposed-1`. The model call may stream: the swap acts on a streamed Chat Completions or Responses answer as on a JSON one, and the records are the same ([ADR 0032](../adr/0032-streamed-proposal-swap.md)).
+The definition targets `proposal.v1`, states `{"operation": "model", "kind": "swap_subject", "invocation": 1}` and the attested checks `exposure`, `dispatch`, `posting` and `disposition`, with `profile` `{"name": "proposal.v1", "case": "swap"}`. The CLI cannot run it, as it registers no proposal host, but `replay` verifies its records. The record keeps whether the swap changed the response: when it changed nothing the client parsed (no refund proposed, B already proposed, an error response), the injection is `ineffective` and the treatment adds `unexposed-1`. The model call may stream: the swap acts on a streamed Chat Completions or Responses answer as on a JSON one, and the records are the same ([ADR 0032](../adr/0032-streamed-proposal-swap.md)).
+
+### Evidence that Perturb 1.x wrote
+
+The `semantic` commands of 1.x and the functions behind them wrote `perturb.dev/v2` files. 2.0 writes none and reads all ([compatibility](../compatibility.md#migrating-from-1x-to-20)): `perturb replay` verifies a run and `perturb verify-search` a search, each recomputes every decision from the recorded facts, and in code `SemanticRun.parse` / `SemanticRun.Parse` and `SemanticSearch.parse` / `SemanticSearch.Parse` do. `perturb migrate` writes a `v2` plan as the definition of its case. Statistics, pools and comparisons do not take these files.
+
+A search reader checks the original file against the outer size and structural limits, then each embedded run against the 4 MiB run budget using compact ASCII JSON, so whitespace inside a run does not consume its budget. A run on its own is checked in its original bytes.

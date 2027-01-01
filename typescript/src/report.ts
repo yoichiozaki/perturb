@@ -952,19 +952,16 @@ export function child(directory: string, name: string): string {
 }
 
 /** What a writer puts in a folder; see {@link claim}. */
-export type Output = "report" | "exploration" | "pool" | "comparison" | "semantic" | "campaign";
+export type Output = "report" | "exploration" | "pool" | "comparison" | "campaign";
 
-/** The largest perturb.dev/v2 run.json and explore.json a semantic command writes. */
+/** The largest perturb.dev/v2 run.json and explore.json that Perturb 1.x wrote. */
 const SEMANTIC_LIMITS: Readonly<Record<string, number>> = {
   "run.json": 4 * 1024 * 1024,
   "explore.json": 2 * 4 * 1024 * 1024 + 65536,
 };
 
-/**
- * What each output refuses: a file of any kind, only a perturb.dev/v2 one, or
- * only one of another command.
- */
-const CLAIMS: Readonly<Record<Output, readonly (readonly [string, string, "any" | "v2" | "other"])[]>> = {
+/** What each output refuses: a file of any kind, or only a perturb.dev/v2 one. */
+const CLAIMS: Readonly<Record<Output, readonly (readonly [string, string, "any" | "v2"])[]>> = {
   campaign: [
     ["run.json", "run.json", "any"],
     ["explore.json", "explore.json", "any"],
@@ -991,12 +988,6 @@ const CLAIMS: Readonly<Record<Output, readonly (readonly [string, string, "any" 
     ["run.json", "run.json", "any"],
     ["pool.json", "pool.json", "any"],
     ["explore.json", "explore.json", "any"],
-  ],
-  semantic: [
-    ["run.json of another command", "run.json", "other"],
-    ["explore.json of another command", "explore.json", "other"],
-    ["pool.json", "pool.json", "any"],
-    ["changes.json", "changes.json", "any"],
   ],
 };
 
@@ -1038,8 +1029,8 @@ export function isSemantic(path: string, name: string): boolean {
  * output there would mix with or remove. Each writer calls this first, and
  * each command line calls it before it runs or reads anything, so a refused
  * folder costs no work. output is "report", "exploration", "pool",
- * "comparison", "campaign" or "semantic", a perturb.dev/v2 run or search, which refuses
- * the other outputs and is refused by them in turn.
+ * "comparison" or "campaign". A perturb.dev/v2 run or search, which Perturb 1.x
+ * wrote, is refused by each that would replace its file.
  */
 export function claim(directory: string, output: Output): void {
   if (!Object.hasOwn(CLAIMS, output)) throw new ValidationError(`Unknown output ${JSON.stringify(output)}`);
@@ -1048,9 +1039,8 @@ export function claim(directory: string, output: Output): void {
   }
   for (const [what, name, kind] of CLAIMS[output]) {
     const path = join(directory, name);
-    if (existsSync(path) && (kind === "any" || (kind === "v2") === isSemantic(path, name))) {
-      const noun = output === "semantic" ? "semantic result" : output;
-      throw new ValidationError(`${directory} holds ${what}; write the ${noun} to another folder`);
+    if (existsSync(path) && (kind === "any" || isSemantic(path, name))) {
+      throw new ValidationError(`${directory} holds ${what}; write the ${output} to another folder`);
     }
   }
 }
@@ -1104,38 +1094,6 @@ export function reportCampaign(directory: string, result: JsonObject, inputs: re
 export function reportCampaignComparison(directory: string, content: string): void {
   mkdirSync(directory, { recursive: true });
   publish(directory, new Map([["comparison.json", content]]));
-}
-
-/**
- * @internal Write a perturb.dev/v2 run or search: its findings and record,
- * then report.html with the summary the command prints. A run's or search's
- * outputs that this one lacks are removed, so a reused folder never mixes
- * the two.
- */
-export function reportSemantic(directory: string, outputs: Map<string, string>, summary: string): void {
-  const page = readFileSync(new URL("./semantic.html", import.meta.url), "utf8").replace(/\r\n?/g, "\n");
-  // As Python's html.escape: & first, then the characters markup and attributes treat specially.
-  const escaped = summary
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#x27;");
-  outputs.set("report.html", page.replaceAll("__SUMMARY__", () => escaped));
-  claim(directory, "semantic");
-  mkdirSync(directory, { recursive: true });
-  const obsolete = [
-    "run.json",
-    "explore.json",
-    "stats.json",
-    "junit.xml",
-    ...readdirSync(directory).filter((name) => /^finding-[0-9]+\.json$/.test(name)),
-  ];
-  publish(
-    directory,
-    outputs,
-    obsolete.filter((name) => !outputs.has(name)).map((name) => join(directory, name)),
-  );
 }
 
 /**

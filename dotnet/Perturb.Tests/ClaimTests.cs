@@ -62,14 +62,16 @@ public sealed class ClaimTests : IDisposable
             return;
         }
         var error = Assert.Throws<ArgumentException>(() => Reports.Claim(folder, output));
-        string noun = output == "semantic" ? "semantic result" : output;
-        Assert.Equal($"{folder} holds {refused.GetValue<string>()}; write the {noun} to another folder. (Parameter 'directory')",
+        Assert.Equal($"{folder} holds {refused.GetValue<string>()}; write the {output} to another folder. (Parameter 'directory')",
             error.Message);
     }
 
-    [Fact]
-    public void ClaimRefusesAnUnknownOutput() =>
-        Assert.Equal("output", Assert.Throws<ArgumentException>(() => Reports.Claim(root, "stats")).ParamName);
+    // Nothing writes a semantic result since 2.0 (ADR 0092).
+    [Theory]
+    [InlineData("stats")]
+    [InlineData("semantic")]
+    public void ClaimRefusesAnUnknownOutput(string output) =>
+        Assert.Equal("output", Assert.Throws<ArgumentException>(() => Reports.Claim(root, output)).ParamName);
 
     private static Dictionary<string, string> Snapshot(string folder) =>
         Directory.GetFiles(folder, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
@@ -92,9 +94,6 @@ public sealed class ClaimTests : IDisposable
     [InlineData("explore.json", V2, "explore,{missing}", "holds a semantic explore.json; write the exploration")]
     [InlineData("run.json", V1, "pool,{missing}", "holds a run record; write the pool")]
     [InlineData("pool.json", "{}", "compare-search,{missing},{missing}", "holds pool.json; write the comparison")]
-    [InlineData("run.json", V1, "semantic,run,{missing}", "holds run.json of another command; write the semantic result")]
-    [InlineData("explore.json", V1, "semantic,explore,{missing}",
-        "holds explore.json of another command; write the semantic result")]
     public async Task ACommandRefusesItsFolderBeforeReadingAnything(string held, string content, string command,
         string message)
     {
@@ -122,54 +121,38 @@ public sealed class ClaimTests : IDisposable
         Assert.True(code == 0, error);
     }
 
-    [Fact]
-    public async Task OrdinaryAndSemanticResultsNeverTouchEachOther()
+    [Theory]
+    [InlineData("run.json", "records/refund-stale-broken.json", "run", "holds a semantic run.json; write the report")]
+    [InlineData("run.json", "records/refund-stale-broken.json", "explore", "holds run.json; write the exploration")]
+    [InlineData("explore.json", "searches/pairs-broken.json", "run", "holds explore.json; write the report")]
+    [InlineData("explore.json", "searches/pairs-broken.json", "explore",
+        "holds a semantic explore.json; write the exploration")]
+    public async Task NoCommandReplacesASemanticResult(string held, string source, string command, string message)
     {
-        string semantic = Path.Combine(root, "semantic"), sample = Repository("experiments", "semantic", "refund.json");
-        var (code, error) = await Perturb("semantic", "run", sample, "--out", semantic);
-        Assert.True(code is 0 or 1, error);
-        File.WriteAllText(Path.Combine(semantic, "notes.txt"), "mine");
-        var kept = Snapshot(semantic);
-        string refund = Repository("experiments", "refund.json");
-        foreach (var (command, message) in new[]
-        {
-            ("run", "holds a semantic run.json; write the report"),
-            ("explore", "holds run.json; write the exploration")
-        })
-        {
-            (code, error) = await Perturb(command, refund, "--out", semantic);
-            Assert.Equal(2, code);
-            Assert.Contains($"{message} to another folder.", error);
-            Assert.Equal(kept, Snapshot(semantic));
-        }
-
-        string ordinary = Path.Combine(root, "ordinary");
-        (code, error) = await Perturb("explore", refund, "--variant", "broken", "--out", ordinary);
-        Assert.True(code == 1, error);
-        File.WriteAllText(Path.Combine(ordinary, "finding-3.json"), "{}");
-        File.WriteAllText(Path.Combine(ordinary, "notes.txt"), "mine");
-        kept = Snapshot(ordinary);
-        foreach (var action in new[] { "run", "explore" })
-        {
-            (code, error) = await Perturb("semantic", action, sample, "--out", ordinary);
-            Assert.Equal(2, code);
-            Assert.Contains("holds explore.json of another command", error);
-            Assert.Equal(kept, Snapshot(ordinary));
-        }
+        // The folders that semantic run and semantic explore of 1.x left behind.
+        string folder = Path.Combine(root, "out");
+        Directory.CreateDirectory(folder);
+        File.Copy(Profiled.Corpus(source), Path.Combine(folder, held));
+        File.WriteAllText(Path.Combine(folder, "finding-1.json"), "{}");
+        File.WriteAllText(Path.Combine(folder, "notes.txt"), "mine");
+        var kept = Snapshot(folder);
+        var (code, error) = await Perturb(command, Repository("experiments", "refund.json"), "--out", folder);
+        Assert.Equal(2, code);
+        Assert.Contains($"{message} to another folder.", error);
+        Assert.Equal(kept, Snapshot(folder));
     }
 
     [Fact]
-    public async Task ASemanticResultRemovesEveryFindingOfItsEarlierSearch()
+    public async Task AnExplorationRemovesEveryFindingOfTheEarlierOne()
     {
         string folder = Path.Combine(root, "out");
         Directory.CreateDirectory(folder);
-        File.WriteAllText(Path.Combine(folder, "explore.json"), V2);
+        File.WriteAllText(Path.Combine(folder, "explore.json"), V1);
         foreach (var name in new[] { "finding-1.json", "finding-3.json", "finding-12.json", "finding-x.json" })
             File.WriteAllText(Path.Combine(folder, name), "{}");
-        var (code, error) = await Perturb("semantic", "run", Repository("experiments", "semantic", "refund.json"),
-            "--out", folder);
-        Assert.True(code is 0 or 1, error);
-        Assert.Equal(["finding-x.json", "report.html", "run.json"],
+        var (code, error) = await Perturb("explore", Repository("experiments", "explore", "refund-gate.json"), "--out", folder);
+        Assert.True(code == 0, error);
+        Assert.Equal(["explore.html", "explore.json", "finding-x.json", "junit.xml"],
             Directory.GetFiles(folder).Select(Path.GetFileName).Order(StringComparer.Ordinal));
     }
 

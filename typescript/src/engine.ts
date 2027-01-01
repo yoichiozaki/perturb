@@ -1397,7 +1397,7 @@ export class Session {
     return error instanceof Injected && this.signals.has(error);
   }
 
-  /** @internal The number of events the arm has recorded: a v2 tape anchors a fact after them. */
+  /** @internal The number of events the arm has recorded. */
   recorded(): number {
     return this.events.length;
   }

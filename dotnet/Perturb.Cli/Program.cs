@@ -18,7 +18,7 @@ Console.CancelKeyPress += (_, e) =>
     // First Ctrl+C during a run: stop cooperatively and keep the evidence. Otherwise, or on the second press, cancel.
     e.Cancel = true;
     if (Interlocked.Increment(ref presses) == 1
-        && (args is ["run", ..] && !args.Contains("--dry-run") || args is ["explore", ..] or ["semantic", "run" or "explore", ..]))
+        && (args is ["run", ..] && !args.Contains("--dry-run") || args is ["explore", ..]))
         Console.Error.WriteLine("perturb: stopping at the next operation; press Ctrl+C again to cancel");
     else cancellation.Cancel();
 };
@@ -30,16 +30,12 @@ namespace Perturb.Cli
     {
         // The usage of the Python command line's parsers, as the TypeScript command line prints it (ADR 0046).
         private const string Usage = """
-            usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,compare-campaign,pool,explore,verify-search,compare-search,plan-campaign,verify-campaign,distill,migrate} ...
+            usage: perturb [-h] [--version] {init,validate,run,replay,report,compare,compare-campaign,pool,explore,verify-search,compare-search,plan-campaign,verify-campaign,distill,migrate} ...
 
             Run Perturb experiments on the built-in simulations and read records. Options
             go before or after the paths, as --name value or --name=value; -h or --help
             after any command prints this text, and --version prints the version.
 
-              semantic {run,explore,verify,verify-search} PATH
-                                     run or verify bounded v2 evidence
-                  run, explore: [--variant {broken,fixed}] [--out DIR] [--stop-file PATH]
-                  explore: [--budget N]
               init                   write experiments/refund.json to start from
                   [--agent {plain,extensions-ai}]
                                      or a toy agent on this framework and the host that
@@ -91,7 +87,7 @@ namespace Perturb.Cli
             """;
 
         private static readonly string[] Names =
-            ["semantic", "init", "validate", "run", "replay", "report", "compare", "compare-campaign", "pool", "explore", "verify-search",
+            ["init", "validate", "run", "replay", "report", "compare", "compare-campaign", "pool", "explore", "verify-search",
                 "compare-search", "plan-campaign", "verify-campaign", "distill", "migrate"];
 
         /// <param name="stopRequested">Checked before each operation, as the CLI's first Ctrl+C.</param>
@@ -119,17 +115,6 @@ namespace Perturb.Cli
                 {
                     prog = "perturb";
                     throw new UsageException($"argument command: invalid choice: '{command}' (choose from {string.Join(", ", Names)})");
-                }
-                if (command == "semantic")
-                {
-                    if (args.Length > 1 && args[1] is "-h" or "--help") throw new HelpException();
-                    if (args.Length == 1) throw new UsageException("the following arguments are required: action");
-                    if (args[1] is not ("run" or "explore" or "verify" or "verify-search"))
-                        throw new UsageException(
-                            $"argument action: invalid choice: '{args[1]}' (choose from run, explore, verify, verify-search)");
-                    prog = $"perturb semantic {args[1]}";
-                    return await SemanticAsync(args[1], Arguments.Parse($"semantic {args[1]}", args[2..]), token,
-                        stopRequested);
                 }
                 var options = Arguments.Parse(command, args[1..]);
                 switch (command)
@@ -272,59 +257,6 @@ namespace Perturb.Cli
             }
             if (run.Assurance is { } assurance) Console.WriteLine(assurance.Text());
             return run.ExitCode;
-        }
-
-        private static async Task<int> SemanticAsync(string action, Options options, CancellationToken token,
-            Func<bool>? stopRequested)
-        {
-            string directory = options.Out ?? "perturb-out", variant = options.Variant;
-            bool writing = action is "run" or "explore";
-            int budget = options.Integer("--budget") ?? 2;
-            string? stopFile = options.StopFile is { } given ? Path.GetFullPath(given) : null;
-            bool Stop() => stopRequested?.Invoke() == true || (stopFile != null && Path.Exists(stopFile));
-            if (writing) Reports.Claim(directory, "semantic");
-            var data = Read(options.Path, action switch
-            {
-                "verify" => SemanticRun.ByteLimit,
-                "verify-search" => SemanticSearch.ByteLimit,
-                _ => Experiment.ByteLimit
-            });
-            List<(string Name, string Content)> outputs = [];
-            SemanticSearch? search = null;
-            IReadOnlyList<SemanticRun> runs;
-            if (action is "explore" or "verify-search")
-            {
-                search = writing ? await SemanticSearch.ExploreAsync(data, variant, budget, Stop, token)
-                    : SemanticSearch.Parse(data);
-                runs = search.Runs;
-                outputs.Add(("explore.json", search.ToJson()));
-                for (int i = 0; i < search.Findings.Count; i++)
-                    outputs.Add(($"finding-{i + 1}.json", search.Findings[i].ToJson()));
-            }
-            else
-            {
-                var run = writing ? await Semantic.RunAsync(SemanticPlan.Parse(data), variant, stop: Stop, cancellationToken: token)
-                    : SemanticRun.Parse(data);
-                runs = [run];
-                outputs.Add(("run.json", run.ToJson()));
-            }
-            if (writing)
-            {
-                string summary = string.Join('\n', SemanticLines(runs, search));
-                using var reader = new StreamReader(typeof(Semantic).Assembly.GetManifestResourceStream("semantic.html")!);
-                outputs.Add(("report.html", reader.ReadToEnd().Replace("__SUMMARY__", System.Net.WebUtility.HtmlEncode(summary)).ReplaceLineEndings()));
-                Reports.Claim(directory, "semantic");
-                List<string> obsolete = ["run.json", "explore.json", "stats.json", "junit.xml"];
-                if (Directory.Exists(directory))
-                    foreach (var stale in Directory.GetFiles(directory, "finding-*.json"))
-                    {
-                        string name = Path.GetFileName(stale);
-                        if (name.Length > 13 && name[8..^5].All(char.IsAsciiDigit)) obsolete.Add(name);
-                    }
-                Reports.Publish(directory, outputs, obsolete.Except(outputs.Select(o => o.Name))
-                    .Select(n => Path.Combine(directory, n)).ToArray());
-            }
-            return Semantics(runs, search);
         }
 
         // Print what each row of a verified perturb.dev/v2 run, or of a search's runs, decided.

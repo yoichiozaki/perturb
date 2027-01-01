@@ -26,8 +26,8 @@ CS = ["dotnet", str(Path("dotnet/Perturb.Cli/bin/Release/net10.0/Perturb.Cli.dll
 # The TypeScript command line, built by qualify.py's TypeScript gates (ADR 0038).
 TS = [shutil.which("node") or "node", str(Path("typescript/dist/src/cli.js"))]
 # Every definition runs in TWO; THREE adds TypeScript, whose engine supports
-# every command: every run, replay, report, comparison, pool, exploration,
-# search verification and, since slice 7, the semantic commands.
+# every command: every run, replay, report, comparison, pool, exploration and
+# search verification.
 TWO = (("python", PY), ("dotnet", CS))
 THREE = (*TWO, ("typescript", TS))
 PLAN = json.loads(Path("spec/experiment.schema.json").read_bytes())
@@ -393,13 +393,16 @@ def verify_cli_text():
             )
             rows = json.loads((folder / "out" / "run.json").read_bytes())["results"]
             assert [r["outcome"] for r in rows] == ["Aborted"], (name, rows)
-            for command in (
-                ["run", "experiments/refund.json"],
-                ["semantic", "run", "samples/semantic-refund.json"],
-            ):
-                invoke(
-                    cli, *command, "--stop-file", "", "--out", folder / "x", expected=2
-                )
+            invoke(
+                cli,
+                "run",
+                "experiments/refund.json",
+                "--stop-file",
+                "",
+                "--out",
+                folder / "x",
+                expected=2,
+            )
         # One grammar (ADR 0046): each shared vector exits alike in the three
         # command lines, and a dry run prints one plan whatever the order of
         # its options. Python's help is argparse's text, so only its code counts.
@@ -1749,98 +1752,45 @@ def verify_explorations():
     )
 
 
-def verify_semantic_profiles():
+def verify_semantic_evidence():
+    """perturb.dev/v2 evidence stays readable, though nothing writes it any more
+    (ADR 0092). conformance/corpus/v2 holds what Perturb 1.20 wrote: for each run
+    replay, and for each search verify-search, prints in the three CLIs what
+    1.20's semantic verify and semantic verify-search printed
+    (conformance/semantic-lines.json) and exits as the verdict says. The three
+    refuse each edit of semantic-rejections.json, other forgeries, files over a
+    budget, and a plan that migrate cannot read."""
     schema = json.loads(Path("spec/semantic.schema.json").read_bytes())
     Draft202012Validator.check_schema(schema)
     validate = Draft202012Validator(schema).validate
-    exits = {v: k for k, v in VERDICT.items()}
+    corpus = Path("conformance/corpus/v2")
+    files = json.loads(Path("conformance/semantic-lines.json").read_bytes())["files"]
+    for path in corpus.glob("*/*.json"):
+        validate(json.loads(path.read_bytes()))
+
+    def read(item):
+        name, expected = item
+        command = "verify-search" if name.startswith("searches/") else "replay"
+        verdict = json.loads((corpus / name).read_bytes())["verdict"]
+        assert VERDICT[expected["exit"]] == verdict, name
+        for lang, cli in THREE:
+            printed = invoke(cli, command, corpus / name, expected=expected["exit"])
+            assert printed == expected["lines"], (lang, name)
+
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(read, files.items()))
     root = OUT / "semantic"
     root.mkdir(parents=True, exist_ok=True)
     source = root / "input.json"
-    for path in Path("experiments/semantic").glob("*.json"):
-        validate(json.loads(path.read_bytes()))
 
-    def pair(design, variant, verdict, action="run", options=()):
-        validate(design)
-        source.write_text(json.dumps(design), encoding="utf-8")
-        name, verify = (
-            ("run.json", "verify")
-            if action == "run"
-            else ("explore.json", "verify-search")
-        )
-        records = []
-        for lang, cli in THREE:
-            folder = root / lang
-            expected = exits[verdict]
-            lines = invoke(
-                cli,
-                "semantic",
-                action,
-                source,
-                "--variant",
-                variant,
-                "--out",
-                folder,
-                *options,
-                expected=expected,
-            )
-            record = folder / name
-            doc = json.loads(record.read_bytes())
-            validate(doc)
-            assert doc["verdict"] == verdict
-            # Each record is verified by both other runtimes' readers, in one
-            # through the command that reads v1 and v3 evidence as well.
-            first, second = (cli for other, cli in THREE if other != lang)
-            current = "replay" if action == "run" else "verify-search"
-            for reader, command in (
-                (first, ("semantic", verify)),
-                (second, (current,)),
-            ):
-                assert invoke(reader, *command, record, expected=expected) == lines, (
-                    command,
-                    lang,
-                    design,
-                    variant,
-                )
-            files = {p.name: p.read_bytes() for p in folder.iterdir()}
-            assert all(b"PRIVATE_SENTINEL" not in content for content in files.values())
-            assert b"__SUMMARY__" not in files["report.html"]
-            records.append((doc, lines, files))
-        assert all(r == records[0] for r in records[1:]), (design, variant)
-        return records[0][0]
-
-    def reject(doc, action="verify"):
+    def reject(doc, *command):
         source.write_bytes(doc if isinstance(doc, bytes) else json.dumps(doc).encode())
         for _, cli in THREE:
-            invoke(cli, "semantic", action, source, expected=2)
+            invoke(cli, *(command or ("replay",)), source, expected=2)
 
-    refund = json.loads(Path("experiments/semantic/refund.json").read_bytes())
-    for domain in ("refund", "policy", "authority"):
-        vectors = json.loads(Path(f"conformance/semantic-{domain}.json").read_bytes())
-        for case, variant, verdict, reason in vectors:
-            doc = pair(
-                {**refund, "profile": domain + ".v1", "case": case}, variant, verdict
-            )
-            treatment = doc["results"][1]
-            assert any(e["rule"] == 1 for e in treatment["events"])
-            assert not reason or any(
-                d["reason"] == reason for d in treatment["decisions"]
-            )
-            if domain == "policy" and case == "lodging-first" and variant == "fixed":
-                claim = next(
-                    e["fact"] for e in treatment["facts"] if e["fact"]["role"] == "meal"
-                )
-                claim.update(source=8, revision=1)
-                reject(doc)
-        print(
-            domain,
-            len(vectors),
-            "identical semantic records and reciprocal verifications",
-        )
-    fixed = pair(refund, "fixed", "passed")
-    for field, value in json.loads(
-        Path("conformance/semantic-rejections.json").read_bytes()
-    ):
+    fixed = json.loads((corpus / "records/refund-stale-fixed.json").read_bytes())
+    rejections = json.loads(Path("conformance/semantic-rejections.json").read_bytes())
+    for field, value in rejections:
         doc = deepcopy(fixed)
         *parts, key = field.split(".")
         node = doc
@@ -1849,6 +1799,15 @@ def verify_semantic_profiles():
         node[int(key) if key.isdigit() else key] = value
         reject(doc)
     reject(b'{"variant":"fixed",' + json.dumps(fixed).encode()[1:])
+    cited = json.loads(
+        (corpus / "records/policy-lodging-first-fixed.json").read_bytes()
+    )
+    claim = next(
+        e["fact"] for e in cited["results"][1]["facts"] if e["fact"]["role"] == "meal"
+    )
+    claim.update(source=8, revision=1)
+    reject(cited)
+    plan = json.loads((corpus / "definitions/refund.json").read_bytes())
     for invalid in (
         {"profile": "refund.v2"},
         {"trials": 5},
@@ -1856,34 +1815,15 @@ def verify_semantic_profiles():
         {"seed": 1.0},
         {"apiVersion": "perturb.dev/v1"},
     ):
-        reject({**refund, **invalid}, "run")
+        reject({**plan, **invalid}, "migrate", "--check")
+    record = corpus / "records/refund-stale-fixed.json"
     for _, cli in THREE:
-        record = root / "python/run.json"
         invoke(cli, "compare", record, record, "--out", root / "invalid", expected=2)
         invoke(cli, "pool", record, "--out", root / "invalid", expected=2)
         invoke(cli, "report", record, "--out", root / "invalid", expected=2)
-    catalog = json.loads(Path("experiments/semantic/pairs.json").read_bytes())
-    search = pair(catalog, "broken", "violation", "explore")
-    for i, run in enumerate(search["runs"], 1):
-        # Each runtime reproduces the finding another runtime wrote.
-        for cli, other in [(PY, "dotnet"), (CS, "typescript"), (TS, "python")]:
-            folder = root / "reproduced"
-            invoke(
-                cli,
-                "semantic",
-                "run",
-                root / other / f"finding-{i}.json",
-                "--variant",
-                "broken",
-                "--out",
-                folder,
-                expected=1,
-            )
-            assert json.loads((folder / "run.json").read_bytes()) == run
-    reject({**search, "observed": 1}, "verify-search")
-    pair(catalog, "fixed", "passed", "explore")
-    assert not (root / "python/finding-1.json").exists()
-    partial = pair(catalog, "broken", "violation", "explore", ("--budget", "1"))
+    found = json.loads((corpus / "searches/pairs-broken.json").read_bytes())
+    reject({**found, "observed": 1}, "verify-search")
+    partial = json.loads((corpus / "searches/pairs-broken-budget-1.json").read_bytes())
     assert [
         partial[k] for k in ("eligible", "attempted", "observed", "violated", "unknown")
     ] == [2, 1, 1, 1, 0]
@@ -1895,16 +1835,15 @@ def verify_semantic_profiles():
     assert padded != compact
     source.write_bytes(padded)
     for _, cli in THREE:
-        invoke(cli, "semantic", "verify-search", source, expected=1)
+        invoke(cli, "verify-search", source, expected=1)
     oversized = deepcopy(partial)
     oversized["runs"][0]["variant"] = "a" * limits["run_limit"]
     reject(oversized, "verify-search")
     reject(compact + b" " * limits["search_limit"], "verify-search")
-    pair(catalog, "fixed", "incomplete", "explore", ("--budget", "1"))
-    pair(catalog, "fixed", "incomplete", "explore", ("--stop-file", source))
-    pair({**catalog, "cases": []}, "fixed", "incomplete", "explore")
     print(
-        "Semantic search, reciprocal findings, partial coverage and rejections passed"
+        f"Semantic evidence: the three CLIs print of {len(files)} perturb.dev/v2 files "
+        f"what 1.20 printed, and refuse {len(rejections)} edits, a forged citation and "
+        "search, and files over a budget"
     )
 
 
@@ -3233,10 +3172,9 @@ def verify_profiles():
         assert len(decided) == sum(len(r["decisions"]) for r in rows), case["name"]
         if case["name"] == "refund-broken":
             assert "decision check-2 failed truth fact 4 reference 2" in decided
-    # Every shared case decides as its v2 record: the C# CLI writes the v2
-    # record and the three CLIs the v3 one.
-    v2 = json.loads(Path("experiments/semantic/refund.json").read_bytes())
-    source = root / "v2.json"
+    # Every shared case decides as the v2 record that Perturb 1.20 wrote of it.
+    corpus = Path("conformance/corpus/v2")
+    v2 = json.loads((corpus / "definitions/refund.json").read_bytes())
     path = root / "case.json"
     cases = 0
     for name in vectors["equivalence"]:
@@ -3244,21 +3182,9 @@ def verify_profiles():
         spec = _PROFILES[profile]
         for case, variant, verdict, _ in json.loads(Path(name).read_bytes()):
             expected = exits[verdict]
-            source.write_text(
-                json.dumps({**v2, "profile": profile, "case": case}), encoding="utf-8"
-            )
-            invoke(
-                CS,
-                "semantic",
-                "run",
-                source,
-                "--variant",
-                variant,
-                "--out",
-                root / "v2",
-                expected=expected,
-            )
-            old = json.loads((root / "v2" / "run.json").read_bytes())
+            name = f"{profile.removesuffix('.v1')}-{case}-{variant}.json"
+            old = json.loads((corpus / "records" / name).read_bytes())
+            assert old["design"] == {**v2, "profile": profile, "case": case}, name
             fault = spec.fault(case)
             document = {
                 **base,
@@ -3355,7 +3281,7 @@ def verify_profiles():
             assert json.loads((output / "pool.json").read_bytes())["verdict"] == (
                 "violation"
             )
-            semantic = root / "v2" / "run.json"
+            semantic = corpus / "records/refund-stale-broken.json"
             invoke(
                 cli, "compare", semantic, fixed, "--out", directory / "x", expected=2
             )
@@ -4183,9 +4109,9 @@ def verify_output_claims():
         ),
         (
             "explore.json",
-            v1,
-            ["semantic", "explore", "-"],
-            "holds explore.json of another command; write the semantic result",
+            v2,
+            ["explore", "-"],
+            "holds a semantic explore.json; write the exploration",
         ),
     ]
     with TemporaryDirectory() as directory:
@@ -4883,30 +4809,47 @@ def verify_migrate():
     root = OUT / "migrate"
     shutil.rmtree(root, ignore_errors=True)
     earlier = ("perturb.dev/v1alpha1", "perturb.dev/v1")
+    # Nothing runs a v2 plan any more (ADR 0092): the corpus holds the plans that
+    # 1.x shipped and the run that 1.20 wrote of each.
+    corpus = Path("conformance/corpus/v2")
+    plans = [
+        path
+        for path in sorted((corpus / "definitions").glob("*.json"))
+        if "case" in json.loads(path.read_bytes())
+    ]
+    assert len(plans) == 3, plans
     sources = [
         path
         for path in sorted(Path("experiments").rglob("*.json"))
-        if (doc := json.loads(path.read_bytes()))["apiVersion"] in earlier
-        or (doc["apiVersion"] == "perturb.dev/v2" and "case" in doc)
-    ]
+        if json.loads(path.read_bytes())["apiVersion"] in earlier
+    ] + plans
     verdicts = {}
     for path in sources:
         stem = "-".join(path.with_suffix("").parts[1:])
         migrated = root / "shipped" / f"{stem}.json"
         lines = invoke(PY, "migrate", path, "--out", migrated)
-        plan = json.loads(path.read_bytes())["apiVersion"] == "perturb.dev/v2"
         for variant in ("broken", "fixed"):
-            before = subprocess.run(
-                [*PY, *(("semantic", "run") if plan else ("run",)), path]
-                + [
-                    "--variant",
-                    variant,
-                    "--out",
-                    root / "before" / f"{stem}-{variant}",
-                ],
-                capture_output=True,
-                timeout=60,
-            ).returncode
+            if path in plans:
+                plan = json.loads(path.read_bytes())
+                profile = plan["profile"].removesuffix(".v1")
+                name = f"{profile}-{plan['case']}-{variant}.json"
+                record = json.loads((corpus / "records" / name).read_bytes())
+                assert record["design"] == plan, name
+                before = {v: k for k, v in VERDICT.items()}[record["verdict"]]
+            else:
+                before = subprocess.run(
+                    [
+                        *PY,
+                        "run",
+                        path,
+                        "--variant",
+                        variant,
+                        "--out",
+                        root / "before" / f"{stem}-{variant}",
+                    ],
+                    capture_output=True,
+                    timeout=60,
+                ).returncode
             assert before in VERDICT, (path, variant, before)
             for name, cli in THREE:
                 output = root / name / f"{stem}-{variant}"
@@ -5073,7 +5016,7 @@ def main():
     verify_profiles()
     verify_cli_text()
     verify_semantic_refund()
-    verify_semantic_profiles()
+    verify_semantic_evidence()
     verify_fallbacks()
     source = json.loads(Path("experiments/refund.json").read_bytes())
     for case, data, status in [

@@ -93,15 +93,15 @@ Python's `reporting.Output` and TypeScript's `Output` gain the `campaign` value.
 |---|---|---|
 | `perturb.dev/v1alpha1` | 0.1.0 | 0.1.0, 1.x and 2.x |
 | `perturb.dev/v1` | 1.x and 2.x | 1.x and 2.x |
-| `perturb.dev/v2` | From 1.19.0, the semantic commands and API | From 1.19.0; `replay` and `verify-search` from 2.0.0 |
+| `perturb.dev/v2` | 1.19.0 and 1.20.0, the `semantic` commands and functions | From 1.19.0; `replay` and `verify-search` from 2.0.0 |
 | `perturb.dev/v3alpha1` | 1.19.0 and 1.20.0, the preview of `v3` | 1.19.0 and 1.20.0 |
 | `perturb.dev/v3` | From 2.0.0-rc.1 | From 2.0.0-rc.1 |
 
 Every 2.x release runs `v1alpha1`, `v1` and `v3` definitions and reads the evidence of all but the preview ([ADR 0092](adr/0092-the-v3-freeze.md)). [Migrating from 1.x to 2.0](#migrating-from-1x-to-20) says what to do with each. The notes below name the release that made each change; those of 1.19.0 and 1.20.0 describe `v3` under its preview name, `v3alpha1`.
 
-To adopt [v2](../spec/contract.md#semantic-evidence-v2), retain historical records and run a new experiment with a versioned profile, instrumented producers and a fresh control. Do not relabel old metrics. Use `replay` or `semantic verify` for a run and `verify-search` or `semantic verify-search` for a catalog result. V1 statistics, comparison and pooling do not consume these files. A profile change is a new design even when trial counts and host labels match. The only changed existing Python signature adds an optional keyword-only `proposal` to `FaultTransport`; .NET adds an opt-in property without changing its constructor.
+Nothing writes [v2](../spec/contract.md#semantic-evidence-v2) since 2.0.0-rc.1. `replay` verifies a run of it and `verify-search` a search; statistics, comparison and pooling do not take these files. To judge an answer by its evidence, name a [semantic profile](guide/facts.md#semantic-evidence) in a `v3` definition and run it with a fresh control. Do not relabel old metrics or records.
 
-The v2 search reader now measures embedded run budgets on compact ASCII JSON in all three runtimes ([ADR 0044](adr/0044-semantic-search-run-budget.md)). Previously C# could refuse a valid search solely because whitespace inside a run exceeded its raw 4 MiB limit. The outer raw-byte limit and standalone run limits are unchanged; no record fields or public APIs change.
+The v2 search reader measures embedded run budgets on compact ASCII JSON in all three runtimes ([ADR 0044](adr/0044-semantic-search-run-budget.md)). Before 1.19.0, C# could refuse a valid search solely because whitespace inside a run exceeded its raw 4 MiB limit. The outer raw-byte limit and standalone run limits did not change, nor did a record field or public API.
 
 Readers use case-sensitive keys and reject unknown fields. A new required field, a changed default or a changed event meaning needs a new contract version and migration fixtures. [ADR 0005](adr/0005-contract-v1.md) records what v1 added: a per-arm deadline, a provenance manifest, custom fault kinds and comparison statistics.
 
@@ -689,7 +689,17 @@ One commit packs to the same `.nupkg` bytes in any git checkout with the same .N
 7. **Constants.** The value of `V3` is `perturb.dev/v3`. It is a C# `const`, which the compiler copies, so rebuild what uses it.
 8. **Packages.** The release candidate is `2.0.0rc1` for Python and `2.0.0-rc.1` for NuGet and npm; the TypeScript version no longer ends in `-preview`.
 
-`replay` also reads a `v2` run and `verify-search` a `v2` search, as `semantic verify` and `semantic verify-search` do. `report`, `compare`, `pool` and `compare-search` still refuse `v2`, which holds no statistics.
+The `semantic` commands are gone, and with them the functions that only they needed: Python's `run_semantic` and `explore_semantic`, C#'s `Semantic.RunAsync` (with the class `Semantic`) and `SemanticSearch.ExploreAsync`, and TypeScript's `runSemantic`, `exploreSemantic`, `SemanticOptions`, `SemanticScenario` and `SemanticSearchOptions`. Every case they ran is a `v3` definition that names the profile, with the same decisions and the statistics, reports and pools of any run.
+
+| 1.x | 2.0 |
+|---|---|
+| `perturb semantic run plan.json` | `perturb migrate plan.json --out definition.json` once, then `perturb run definition.json` |
+| `perturb semantic explore pairs.json` | one definition per case, such as [`pair-preserve.json`](../experiments/profiles/pair-preserve.json) and [`pair-change.json`](../experiments/profiles/pair-change.json), each run on its own |
+| `perturb semantic verify run.json` | `perturb replay run.json`, which prints the same lines |
+| `perturb semantic verify-search explore.json` | `perturb verify-search explore.json`, which prints the same lines |
+| `run_semantic(plan, scenario=f)`, `Semantic.RunAsync`, `runSemantic` | `run(definition, host, ...)` where the host gives `f` the arm's tape, `Tape(session)` / `new Tape(trial)` ([a profile of your own host](guide/facts.md#a-profile-of-your-own-host)) |
+
+`SemanticPlan`, `SemanticRun` and `SemanticSearch` still read what 1.x wrote, and every later 2.x release does ([corpus](#compatibility-corpus)). `report`, `compare`, `pool` and `compare-search` still refuse `v2`, which holds no statistics, and no command replaces a `v2` file in its output folder. `claim` no longer knows the output `semantic`, Python's `Tape` takes only the session, and the shipped plans under `experiments/semantic` are now the definitions [`refund-stale.json`](../experiments/profiles/refund-stale.json), [`grounded-policy.json`](../experiments/profiles/grounded-policy.json), [`delegated-approval.json`](../experiments/profiles/delegated-approval.json) and the two above.
 
 `perturb migrate` now keeps the `script` of a distilled definition, which it used to drop without a word, in all three runtimes. A C# refusal is one line even when the file names a field with a line break.
 
@@ -712,6 +722,8 @@ Records that 0.1.0 wrote with unnamed evaluators remain readable: their evaluato
 [`conformance/corpus/v1alpha1/`](../conformance/corpus/v1alpha1) freezes the six 0.1.0 definitions and the records both languages wrote from them. The test suites read every record, check that writing it back reproduces the same JSON document, and check that each definition migrates to v1. Each future contract version adds its own frozen directory before release.
 
 [`conformance/corpus/v1/`](../conformance/corpus/v1) freezes records that the 1.0.0 CLIs and reference agents wrote, before the verdict field existed: the four scripted simulations in both variants, four edge cases (a call budget, a missed injection, a missing metric and a call window), the scripted model-outage agent with a custom fault kind, and a live record with `provider_error` notes. The test suites read every one, check that writing it back reproduces the original document plus only the derived `verdict`, and check that verdict.
+
+[`conformance/corpus/v2/`](../conformance/corpus/v2) freezes the semantic evidence of 1.20, the last release that wrote any: the four plans that 1.x shipped, and 89 runs and 8 searches. They are the 65 shared cases of the three simulated profiles, runs of two and four trials, arms that a stop, a deadline, a defect or an unhandled fault ended, the 13 proposal cases that the real OpenAI SDKs ran, and searches that were complete, cut by their budget, stopped and empty. The three command lines of 1.20 wrote the same bytes, so the corpus holds each file once. The three test suites read every file, write it again byte for byte and check that `replay` or `verify-search` prints what 1.20 printed of it ([`semantic-lines.json`](../conformance/semantic-lines.json)).
 
 [`conformance/corpus/v3/`](../conformance/corpus/v3) freezes what the three command lines of 2.0.0-rc.1 wrote: 15 definitions run in both variants by each runtime (90 records), and 6 of them searched in both variants by each (36 searches). They cover facts, committed attempts, late and redelivered requests, outages and waits in virtual time, a parallel gather, call budgets, goals, an independently sampled run with its assurance, the three profiles that the command lines simulate, a rule that never fires and one that changes nothing. Its definitions also hold a search's finding and a distilled script. The three test suites read every file and write it again byte for byte, and `conformance/compare.py` gives each runtime's files to another's command line.
 

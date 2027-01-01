@@ -18,7 +18,7 @@ import {
   Fact,
   Injected,
   Receipt,
-  SemanticPlan,
+  SemanticRun,
   Tape,
   ValidationError,
   builtin,
@@ -26,7 +26,6 @@ import {
   explore,
   readDocument,
   run,
-  runSemantic,
   type FactSlots,
   type Intervention,
   type Run,
@@ -37,6 +36,7 @@ import type { JsonObject } from "../src/model.js";
 import { decide } from "../src/obligations.js";
 import { readExplorationDocument } from "../src/reader.js";
 import { simulate } from "../src/semantic_policy.js";
+import { corpus, profiled } from "./semantic.js";
 import { ROOT } from "./support.js";
 
 type Json = { [key: string]: unknown };
@@ -335,19 +335,23 @@ describe("the call a fact names", () => {
   });
 });
 
-describe("a v2 record", () => {
-  test("names no call", async () => {
-    const result = await runSemantic(new SemanticPlan("policy.v1", "preserve"));
-    for (const row of result.document()["results"] as { facts: { fact: Json }[] }[]) {
+describe("a semantic profile", () => {
+  test("names no call in a v2 record", () => {
+    const document = JSON.parse(readFileSync(corpus("records/policy-preserve-fixed.json"), "utf8")) as {
+      results: { facts: { fact: Json }[] }[];
+    };
+    for (const row of document.results) {
       assert.ok(row.facts.length > 0);
       assert.ok(row.facts.every((item) => !("call" in item.fact)));
     }
+    (document.results[0]?.facts[0] as { fact: Json }).fact["call"] = 0;
+    assert.throws(() => SemanticRun.parse(new TextEncoder().encode(JSON.stringify(document))), /Expected non-null fields/);
   });
 
-  test("its tape refuses a call", async () => {
+  test("refuses a call that its tape is given", async () => {
     /**
      * Names a call in each claim, whose slots the profile checks one by one,
-     * so that only the tape can refuse it.
+     * so that only the arm can refuse it.
      */
     class Stating extends Tape {
       constructor(
@@ -364,7 +368,7 @@ describe("a v2 record", () => {
       }
     }
     const outcomes = async (call: number): Promise<Set<string>> => {
-      const result = await runSemantic(new SemanticPlan("policy.v1", "preserve"), {
+      const result = await profiled("policy.v1", "preserve", {
         scenario: (s, t) => simulate(s, new Stating(s, t, call), "preserve", true),
       });
       return new Set(result.results.map((r) => r.outcome));

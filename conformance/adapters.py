@@ -28,7 +28,6 @@ from mutations import (
     check_reference_dotnet,
     check_reference_python,
 )
-from perturb import SemanticRun
 from perturb.reporting import distill, exit_code, read_record, report
 from referencing import Registry, Resource
 
@@ -351,8 +350,8 @@ def distilled_trials(python, native, output):
 def adapter_tests(tests, output):
     """The .NET proposal tests replay Python's records. Replay theirs here.
 
-    The tests also run each case under a perturb.dev/v3 definition of the
-    profile (ADR 0028). Those records must be identical across the SDKs and
+    The tests run each case under a perturb.dev/v3 definition of the proposal
+    profile (ADR 0028). The records must be identical across the SDKs and
     valid, and each CLI must replay the other SDK's record line for line.
     """
     subprocess.run(
@@ -361,9 +360,6 @@ def adapter_tests(tests, output):
         check=True,
     )
     fixture = json.loads((ROOT / "conformance/semantic-proposal.json").read_bytes())
-    schema = Draft202012Validator(
-        json.loads((ROOT / "spec/semantic.schema.json").read_bytes())
-    )
     plan = json.loads((ROOT / "spec/experiment.schema.json").read_bytes())
     envelope = Draft202012Validator(
         json.loads((ROOT / "spec/run.schema.json").read_bytes()),
@@ -380,17 +376,8 @@ def adapter_tests(tests, output):
     }
     for api in ("chat", "responses"):
         for case, (verdict, *_) in fixture["sdk"].items():
-            records = [
-                SemanticRun.parse(
-                    (output / language / api / f"{case}.json").read_bytes()
-                )
-                for language in ("python", "dotnet")
-            ]
-            assert records[0] == records[1] and records[0].verdict == verdict
-            schema.validate(records[0].document())
             paths = {
-                language: output / language / api / f"{case}.profile.json"
-                for language in cli
+                language: output / language / api / f"{case}.json" for language in cli
             }
             runs = [read_record(path) for path in paths.values()]
             assert runs[0] == runs[1] and runs[0].verdict == verdict, (api, case)
@@ -410,7 +397,7 @@ def adapter_tests(tests, output):
             fixture["profile"],
             api,
             len(fixture["sdk"]),
-            "identical SDK records in perturb.dev/v2 and perturb.dev/v3",
+            "identical SDK records",
         )
 
 

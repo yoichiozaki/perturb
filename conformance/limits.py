@@ -14,21 +14,12 @@ added to every event shows here before a run writes a record no reader takes
 (#74). Needs the Release build of dotnet/Bench and the TypeScript build.
 """
 
-import asyncio
 import json
 import subprocess
 import sys
 from pathlib import Path
 
-from perturb import (
-    Fact,
-    Receipt,
-    SemanticPlan,
-    SemanticRun,
-    SemanticSearch,
-    explore_semantic,
-    run_semantic,
-)
+from perturb import SemanticRun, SemanticSearch
 
 OUT = Path("artifacts/limits")
 SDKS = {
@@ -57,63 +48,53 @@ def cost(sdk, *args):
 
 
 def semantic_limits():
-    async def full(session, tape):
-        async def post():
-            return Receipt(1, True)
+    """The largest perturb.dev/v2 run and search of 1.x stay within their readers'
+    limits. Nothing writes v2 any more (ADR 0092), so each is a frozen one of four
+    trials with its arms filled up: notes to the 2,048-event cap and, in the run,
+    replies to the cap of 64 facts."""
+    corpus = Path("conformance/corpus/v2")
 
-        async def read():
-            return "current"
+    def fill(row, facts):
+        events = row["events"]
+        for seq in range(len(events) + 1, 2049):
+            note = {"seq": seq, "kind": "note", "name": "N" * 64, "agent": "A" * 64}
+            events.append({**note, "rule": 0})
+        if not facts:
+            return
+        first = row["facts"][0]["slot"]
+        *kept, closed = [entry["fact"] for entry in row["facts"]]
+        reply = {**next(f for f in kept if f["role"] == "reply"), "anchor": 2048}
+        kept += [reply] * (63 - len(kept))
+        row["facts"] = [
+            {"slot": first + i, "fact": fact}
+            for i, fact in enumerate([*kept, {**closed, "anchor": 2048}])
+        ]
 
-        tape.add(Fact("request", 1))
-        await session.write("post", post)
-        stale = await session.read("status", read) != "current"
-        tape.add(Fact("ledger", 1, 1, 2))
-        tape.add(Fact("available", 1, int(not stale), 1))
-        await session.read("reconcile", read)
-        tape.add(Fact("available", 1, 1, 2))
-        for _ in range(2048 - 4 - int(stale)):
-            session.note("N" * 64, agent="A" * 64)
-        for _ in range(59):
-            tape.add(Fact("reply", 1, 1))
-        tape.add(Fact("closed", 1))
-
-    run = asyncio.run(
-        run_semantic(SemanticPlan("refund.v1", "stale", trials=4), scenario=full)
-    )
-    assert run.verdict == "passed" and all(len(f) == 64 for f in run.facts)
-    assert sum(len(r.events) for r in run.results) == 8 * 2048
-    catalog = json.loads(Path("experiments/semantic/pairs.json").read_bytes())
-    catalog["trials"] = 4
-    search = asyncio.run(explore_semantic(json.dumps(catalog).encode())).document()
+    run = json.loads((corpus / "records/refund-stale-fixed-4-trials.json").read_bytes())
+    search = json.loads((corpus / "searches/pairs-fixed-4-trials.json").read_bytes())
+    for row in run["results"]:
+        fill(row, True)
     for item in search["runs"]:
         for row in item["results"]:
-            events = row["events"]
-            for seq in range(len(events) + 1, 2049):
-                events.append(
-                    {
-                        "seq": seq,
-                        "kind": "note",
-                        "name": "N" * 64,
-                        "agent": "A" * 64,
-                        "rule": 0,
-                    }
-                )
+            fill(row, False)
+    assert len(run["results"]) == 8
+    assert [len(item["results"]) for item in search["runs"]] == [8, 8]
     for action, doc, reader, limit in [
-        ("verify", run.document(), SemanticRun.parse, 4 * 1024**2),
+        ("replay", run, SemanticRun.parse, 4 * 1024**2),
         ("verify-search", search, SemanticSearch.parse, 8 * 1024**2 + 65536),
     ]:
         data = json.dumps(doc, separators=(",", ":")).encode()
         assert len(data) <= limit and reader(data).verdict == "passed"
         path = OUT / f"{action}.json"
         path.write_bytes(data)
-        cli = Path("dotnet/Perturb.Cli/bin/Release/net10.0/Perturb.Cli.dll")
-        subprocess.run(
-            ["dotnet", cli, "semantic", action, path],
-            stdout=subprocess.DEVNULL,
-            check=True,
-            timeout=90,
-        )
-        print(f"Semantic {action}: both readers accepted {len(data)} of {limit} bytes")
+        for cli in (
+            ["dotnet", "dotnet/Perturb.Cli/bin/Release/net10.0/Perturb.Cli.dll"],
+            ["node", "typescript/dist/src/cli.js"],
+        ):
+            subprocess.run(
+                [*cli, action, path], stdout=subprocess.DEVNULL, check=True, timeout=90
+            )
+        print(f"Semantic {action}: the readers accepted {len(data)} of {limit} bytes")
 
 
 def limits(mode, out, events):

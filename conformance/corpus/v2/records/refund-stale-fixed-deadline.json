@@ -1,0 +1,1 @@
+{"apiVersion":"perturb.dev/v2","design":{"apiVersion":"perturb.dev/v2","profile":"refund.v1","case":"stale","trials":1,"seed":42,"deadline_ms":100},"variant":"fixed","results":[{"trial":1,"arm":"control","outcome":"Aborted","issues":["deadline"],"events":[],"facts":[],"decisions":[]}],"verdict":"incomplete"}

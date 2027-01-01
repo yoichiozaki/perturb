@@ -190,8 +190,8 @@ public static class Reports
     /// Refuses <paramref name="directory"/> when it holds another command's evidence that writing
     /// <paramref name="output"/> there would mix with or remove. Each writer calls this first, and each command line
     /// calls it before it runs or reads anything, so a refused folder costs no work. <paramref name="output"/> is
-    /// <c>report</c>, <c>exploration</c>, <c>pool</c>, <c>comparison</c>, <c>campaign</c> or <c>semantic</c>, a perturb.dev/v2 run or
-    /// search, which refuses the other outputs and is refused by them in turn.
+    /// <c>report</c>, <c>exploration</c>, <c>pool</c>, <c>comparison</c> or <c>campaign</c>. A perturb.dev/v2 run or
+    /// search, which Perturb 1.x wrote, is refused by each that would replace its file.
     /// </summary>
     /// <exception cref="ArgumentException">The directory holds such evidence, or the output is unknown.</exception>
     public static void Claim(string directory, string output)
@@ -204,14 +204,13 @@ public static class Reports
         foreach (var (what, name, kind) in rules)
         {
             string path = Path.Combine(directory, name);
-            if (Path.Exists(path) && (kind == "any" || (kind == "v2") == IsSemantic(path, name)))
+            if (Path.Exists(path) && (kind == "any" || IsSemantic(path, name)))
                 throw new ArgumentException(
-                    $"{directory} holds {what}; write the {(output == "semantic" ? "semantic result" : output)} to another folder.",
-                    nameof(directory));
+                    $"{directory} holds {what}; write the {output} to another folder.", nameof(directory));
         }
     }
 
-    // What each output refuses: a file of any kind, only a perturb.dev/v2 one, or only one of another command.
+    // What each output refuses: a file of any kind, or only a perturb.dev/v2 one.
     private static readonly Dictionary<string, (string What, string Name, string Kind)[]> Claims =
         new(StringComparer.Ordinal)
         {
@@ -233,13 +232,7 @@ public static class Reports
             [
                 ("run.json", "run.json", "any"), ("pool.json", "pool.json", "any"),
                 ("explore.json", "explore.json", "any")
-            ],
-            ["semantic"] =
-            [
-                ("run.json of another command", "run.json", "other"),
-                ("explore.json of another command", "explore.json", "other"),
-                ("pool.json", "pool.json", "any"), ("changes.json", "changes.json", "any")
-            ],
+            ]
         };
 
     // Whether the file is a perturb.dev/v2 document within the size limit of name, run.json or explore.json; a file that

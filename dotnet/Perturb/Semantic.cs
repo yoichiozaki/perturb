@@ -4,6 +4,10 @@ using System.Text.Json.Serialization;
 
 namespace Perturb;
 
+/// <summary>
+/// One case of a semantic profile as perturb.dev/v2 states it (ADR 0019), which Perturb 1.x ran. <c>perturb migrate</c>
+/// writes it as a <see cref="Experiment.V3"/> definition (ADR 0083).
+/// </summary>
 public sealed record SemanticPlan(string Profile, string Case, int Trials = 1, int Seed = 0,
     [property: JsonPropertyName("deadline_ms")] int DeadlineMs = 300000)
 {
@@ -39,7 +43,7 @@ public sealed record SemanticPlan(string Profile, string Case, int Trials = 1, i
         Semantic.Decide(Profile, Case, facts, control, events);
 }
 
-public static class Semantic
+internal static class Semantic
 {
     internal const string Version = "perturb.dev/v2";
 
@@ -197,15 +201,6 @@ public static class Semantic
         _ => throw new FormatException("Unknown semantic profile.")
     };
 
-    private sealed class Host(Func<Trial, Task> execute) : IScenario
-    {
-        public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
-        {
-            await execute(trial).ConfigureAwait(false);
-            return FrozenDictionary<string, int>.Empty;
-        }
-    }
-
     /// <summary>
     /// A profile's built-in simulation, for a definition that names the profile: the case comes from the definition,
     /// and each fact goes to the arm's row (ADR 0028).
@@ -221,38 +216,9 @@ public static class Semantic
             return FrozenDictionary<string, int>.Empty;
         }
     }
-
-    public static async Task<SemanticRun> RunAsync(SemanticPlan plan, string variant = "fixed",
-        Func<Trial, Tape, Task>? scenario = null, IReadOnlyDictionary<string, FaultHandler>? interventions = null,
-        Func<bool>? stop = null, CancellationToken cancellationToken = default)
-    {
-        var compiled = plan.Compile();
-        var spec = Resolve(plan.Profile);
-        if (scenario == null && (spec.Simulate == null || variant is not ("broken" or "fixed")))
-            throw new FormatException("Select a built-in variant or register an SDK scenario.");
-        if (plan.Profile == "proposal.v1" ? interventions?.Count != 1 || !interventions.ContainsKey("swap_subject")
-            : interventions is { Count: > 0 })
-            throw new FormatException("Interventions must exactly match the semantic profile.");
-        Dictionary<(int, string), IReadOnlyList<Fact>> tapes = [];
-        var registry = new ScenarioRegistry();
-        registry.Register(plan.Profile, spec.Operations, _ => new Host(async trial =>
-        {
-            var tape = new Tape(trial, spec.Validate);
-            if (scenario != null) await scenario(trial, tape).ConfigureAwait(false);
-            else await spec.Simulate!(trial, tape, plan.Case, variant == "fixed").ConfigureAwait(false);
-            tapes.Add((trial.Number, trial.Arm), tape.Snapshot());
-        }));
-        var evaluators = new Dictionary<string, Evaluator>();
-        foreach (var (name, index) in spec.Checks(plan.Case).Select((name, index) => (name, index)))
-            evaluators.Add(name, (obs, _) => ValueTask.FromResult(plan.Judge(tapes[(obs.Trial, obs.Arm)],
-                obs.Arm == "control" ? null : tapes[(obs.Trial, "control")], obs.Events)[index].Passed));
-        var run = await new Runner(registry, interventions, evaluators, stop)
-            .RunAsync(compiled, variant, cancellationToken).ConfigureAwait(false);
-        return new SemanticRun(plan, run, run.Results.Select(row =>
-            SemanticRun.Terminal(row) ? Array.Empty<Fact>() : tapes[(row.Trial, row.Arm)]).ToArray());
-    }
 }
 
+/// <summary>A perturb.dev/v2 run that Perturb 1.x wrote: read and verified, no longer written (ADR 0092).</summary>
 public sealed class SemanticRun
 {
     public const int ByteLimit = 4 * 1024 * 1024;

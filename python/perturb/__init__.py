@@ -44,8 +44,8 @@ from .model import (
     Registered,
     fingerprint,
 )
-from .semantic_search import SemanticSearch, explore_semantic
-from .semantics import SemanticPlan, SemanticRun, run_semantic
+from .semantic_search import SemanticSearch
+from .semantics import SemanticPlan, SemanticRun
 from .sim import (
     AlreadyReversed,
     Entry,
@@ -108,10 +108,8 @@ __all__ = [
     "attach",
     "evaluate",
     "explore",
-    "explore_semantic",
     "fingerprint",
     "phase_of",
     "phased",
     "run",
-    "run_semantic",
 ]

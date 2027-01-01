@@ -23,7 +23,6 @@ from perturb.scenarios import builtin
 
 ROOT = Path(__file__).resolve().parents[2]
 VECTORS = json.loads((ROOT / "conformance/claims.json").read_bytes())["cases"]
-NOUN = {"semantic": "semantic result"}
 
 
 def _prepare(folder: Path, files: list[dict[str, object]]) -> None:
@@ -50,17 +49,18 @@ def test_claim_follows_the_shared_cases(tmp_path, case):
         message: str | None = str(error)
     else:
         message = None
-    noun = NOUN.get(output, output)
     assert message == (
         None
         if case["refused"] is None
-        else f"{folder} holds {case['refused']}; write the {noun} to another folder"
+        else f"{folder} holds {case['refused']}; write the {output} to another folder"
     )
 
 
 def test_claim_refuses_an_unknown_output(tmp_path):
-    with pytest.raises(ValueError, match="Unknown output"):
-        claim(tmp_path, "stats")  # type: ignore[arg-type]
+    # Nothing writes a semantic result since 2.0 (ADR 0092).
+    for output in ("stats", "semantic"):
+        with pytest.raises(ValueError, match="Unknown output"):
+            claim(tmp_path, output)  # type: ignore[arg-type]
 
 
 def _snapshot(folder: Path) -> dict[str, bytes]:
@@ -128,16 +128,6 @@ V2 = '{"apiVersion":"perturb.dev/v2"}'
             ["run", "{missing}"],
             "holds campaign.json; write the report",
         ),
-        (
-            {"run.json": V1},
-            ["semantic", "run", "{missing}"],
-            "holds run.json of another command; write the semantic result",
-        ),
-        (
-            {"explore.json": V1},
-            ["semantic", "explore", "{missing}"],
-            "holds explore.json of another command; write the semantic result",
-        ),
     ],
 )
 def test_a_command_refuses_its_folder_before_reading_anything(
@@ -167,50 +157,63 @@ def test_a_dry_run_claims_no_folder(tmp_path):
     assert proc.returncode == 0, proc.stderr
 
 
-def test_ordinary_and_semantic_results_never_touch_each_other(tmp_path):
-    semantic = tmp_path / "semantic"
-    sample = str(ROOT / "experiments/semantic/refund.json")
-    proc = _perturb("semantic", "run", sample, "--out", str(semantic))
-    assert proc.returncode in (0, 1), proc.stderr
-    (semantic / "notes.txt").write_text("mine", encoding="utf-8")
-    kept = _snapshot(semantic)
+def test_no_command_replaces_a_semantic_result(tmp_path):
+    # The folders that semantic run and semantic explore of 1.x left behind.
+    corpus = ROOT / "conformance/corpus/v2"
     refund = str(ROOT / "experiments/refund.json")
-    for command, message in (
-        (["run", refund], "holds a semantic run.json; write the report"),
-        (["explore", refund], "holds run.json; write the exploration"),
+    for name, source, command, message in (
+        (
+            "run.json",
+            "records/refund-stale-broken.json",
+            "run",
+            "holds a semantic run.json; write the report",
+        ),
+        (
+            "run.json",
+            "records/refund-stale-broken.json",
+            "explore",
+            "holds run.json; write the exploration",
+        ),
+        (
+            "explore.json",
+            "searches/pairs-broken.json",
+            "run",
+            "holds explore.json; write the report",
+        ),
+        (
+            "explore.json",
+            "searches/pairs-broken.json",
+            "explore",
+            "holds a semantic explore.json; write the exploration",
+        ),
     ):
-        proc = _perturb(*command, "--out", str(semantic))
+        folder = tmp_path / f"{name}-{command}"
+        folder.mkdir()
+        (folder / name).write_bytes((corpus / source).read_bytes())
+        (folder / "finding-1.json").write_text("{}", encoding="utf-8")
+        (folder / "notes.txt").write_text("mine", encoding="utf-8")
+        kept = _snapshot(folder)
+        proc = _perturb(command, refund, "--out", str(folder))
         assert proc.returncode == 2
         assert f"{message} to another folder" in proc.stderr
-        assert _snapshot(semantic) == kept
-
-    ordinary = tmp_path / "ordinary"
-    proc = _perturb("explore", refund, "--variant", "broken", "--out", str(ordinary))
-    assert proc.returncode == 1, proc.stderr
-    (ordinary / "finding-3.json").write_text("{}", encoding="utf-8")
-    (ordinary / "notes.txt").write_text("mine", encoding="utf-8")
-    kept = _snapshot(ordinary)
-    for action in ("run", "explore"):
-        proc = _perturb("semantic", action, sample, "--out", str(ordinary))
-        assert proc.returncode == 2
-        assert "holds explore.json of another command" in proc.stderr
-        assert _snapshot(ordinary) == kept
+        assert _snapshot(folder) == kept
 
 
-def test_a_semantic_result_removes_every_finding_of_its_earlier_search(tmp_path):
+def test_an_exploration_removes_every_finding_of_the_earlier_one(tmp_path):
     folder = tmp_path / "out"
     folder.mkdir()
-    (folder / "explore.json").write_text(V2, encoding="utf-8")
+    (folder / "explore.json").write_text(V1, encoding="utf-8")
     for name in ("finding-1.json", "finding-3.json", "finding-12.json"):
         (folder / name).write_text("{}", encoding="utf-8")
     (folder / "finding-x.json").write_text("{}", encoding="utf-8")
-    sample = str(ROOT / "experiments/semantic/refund.json")
-    proc = _perturb("semantic", "run", sample, "--out", str(folder))
-    assert proc.returncode in (0, 1), proc.stderr
+    gate = str(ROOT / "experiments/explore/refund-gate.json")
+    proc = _perturb("explore", gate, "--out", str(folder))
+    assert proc.returncode == 0, proc.stderr
     assert sorted(p.name for p in folder.iterdir()) == [
+        "explore.html",
+        "explore.json",
         "finding-x.json",
-        "report.html",
-        "run.json",
+        "junit.xml",
     ]
 
 

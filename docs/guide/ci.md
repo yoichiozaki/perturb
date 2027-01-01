@@ -88,9 +88,8 @@ Every writer and command claims its output folder before it works, and refuses o
 | `exploration` | `explore`; `report_exploration`, `Reports.WriteExploration`, `reportExploration`; a harness search, and each case of one | `run.json`; `pool.json`; a semantic `explore.json` |
 | `pool` | `pool`; `report_pool`, `Reports.WritePool`, `reportPool` | `run.json`; `explore.json` |
 | `comparison` | `compare-search`; `report_search_comparison`, `Reports.WriteSearchComparison`, `reportSearchComparison` | `run.json`; `pool.json`; `explore.json` |
-| `semantic` | `semantic run`, `semantic explore` | a `run.json` or `explore.json` that is not semantic; `pool.json`; `changes.json` |
 
-A file is semantic when it parses as a `perturb.dev/v2` envelope within the semantic size limits; one that cannot be read or parsed is not. Call the same check yourself before expensive work: Python `perturb.reporting.claim(directory, output)`, C# `Reports.Claim(directory, output)` (an `ArgumentException`), TypeScript `claim(directory, output)` (a `ValidationError`). Each raises with the message `<folder> holds <evidence>; write the <output> to another folder`.
+A file is semantic when it parses as a `perturb.dev/v2` envelope within the semantic size limits, which only Perturb 1.x wrote; one that cannot be read or parsed is not. Call the same check yourself before expensive work: Python `perturb.reporting.claim(directory, output)`, C# `Reports.Claim(directory, output)` (an `ArgumentException`), TypeScript `claim(directory, output)` (a `ValidationError`). Each raises with the message `<folder> holds <evidence>; write the <output> to another folder`.
 
 A harness search of cases claims each case's folder before it writes any, and refuses a folder that holds `run.json`, `pool.json` or `explore.json` of its own ([ADR 0056](../adr/0056-harness-cases.md)). Within one kind, a folder is reused: a report replaces a report, and an exploration removes the finding files of an earlier one.
 

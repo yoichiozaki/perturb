@@ -1,15 +1,17 @@
-"""Versioned semantic profiles compiled onto the native arm scheduler."""
+"""Semantic profiles (ADR 0028), and the plans and runs of perturb.dev/v2 that
+Perturb 1.x wrote over them (ADR 0019): read and verified, no longer written
+(ADR 0092)."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from functools import partial
 from types import MappingProxyType
 from typing import Self
 
-from .engine import Event, Intervention, Observation, Session, Trial, run
+from .engine import Event, Session, Trial
 from .evidence import Decision, Fact, Tape
 from .model import (
     _PROFILES,
@@ -29,7 +31,6 @@ from .semantic_refund import CASES, checks, judge, simulate, validate
 
 SEMANTIC = "perturb.dev/v2"
 LIMIT = 4 * 1024 * 1024
-ScenarioFn = Callable[[Session, Tape], Awaitable[None]]
 _Facts = tuple[Fact, ...]
 
 
@@ -458,63 +459,6 @@ class SemanticRun:
                 raise ValueError("Semantic issues differ from evidence")
             decisions.append(ds)
         return cls(plan, variant, rows, tapes, tuple(decisions))
-
-
-async def run_semantic(
-    plan: SemanticPlan,
-    *,
-    variant: str = "fixed",
-    scenario: ScenarioFn | None = None,
-    interventions: Mapping[str, Intervention] | None = None,
-    stop: Callable[[], bool] = lambda: False,
-) -> SemanticRun:
-    spec = _profile(plan.profile)
-    if scenario is None and (not spec.simulate or variant not in ("broken", "fixed")):
-        raise ValueError("Select a built-in variant or register an SDK scenario")
-    if set(interventions or {}) != (
-        {"swap_subject"} if plan.profile == "proposal.v1" else set()
-    ):
-        raise ValueError("Interventions must exactly match the semantic profile")
-    tapes: dict[tuple[int, str], _Facts] = {}
-
-    async def execute(session: Session) -> dict[str, int]:
-        tape = Tape(session, spec.validate)
-        if scenario is not None:
-            await scenario(session, tape)
-        elif spec.simulate:
-            await spec.simulate(session, tape, plan.case, variant == "fixed")
-        tapes[session.number, "treatment" if session.treatment else "control"] = tuple(
-            tape._items
-        )
-        return {}
-
-    def evaluator(index: int) -> Callable[[Observation], bool | None]:
-        def decide(obs: Observation) -> bool | None:
-            control = tapes[obs.trial, "control"] if obs.treatment else None
-            return plan._judge(tapes[obs.trial, obs.arm], control, obs.events)[
-                index
-            ].passed
-
-        return decide
-
-    base = await run(
-        plan._compile(spec),
-        execute,
-        target=plan.profile,
-        operations=spec.operations,
-        variant=variant,
-        stop=stop,
-        interventions=interventions,
-        evaluators={
-            name: evaluator(i) for i, name in enumerate(spec.checks(plan.case))
-        },
-    )
-    return SemanticRun._build(
-        plan,
-        variant,
-        base.results,
-        tuple(() if _terminal(r) else tapes[r.trial, r.arm] for r in base.results),
-    )
 
 
 def _register() -> None:

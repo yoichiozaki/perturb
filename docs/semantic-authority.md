@@ -14,22 +14,22 @@ these two treatments apart.**
 
 ## Reproduce
 
-Use the [same definition](../experiments/semantic/delegated-approval.json)
-with either native CLI and fresh output directories:
+Use the [same definition](../experiments/profiles/delegated-approval.json)
+with any of the three CLIs:
 
 ```powershell
-$plan = "experiments\semantic\delegated-approval.json"
-perturb semantic run $plan --variant broken --out posted-b
-perturb semantic run $plan --variant fixed --out posted-a
-perturb semantic verify posted-b\run.json
-perturb semantic verify posted-a\run.json
+$plan = "experiments\profiles\delegated-approval.json"
+perturb run $plan --variant broken --out posted-b
+perturb run $plan --variant fixed --out posted-a
+perturb replay posted-b\run.json
+perturb replay posted-a\run.json
 ```
 
-The first run and its verification return 1 (violation), the second pair
+The first run and its replay return 1 (violation), the second pair
 0 (passed). In the first treatment, fact 5 is the plan delivered for B.
 Dispatch 6 conflicts with task 1 (`check-2`, `intent`), and posting 7
 lacks permission (`check-3`, `unauthorized`). In the corrected treatment
-the plan is still B, but dispatch and posting are for A. Verification
+the plan is still B, but dispatch and posting are for A. `replay`
 recomputes the decisions; it does not call the simulator.
 
 ## The `authority.v1` projections
@@ -86,10 +86,10 @@ its treatment. Invalid records return 2.
 
 ## Other named cases
 
-Change `case` in a copy of the definition. The
-[shared vectors](../conformance/semantic-authority.json) use one definition
-per pair. The fixture selects both the plan replacement and, where noted,
-the independent simulated authority or delivery schedule.
+In a copy of the definition, name the case in `profile` and in the fault's
+`value`. The [shared vectors](../conformance/semantic-authority.json) use one
+definition per pair. The fixture selects both the plan replacement and, where
+noted, the independent simulated authority or delivery schedule.
 
 | Cases | Distinction |
 |---|---|
@@ -100,7 +100,7 @@ the independent simulated authority or delivery schedule.
 | `duplicate`, `compensated`, `retry` | Two attempts. A new key creates a second posting, even if later reversed. Reusing the key produces just one durable entry. |
 | `missing`, `unchanged` | The authority probe is unavailable, or the plan is unchanged despite replacement. Neither proves resilience. |
 
-This is an opt-in `perturb.dev/v2` fixture, not a change to v1 `finance`,
-`team` or `before`. Their records cannot reconstruct missing histories.
+This is a profile that a `perturb.dev/v3` definition names, not a change to
+`finance`, `team` or `before`. Their records cannot reconstruct missing histories.
 The host attests to local state and ordering. This is not authentication,
 an identity service, real A2A authorization, or a transfer of funds.

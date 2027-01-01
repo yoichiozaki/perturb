@@ -1627,15 +1627,7 @@ def test_cli_strict_dry_run_pool_cardinality_and_report_directory_guards(tmp_pat
         ["run", str(refund_path), "--dry-run", "--manifest", "bad"],
         ["run", str(refund_path), "--dry-run", "--manifest", "invalid label=yes"],
         ["run", str(refund_path), "--stop-file", "", "--out", str(tmp_path / "x")],
-        [
-            "semantic",
-            "run",
-            str(ROOT / "samples/semantic-refund.json"),
-            "--stop-file",
-            "",
-            "--out",
-            str(tmp_path / "x"),
-        ],
+        ["semantic", "run", str(refund_path), "--out", str(tmp_path / "x")],
         ["pool", *[str(tmp_path / f"missing-{i}.json") for i in range(101)]],
     ):
         proc = subprocess.run(

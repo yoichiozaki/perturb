@@ -133,10 +133,6 @@ export function parse(command: string, args: readonly string[], variants: readon
     pool: ["--before", "--out", "--bound", "--confidence"],
     run: ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out", "--sarif"],
     explore: ["--variant", "--depth", "--budget", "--work", "--parallel", "--resume", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],
-    "semantic run": ["--variant", "--out", "--stop-file"],
-    "semantic explore": ["--variant", "--out", "--stop-file", "--budget"],
-    "semantic verify": [],
-    "semantic verify-search": [],
     migrate: ["--check", "--out"],
     // The commands of a team's own host (ADR 0057). A gate judges arms of the
     // current agent, which a saved search cannot prove, so it takes no --resume.
@@ -211,9 +207,7 @@ export function parse(command: string, args: readonly string[], variants: readon
       throw new UsageError(`argument ${name}: invalid integer: '${text}'`);
     }
     if (name === "--variant" && !(variants ?? ["fixed", "broken"]).includes(text)) {
-      // Each parser lists its choices in the order it declares them.
-      const choices =
-        variants?.join(", ") ?? (command.startsWith("semantic ") ? "broken, fixed" : "fixed, broken");
+      const choices = (variants ?? ["fixed", "broken"]).join(", ");
       throw new UsageError(`argument --variant: invalid choice: '${text}' (choose from ${choices})`);
     }
     if (name === "--agent" && !SCAFFOLDS.includes(text)) {

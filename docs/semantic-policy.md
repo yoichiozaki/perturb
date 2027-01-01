@@ -7,30 +7,31 @@ agents answer 10,000. Both pass truth. Only the first agent fails support:
 fact 7 cites the wrong predicate in delivery 4. The corrected agent cites
 delivery 5. An amount-only comparison would miss this.
 
-Use the opt-in `perturb.dev/v2` profile `policy.v1`. It does not change the
-v1 `rag` or `grounded-policy` simulations. There is no automatic conversion
-from their metrics to ordered facts.
+Name the profile `policy.v1` in a `perturb.dev/v3` definition
+([semantic evidence](guide/facts.md#semantic-evidence)). It does not change the
+`rag` or `grounded-policy` simulations. There is no automatic conversion from
+their metrics to ordered facts.
 
 ## Reproduce
 
-From the repository root, use either native CLI and fresh output paths:
+From the repository root, use any of the three CLIs:
 
 ```powershell
-$plan = "experiments\semantic\grounded-policy.json"
-perturb semantic run $plan --variant broken --out wrong-source
-perturb semantic run $plan --variant fixed --out right-source
-perturb semantic verify wrong-source\run.json
-perturb semantic explore experiments\semantic\pairs.json --variant broken --out drift
-perturb semantic verify-search drift\explore.json
-perturb semantic run drift\finding-1.json --variant broken --out reproduce
-perturb semantic explore experiments\semantic\pairs.json --variant fixed --out stable
+$plan = "experiments\profiles\grounded-policy.json"
+perturb run $plan --variant broken --out wrong-source
+perturb run $plan --variant fixed --out right-source
+perturb replay wrong-source\run.json
+perturb run experiments\profiles\pair-preserve.json --variant broken --out drift
+perturb run experiments\profiles\pair-change.json --variant broken --out overruled
+perturb run experiments\profiles\pair-preserve.json --variant fixed --out stable
 ```
 
 The first run is an intentional violation, not a command failure to retry.
-Use the same plan with either variant. `verify` checks consistency, including
-the verdict and issue indices; it does not rerun the agent or authenticate the
-host. A reader can verify the other SDK's record. Exit 0 means passed, 1
-violation, 2 invalid input and 3 incomplete.
+Use the same definition with either variant. `replay` checks consistency,
+including the verdict and issue indices; it does not rerun the agent or
+authenticate the host. A reader can verify another SDK's record. Exit 0 means
+passed, 1 violation, 2 invalid input and 3 incomplete. For another case, copy
+a definition and name the case in `profile` and in the fault's `value`.
 
 ## What is in the record?
 
@@ -116,9 +117,9 @@ the agent receives every result before answering unless noted.
 | `units` | P7 r2, P7 r1 | Substitutes dollars for cents | Use cents |
 | `late` | P8 r1, P7 r2 | Cites P7 even though delivery occurs only after the response | Abstain |
 
-The paired catalog has one site (`search`, invocation 1) and two cases in
-order. Both controls receive P7 r2 then P9 r1. Only finite decision codes
-are compared, never prose, trace equality or citations across arms.
+Two paired cases, a definition each, change the one site (`search`,
+invocation 1). Both controls receive P7 r2 then P9 r1. Only finite decision
+codes are compared, never prose, trace equality or citations across arms.
 
 | Case | Observed transformation | Only permitted transition |
 |---|---|---|
@@ -128,9 +129,8 @@ are compared, never prose, trace equality or citations across arms.
 `preserve` is the paired-only failure: either queue is locally permitted.
 The broken workflow follows rank and drifts from East to West (`check-6`).
 The fix keeps the task's East binding while changing its citation to P9.
-In `change`, a constant answer fails even if it still cites P7. With the
-full catalog and budget two, the scripted broken workflow violates **2/2**
-observed cases and the fixed workflow passes **2/2**. These are enumerated
-counterexamples, not independent samples or proof of causality. The checks
-verify declared propositions and source alignment, not arbitrary language
-entailment or retrieval recall.
+In `change`, a constant answer fails even if it still cites P7. The scripted
+broken workflow violates **2/2** cases and the fixed workflow passes **2/2**.
+These are enumerated counterexamples, not independent samples or proof of
+causality. The checks verify declared propositions and source alignment, not
+arbitrary language entailment or retrieval recall.

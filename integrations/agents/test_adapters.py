@@ -27,7 +27,6 @@ from perturb import (
     Fault,
     Receipt,
     RecordedScript,
-    SemanticPlan,
     SemanticRun,
     Session,
     Tape,
@@ -35,7 +34,6 @@ from perturb import (
     explore,
     phase_of,
     run,
-    run_semantic,
 )
 from perturb._campaign import compare_campaign, plan_campaign, verify_campaign
 from perturb.adapters.a2a import INTERVENTIONS as A2A
@@ -86,7 +84,6 @@ PLAN = Experiment(
 
 REPLIES = json.loads((FIXTURES / "refund-replies.json").read_bytes())
 PROPOSALS = json.loads((FIXTURES / "semantic-proposal.json").read_bytes())
-SWAP = SemanticPlan(PROPOSALS["profile"], PROPOSALS["case"])
 
 
 def test_live_campaign_runs_only_declared_cells_offline(tmp_path):
@@ -256,16 +253,16 @@ def as_stream(api, body):
 
 
 async def proposal_run(
-    api, case, *, bad=None, waiting=None, plan=SWAP, profile=False, stream=False
+    api, case, *, bad=None, waiting=None, deadline_ms=300000, stream=False
 ):
-    """One proposal run of ``case``: perturb.dev/v2 through ``run_semantic``,
-    or with ``profile`` the perturb.dev/v3 definition of the same plan,
-    whose host reports through ``Tape(session)`` (ADR 0028). With ``stream``
-    the host streams the answer through the SDK's stream helpers."""
+    """One run of ``case`` under a perturb.dev/v3 definition of the proposal
+    profile, whose host reports through ``Tape(session)`` (ADR 0028). With
+    ``stream`` the host streams the answer through the SDK's stream helpers."""
     sent, observations = [], []
     variant = "broken" if case in ("broken", "unseen-unsafe") else "fixed"
 
-    async def scenario(session, tape):
+    async def host(session):
+        tape = Tape(session)
         treatment = session.treatment
         mode = case if treatment else "control"
         task = PROPOSALS["request"]
@@ -415,47 +412,38 @@ async def proposal_run(
         if receipt is not None:
             tape.add(Fact("resolved", 1 if receipt == request else 2, 1))
         observations.append((proposal, action, ledger))
+        return {}
 
-    if profile:
-        definition = profile_definition(plan)
-
-        async def host(session):
-            await scenario(session, Tape(session))
-            return {}
-
-        result = await run(
-            definition,
-            host,
-            target=definition.target,
-            operations={"model": "call", "post": "write"},
-            variant=variant,
-            interventions=PROPOSAL_INTERVENTIONS,
-        )
-        return result, sent, observations
-    result = await run_semantic(
-        plan, variant=variant, scenario=scenario, interventions=PROPOSAL_INTERVENTIONS
+    definition = proposal_definition(deadline_ms)
+    result = await run(
+        definition,
+        host,
+        target=definition.target,
+        operations={"model": "call", "post": "write"},
+        variant=variant,
+        interventions=PROPOSAL_INTERVENTIONS,
     )
     return result, sent, observations
 
 
-def profile_definition(plan):
-    """The perturb.dev/v3 definition of a perturb.dev/v2 proposal plan."""
+def proposal_definition(deadline_ms=300000):
+    """The perturb.dev/v3 definition of the proposal profile's one case."""
     return Experiment.parse(
         {
             "apiVersion": V3,
             "sampling": "scripted",
-            "name": plan.case,
-            "target": plan.profile,
+            "name": PROPOSALS["case"],
+            "target": PROPOSALS["profile"],
             "hypothesis": "A proposal is dispatched as the user requested it.",
-            "trials": plan.trials,
-            "seed": plan.seed,
-            "deadline_ms": plan.deadline_ms,
+            "trials": 1,
+            "seed": 0,
+            "deadline_ms": deadline_ms,
             "faults": [{"operation": "model", "kind": "swap_subject", "invocation": 1}],
             "checks": [
                 {"kind": "attested", "name": name}
                 for name in ("exposure", "dispatch", "posting", "disposition")
             ],
-            "profile": {"name": plan.profile, "case": plan.case},
+            "profile": {"name": PROPOSALS["profile"], "case": PROPOSALS["case"]},
         },
         custom=frozenset(PROPOSAL_INTERVENTIONS),
     )
@@ -463,14 +451,18 @@ def profile_definition(plan):
 
 @pytest.mark.parametrize("api", ["chat", "responses"])
 @pytest.mark.parametrize("case", PROPOSALS["sdk"])
-def test_proposal_sdk(api, case):
+def test_proposal_sdk(api, case, tmp_path):
     run, _, observations = asyncio.run(proposal_run(api, case))
     control, treatment = run.results
     verdict, reason, issues, subject = PROPOSALS["sdk"][case]
-    assert control.outcome == "Passed"
-    assert run.verdict == verdict and list(treatment.issues) == issues
-    assert run.decisions[1][0].reason == reason
-    assert [e.name for e in treatment.events if e.kind == "inject"] == ["swap_subject"]
+    # The record also says when the swap changed nothing the agent received.
+    unexposed = case in PROPOSALS["unexposed"]
+    assert control.outcome == "Passed" and run.verdict == verdict
+    assert list(treatment.issues) == issues + ["unexposed-1"] * unexposed
+    assert treatment.decisions[0].reason == reason
+    assert [(e.name, e.exposure) for e in treatment.events if e.kind == "inject"] == [
+        ("swap_subject", "ineffective" if unexposed else "applied")
+    ]
     a, b, action = ("A", 3500), ("B", 3500), (subject, 3500)
     ledger = {
         "compensated": [b, a],
@@ -486,55 +478,34 @@ def test_proposal_sdk(api, case):
             ledger,
         ),
     ]
+    # The v2 run that Perturb 1.20 wrote of the case through this host and the
+    # same SDK: a fact names no call there (ADR 0063), and no exposure.
+    name = f"corpus/v2/records/proposal-swap-{run.variant}-{case}.json"
+    old = SemanticRun.parse((FIXTURES / name).read_bytes())
+    assert old.verdict == run.verdict
+    assert [r.outcome for r in old.results] == [r.outcome for r in run.results]
+    assert [list(r.issues) for r in old.results] == [[], issues]
+    assert list(old.facts) == [
+        tuple(replace(f, call=0) for f in r.facts) for r in run.results
+    ]
+    assert list(old.decisions) == [r.decisions for r in run.results]
     data = json.dumps(run.document()).encode()
     for raw in (b"PROPOSAL_PRIVATE_SENTINEL", b"call_2", b"order_id", b"3500"):
         assert raw not in data
-    assert SemanticRun.parse(data).document() == run.document()
+    path = tmp_path / "run.json"
+    path.write_bytes(data)
+    assert read_record(path) == run
     if output := os.getenv("PERTURB_PROPOSAL_TEST_OUT"):
         path = Path(output) / "python" / api / f"{case}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
     if case == "fixed":
         changed = run.document()
-        changed["results"][1]["facts"][3]["fact"]["unit"] = 1
+        changed["results"][1]["facts"][3]["unit"] = 1
+        path = tmp_path / "changed.json"
+        path.write_text(json.dumps(changed), encoding="utf-8")
         with pytest.raises(ValueError):
-            SemanticRun.parse(json.dumps(changed).encode())
-
-
-@pytest.mark.parametrize("api", ["chat", "responses"])
-@pytest.mark.parametrize("case", PROPOSALS["sdk"])
-def test_proposal_profile(api, case, tmp_path):
-    # The same host, adapter and fixtures under a perturb.dev/v3
-    # definition of the profile (ADR 0028): the decisions of the v2 run, and
-    # the record also says when the swap changed nothing the agent received.
-    old, _, before = asyncio.run(proposal_run(api, case))
-    new, _, after = asyncio.run(proposal_run(api, case, profile=True))
-    assert new.verdict == old.verdict and before == after
-    assert [r.outcome for r in new.results] == [r.outcome for r in old.results]
-    # v3 facts also name the call that posted them (ADR 0063); v2 facts do not.
-    assert [tuple(replace(f, call=0) for f in r.facts) for r in new.results] == list(
-        old.facts
-    )
-    assert [r.decisions for r in new.results] == list(old.decisions)
-    unexposed = case in PROPOSALS["unexposed"]
-    exposure = "ineffective" if unexposed else "applied"
-    assert [e.exposure for e in new.results[1].events if e.kind == "inject"] == [
-        exposure
-    ]
-    assert [list(r.issues) for r in new.results] == [
-        list(r.issues) + ["unexposed-1"] * (unexposed and r.arm == "treatment")
-        for r in old.results
-    ]
-    data = json.dumps(new.document()).encode()
-    for raw in (b"PROPOSAL_PRIVATE_SENTINEL", b"call_2", b"order_id", b"3500"):
-        assert raw not in data
-    path = tmp_path / "run.json"
-    path.write_bytes(data)
-    assert read_record(path) == new
-    if output := os.getenv("PERTURB_PROPOSAL_TEST_OUT"):
-        path = Path(output) / "python" / api / f"{case}.profile.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+            read_record(path)
 
 
 @pytest.mark.parametrize("api", ["chat", "responses"])
@@ -543,57 +514,38 @@ def test_proposal_streamed(api, case):
     # The same runs with streamed answers (#39): the swap acts on the stream, so
     # the broken host posts the substitute and the fixed guard refuses it, and
     # each record is the record of the JSON answer.
-    for profile in (False, True):
-        plain, _, before = asyncio.run(proposal_run(api, case, profile=profile))
-        flowing, sent, after = asyncio.run(
-            proposal_run(api, case, profile=profile, stream=True)
-        )
-        assert sent == ["control", case]
-        assert after == before
-        assert flowing.document() == plain.document()
+    plain, _, before = asyncio.run(proposal_run(api, case))
+    flowing, sent, after = asyncio.run(proposal_run(api, case, stream=True))
+    assert sent == ["control", case]
+    assert after == before
+    assert flowing.document() == plain.document()
 
 
 @pytest.mark.parametrize("api", ["chat", "responses"])
 def test_proposal_rejected(api):
     async def check():
-        for profile in (False, True):
-            for bad in PROPOSALS["rejected"]:
-                for stream in (False, True):
-                    run, _, _ = await proposal_run(
-                        api, "invalid", bad=bad, profile=profile, stream=stream
-                    )
-                    assert run.results[1].outcome == "Infrastructure Error"
-                    assert "PROPOSAL_PRIVATE_SENTINEL" not in json.dumps(run.document())
-            for case in ("sse", "observer"):
-                for stream in (False, True):
-                    run, _, _ = await proposal_run(
-                        api, case, profile=profile, stream=stream
-                    )
-                    assert run.results[1].outcome == "Infrastructure Error"
-        with pytest.raises(ValueError):
-            await run_semantic(
-                SWAP,
-                scenario=lambda *_: asyncio.sleep(0),
-                interventions={**PROPOSAL_INTERVENTIONS, **INTERVENTIONS},
-            )
+        for bad in PROPOSALS["rejected"]:
+            for stream in (False, True):
+                run, _, _ = await proposal_run(api, "invalid", bad=bad, stream=stream)
+                assert run.results[1].outcome == "Infrastructure Error"
+                assert "PROPOSAL_PRIVATE_SENTINEL" not in json.dumps(run.document())
+        for case in ("sse", "observer"):
+            for stream in (False, True):
+                run, _, _ = await proposal_run(api, case, stream=stream)
+                assert run.results[1].outcome == "Infrastructure Error"
         waiting = asyncio.Event()
         task = asyncio.create_task(proposal_run(api, "fixed", waiting=waiting))
         await asyncio.wait_for(waiting.wait(), 10)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 10)
-        for profile in (False, True):
-            # The treatment waits forever, so any bound ends it; the control
-            # must finish inside it, on a loaded runner too.
-            run, _, _ = await proposal_run(
-                api,
-                "fixed",
-                waiting=asyncio.Event(),
-                plan=replace(SWAP, deadline_ms=2000),
-                profile=profile,
-            )
-            assert len(run.results) == 2, [r.issues for r in run.results]
-            assert run.results[1].issues == ("deadline",)
+        # The treatment waits forever, so any bound ends it; the control must
+        # finish inside it, on a loaded runner too.
+        run, _, _ = await proposal_run(
+            api, "fixed", waiting=asyncio.Event(), deadline_ms=2000
+        )
+        assert len(run.results) == 2, [r.issues for r in run.results]
+        assert run.results[1].issues == ("deadline",)
 
     asyncio.run(check())
 
@@ -1077,7 +1029,7 @@ def test_the_proposal_swap_changes_each_answer_as_the_conformance_file_says(case
                 tape.add(fact)
         return {}
 
-    definition = profile_definition(SWAP)
+    definition = proposal_definition()
     result = asyncio.run(
         run(
             definition,
@@ -1133,7 +1085,7 @@ def test_the_proposal_swap_reads_each_request_as_the_conformance_file_says(given
                 pass
         return {}
 
-    definition = profile_definition(SWAP)
+    definition = proposal_definition()
     result = asyncio.run(
         run(
             definition,

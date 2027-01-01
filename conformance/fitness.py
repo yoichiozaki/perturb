@@ -1102,7 +1102,7 @@ def check_corpus():
     }
     problems = corpus_drift(listed, files)
     assert not problems, problems
-    assert {name.split("/")[0] for name in files} == {"v1alpha1", "v1", "v3"}
+    assert {name.split("/")[0] for name in files} == {"v1alpha1", "v1", "v2", "v3"}
     # Negative controls: a file that changed, one that is gone and one that
     # nobody listed are each reported.
     name = next(n for n in files if n.startswith("v3/records/"))

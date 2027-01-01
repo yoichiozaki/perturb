@@ -11,7 +11,16 @@ from functools import cache
 from pathlib import Path
 
 import pytest
-from perturb import Experiment, Fact, Injected, Receipt, cli, explore, run
+from perturb import (
+    Experiment,
+    Fact,
+    Injected,
+    Receipt,
+    SemanticRun,
+    cli,
+    explore,
+    run,
+)
 from perturb.engine import Event
 from perturb.obligations import decide, decision_document
 from perturb.reporting import (
@@ -21,6 +30,8 @@ from perturb.reporting import (
     report_exploration,
 )
 from perturb.scenarios import builtin
+from perturb.semantic_policy import simulate
+from semantic import profiled
 
 ROOT = Path(__file__).resolve().parents[2]
 VECTORS = json.loads((ROOT / "conformance/reconciled.json").read_bytes())
@@ -370,22 +381,24 @@ def test_a_deferred_call_reports_after_the_calls_it_let_pass(tmp_path):
 
 
 def test_a_v2_record_names_no_call():
-    from perturb import SemanticPlan, run_semantic
+    # The cases post inside an operation, as in v3, where the fact names it.
+    documents = [
+        json.loads(path.read_bytes())
+        for path in (ROOT / "conformance/corpus/v2/records").glob("*.json")
+    ]
+    facts = [f for d in documents for row in d["results"] for f in row["facts"]]
+    assert len(facts) > 1000 and all("call" not in item["fact"] for item in facts)
+    document = next(d for d in documents if d["results"][0]["facts"])
+    SemanticRun.parse(json.dumps(document).encode())
+    document["results"][0]["facts"][0]["fact"]["call"] = 0
+    with pytest.raises(ValueError, match="Expected non-null fields"):
+        SemanticRun.parse(json.dumps(document).encode())
 
-    result = asyncio.run(run_semantic(SemanticPlan("policy.v1", "preserve")))
-    for row in result.document()["results"]:
-        assert all("call" not in item["fact"] for item in row["facts"])
 
-
-def test_a_v2_tape_refuses_a_call():
-    from perturb import SemanticPlan, run_semantic
-    from perturb.semantics import _profile
-
-    simulate = _profile("policy.v1").simulate
-
+def test_a_profile_tape_refuses_a_call():
     class Stating:
         """Names a call in each claim, whose slots the profile checks one by
-        one, so that only the tape can refuse it."""
+        one, so that only the arm can refuse it."""
 
         def __init__(self, tape, call):
             self.tape, self.call = tape, call
@@ -395,11 +408,10 @@ def test_a_v2_tape_refuses_a_call():
             self.tape.add(replace(fact, call=self.call) if claim else fact)
 
     def outcomes(call):
-        result = asyncio.run(
-            run_semantic(
-                SemanticPlan("policy.v1", "preserve"),
-                scenario=lambda s, t: simulate(s, Stating(t, call), "preserve", True),
-            )
+        result = profiled(
+            "policy.v1",
+            "preserve",
+            scenario=lambda s, t: simulate(s, Stating(t, call), "preserve", True),
         )
         return {r.outcome for r in result.results}
 

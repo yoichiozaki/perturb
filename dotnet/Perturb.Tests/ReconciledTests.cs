@@ -353,18 +353,20 @@ public sealed class ReconciledTests
     }
 
     [Fact]
-    public async Task AV2RecordNamesNoCall()
+    public void AV2RecordNamesNoCall()
     {
-        var run = await Semantic.RunAsync(new SemanticPlan("policy.v1", "preserve"));
-        var rows = JsonNode.Parse(run.ToJson())!["results"]!.AsArray();
-        Assert.Contains(rows, row => row!["facts"]!.AsArray().Count > 0);
+        var document = JsonNode.Parse(File.ReadAllBytes(Profiled.Corpus("records/policy-preserve-fixed.json")))!;
+        var rows = document["results"]!.AsArray();
+        Assert.All(rows, row => Assert.NotEmpty(row!["facts"]!.AsArray()));
         Assert.All(rows, row => Assert.All(row!["facts"]!.AsArray(),
             item => Assert.False(item!["fact"]!.AsObject().ContainsKey("call"))));
+        rows[0]!["facts"]![0]!["fact"]!["call"] = 0;
+        Assert.Throws<System.Text.Json.JsonException>(() => SemanticRun.Parse(Encoding.UTF8.GetBytes(document.ToJsonString())));
     }
 
     // The fixed agent of the built-in policy.v1 "preserve" simulation, which names `call` in its claim: the profile
-    // checks a claim's slots one by one, so only the tape can refuse it. The v2 tape is sealed and the simulation adds
-    // to it directly, so this host restates the simulation instead of wrapping its tape.
+    // checks a claim's slots one by one, so only the arm can refuse it. The tape is sealed and the simulation adds to it
+    // directly, so this host restates the simulation instead of wrapping its tape.
     private static async Task Preserve(Trial trial, Tape tape, int call)
     {
         tape.Add(new Fact("query", 1, 30, Actor: 1, Unit: 1));
@@ -380,16 +382,16 @@ public sealed class ReconciledTests
     }
 
     [Fact]
-    public async Task AV2TapeRefusesACall()
+    public async Task AProfileTapeRefusesACall()
     {
-        var plan = new SemanticPlan("policy.v1", "preserve");
-        var stated = await Semantic.RunAsync(plan, "fixed", (trial, tape) => Preserve(trial, tape, 1));
+        var stated = await Profiled.RunAsync("policy.v1", "preserve", scenario: (trial, tape) => Preserve(trial, tape, 1));
         Assert.NotEmpty(stated.Results);
         Assert.All(stated.Results, r => Assert.Equal("Infrastructure Error", r.Outcome));
         // Negative control: the same facts without a call pass, and they are the facts of the built-in simulation.
-        var unstated = await Semantic.RunAsync(plan, "fixed", (trial, tape) => Preserve(trial, tape, 0));
+        var unstated = await Profiled.RunAsync("policy.v1", "preserve", scenario: (trial, tape) => Preserve(trial, tape, 0));
         Assert.All(unstated.Results, r => Assert.Equal("Passed", r.Outcome));
-        Assert.Equal((await Semantic.RunAsync(plan)).Facts, unstated.Facts);
+        Assert.Equal((await Profiled.RunAsync("policy.v1", "preserve")).Results.Select(r => r.Facts),
+            unstated.Results.Select(r => r.Facts));
     }
 }
 

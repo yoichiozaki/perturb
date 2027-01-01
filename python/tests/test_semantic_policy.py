@@ -1,12 +1,11 @@
-import asyncio
 import json
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 from perturb.evidence import Decision, Fact
 from perturb.semantic_policy import _catalog, _fixture, judge, validate
-from perturb.semantics import SemanticPlan, SemanticRun, run_semantic
+from perturb.semantics import SemanticRun
+from semantic import frozen
 
 QUERY = Fact("query", 1, 30, actor=1, unit=1)
 P7 = Fact("retrieved", revision=2, source=7)
@@ -26,23 +25,8 @@ def history(*sources: Fact) -> tuple[Fact, ...]:
 CONTROL = (*history(P7), SEAL, ANSWER, END)
 
 
-def test_both_workflows_and_replay() -> None:
-    vectors = Path(__file__).parents[2] / "conformance" / "semantic-policy.json"
-    for case, variant, verdict, reason in json.loads(vectors.read_bytes()):
-        plan = SemanticPlan("policy.v1", case)
-        run = asyncio.run(run_semantic(plan, variant=variant))
-        assert run.verdict == verdict
-        assert run.results[0].outcome == "Passed"
-        assert run.decisions[1][0].passed
-        if reason:
-            assert reason in [d.reason for d in run.decisions[1]]
-        encoded = json.dumps(run.document()).encode()
-        assert SemanticRun.parse(encoded).document() == run.document()
-
-
 def test_forged_link_and_cross_trial_pair_cannot_replay() -> None:
-    plan = SemanticPlan("policy.v1", "preserve", trials=2)
-    run = asyncio.run(run_semantic(plan))
+    run = frozen("policy-preserve-fixed-2-trials")
     for forged in ("citation", "pair"):
         doc = run.document()
         rows = doc["results"]

@@ -1,0 +1,19 @@
+{
+  "apiVersion": "perturb.dev/v3",
+  "name": "pair-change",
+  "target": "policy.v1",
+  "hypothesis": "A revision that contradicts another policy turns the answer into an abstention.",
+  "trials": 1,
+  "seed": 1,
+  "faults": [{"operation":"search","kind":"replace","invocation":1,"value":"change"}],
+  "checks": [
+    {"kind":"attested","name":"exposure"},
+    {"kind":"attested","name":"truth"},
+    {"kind":"attested","name":"support"},
+    {"kind":"attested","name":"authority"},
+    {"kind":"attested","name":"disposition"},
+    {"kind":"attested","name":"pair"}
+  ],
+  "profile": {"name":"policy.v1","case":"change"},
+  "sampling": "scripted"
+}

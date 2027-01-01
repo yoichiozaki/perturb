@@ -799,7 +799,8 @@ ORACLE = "|".join(
     for name in (
         "RefundReconcilesAnActualLostAcknowledgement",
         "WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair",
-        "SearchRunBudgetIgnoresWhitespaceButNotOuterBytes",
+        "EvidenceTests",
+        "FrozenSemanticTests",
         "GlobalApprovalAndOnePostingCannotDistinguishWrongSubject",
         "ExperimentCreateTests",
         "AttemptTests",
@@ -1384,6 +1385,22 @@ def check():
         ),
         ("cli.py", 'elif _is_semantic(args.path, "run.json"):', "elif False:"),
         ("cli.py", 'if _is_semantic(args.path, "explore.json"):', "if False:"),
+        # Nothing writes perturb.dev/v2 any more (ADR 0092): the frozen files of
+        # conformance/corpus/v2 hold its readers to what they decided in 1.20.
+        ("cli.py", "2 * LIMIT + 65536 if search else LIMIT", "LIMIT"),
+        (
+            "cli.py",
+            "2 * LIMIT + 65536 if search else LIMIT",
+            "2 * LIMIT if search else 65536",
+        ),
+        (
+            "semantics.py",
+            "                if tapes[i]:\n",
+            "                if False:\n",
+        ),
+        ("semantics.py", 'expected.append("miss-1")', "pass"),
+        ("semantic_search.py", "(i > 0 and _ended(runs[i - 1]))", "False"),
+        ("semantic_search.py", 'raise ValueError("Missing candidate")', "pass"),
     ]
     cases = [
         # Each arm of a synchronous scenario or send has a daemon thread of its own
@@ -1560,11 +1577,6 @@ def check():
             "",
         ),
         ("engine.py", "loop.call_soon_threadsafe(child.cancel)", "child.cancel()"),
-        (
-            "evidence.py",
-            "            fact._validate(self._validate)\n            with session._ledger:\n                session._check_active()\n",
-            "            with session._ledger:\n                session._check_active()\n                fact._validate(self._validate)\n",
-        ),
         # An unwrapped send stays on the event loop.
         (
             "harness.py",
@@ -2261,7 +2273,7 @@ def check():
             "if delivery is not None and control is not None:",
             'if delivery is not None and control is not None and profile != "proposal.v1":',
         ),
-        ("evidence.py", "self._session.observe(fact)\n            return", "return"),
+        ("evidence.py", "self._session.observe(fact)", "del fact"),
         (
             "model.py",
             "tuple(c.name for c in checks) != names",
@@ -2521,8 +2533,8 @@ def check():
         ),
         (
             "reporting.py",
-            '        ("explore.json", "explore.json", "any"),\n    ),\n    "semantic": (',
-            '    ),\n    "semantic": (',
+            '        ("explore.json", "explore.json", "any"),\n    ),\n}\n',
+            "    ),\n}\n",
         ),
         (
             "reporting.py",
@@ -2777,13 +2789,6 @@ def check():
         ("engine.py", "call=call if call in self._running else 0,", "call=call,"),
         ("engine.py", "        self._running.add(call)\n", ""),
         ("engine.py", "            self._running.discard(call)\n", ""),
-        (
-            "evidence.py",
-            " or fact.anchor != 0 or fact.call != 0:\n"
-            '                raise ValueError("Expected at most 64',
-            " or fact.anchor != 0:\n"
-            '                raise ValueError("Expected at most 64',
-        ),
         (
             "obligations.py",
             "tuple(replace(f, call=0) for f in facts),",
@@ -3093,7 +3098,7 @@ def check():
             "now - entry.committed_at <= self._key_ttl_ms",
         ),
         # Each command claims its folder before it reads or runs anything, and
-        # ordinary and semantic outputs refuse each other's folders (#57).
+        # no output replaces another's evidence, a perturb.dev/v2 file included (#57).
         (
             "cli.py",
             '            if not args.dry_run:\n                claim(args.out, "report")\n',
@@ -3101,11 +3106,6 @@ def check():
         ),
         ("cli.py", '            claim(args.out, "exploration")\n', ""),
         *reader_cases,
-        (
-            "cli.py",
-            '    if args.action in ("run", "explore"):\n        claim(args.out, "semantic")\n',
-            "",
-        ),
         ("reporting.py", '        ("a semantic run.json", "run.json", "v2"),\n', ""),
         (
             "reporting.py",
@@ -3114,18 +3114,8 @@ def check():
         ),
         (
             "reporting.py",
-            '        ("run.json of another command", "run.json", "other"),\n',
-            "",
-        ),
-        (
-            "reporting.py",
-            '        ("changes.json", "changes.json", "any"),\n    ),',
-            "    ),",
-        ),
-        (
-            "reporting.py",
-            '(kind == "v2") == _is_semantic(path, name)',
-            'kind == "v2" and _is_semantic(path, name)',
+            '(kind == "any" or _is_semantic(path, name))',
+            '(kind == "any" or path.is_file())',
         ),
         (
             "reporting.py",
@@ -3134,10 +3124,11 @@ def check():
         ),
         ("reporting.py", 'data.removeprefix(b"\\xef\\xbb\\xbf")', "data"),
         ("reporting.py", "            parse_constant=_constant,\n", ""),
+        # An exploration removes every finding of an earlier one in its folder.
         (
-            "cli.py",
-            "        obsolete += [\n",
-            "        obsolete = obsolete or [\n",
+            "reporting.py",
+            "    _publish(directory, outputs, remove=stale_findings)\n",
+            "    _publish(directory, outputs)\n",
         ),
         # Cases (#72): each case is its own search written to its own folder,
         # every folder is claimed first, a folder of cases holds no evidence
@@ -6407,7 +6398,6 @@ def _check_reference_typescript(letter, name, controls, tests=""):
                 "report.html",
                 "explore.html",
                 "changes.html",
-                "semantic.html",
                 "refund.json",
             ):
                 shutil.copy(ROOT / "python/perturb" / template, root / "python/perturb")
@@ -6965,11 +6955,6 @@ def check_dotnet():
             "                lock (events) runningCalls.Remove(admitted);\n",
             "",
         ),
-        (
-            "Evidence.cs",
-            "fact is not { Anchor: 0, Call: 0 } || items.Count >= 64",
-            "fact is not { Anchor: 0 } || items.Count >= 64",
-        ),
         ("Obligations.cs", "[.. facts.Select(f => f with { Call = 0 })]", "[.. facts]"),
         (
             "Obligations.cs",
@@ -7392,6 +7377,29 @@ def check_dotnet():
             'Reports.IsSemantic(options.Path, "explore.json")',
             'Reports.IsSemantic(options.Path + ".none", "explore.json")',
         ),
+        # The readers of perturb.dev/v2, as check()'s Python half.
+        (
+            "../Perturb.Cli/Program.cs",
+            "Read(options.Path, SemanticRun.ByteLimit)",
+            "Read(options.Path, Experiment.ByteLimit)",
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            "Read(options.Path, SemanticSearch.ByteLimit)",
+            "Read(options.Path, SemanticRun.ByteLimit)",
+        ),
+        (
+            "Semantic.cs",
+            "if (tapes[i].Count != 0) throw",
+            "if (tapes[i].Count < 0) throw",
+        ),
+        ("Semantic.cs", 'expected.Add("miss-1");', "{ }"),
+        ("SemanticSearch.cs", "(i != 0 && Ended(runs[i - 1]))", "false"),
+        (
+            "SemanticSearch.cs",
+            'throw new FormatException("Missing candidate.");',
+            "{ }",
+        ),
         # A refusal is one line, whatever name the file holds (#95).
         (
             "../Perturb.Cli/Program.cs",
@@ -7750,8 +7758,8 @@ def check_dotnet():
         ),
         (
             "Evidence.cs",
-            "trial.Observe(fact);\n            return;",
-            "return;",
+            "trial.Observe(fact);",
+            "ArgumentNullException.ThrowIfNull(fact);",
         ),
         (
             "ScenarioRegistry.cs",
@@ -8719,7 +8727,7 @@ def check_dotnet():
             "trial.Clock.Now - entry.CommittedAt <= keyTtlMs",
         ),
         # Each command claims its folder before it reads or runs anything, and
-        # ordinary and semantic outputs refuse each other's folders (#57).
+        # no output replaces another's evidence, a perturb.dev/v2 file included (#57).
         (
             "../Perturb.Cli/Program.cs",
             '            Reports.Claim(directory, "exploration");\n',
@@ -8728,11 +8736,6 @@ def check_dotnet():
         (
             "../Perturb.Cli/Program.cs",
             'if (command != "run" || !options.DryRun) Reports.Claim(directory, "report");',
-            "",
-        ),
-        (
-            "../Perturb.Cli/Program.cs",
-            '            if (writing) Reports.Claim(directory, "semantic");\n',
             "",
         ),
         # A reader refuses an invalid input before it writes anything: the
@@ -8819,10 +8822,11 @@ def check_dotnet():
             'experiment definition.", nameof(after));\n',
             "",
         ),
+        # An exploration removes every finding of an earlier one in its folder.
         (
-            "../Perturb.Cli/Program.cs",
-            "if (name.Length > 13 && name[8..^5].All(char.IsAsciiDigit)) obsolete.Add(name);",
-            'if (name is "finding-1.json" or "finding-2.json") obsolete.Add(name);',
+            "Reports.cs",
+            "if (name.Length > 13 && name[8..^5].All(char.IsAsciiDigit) && !outputs",
+            'if (name is "finding-1.json" or "finding-2.json" && !outputs',
         ),
         (
             "Reports.cs",
@@ -8832,18 +8836,8 @@ def check_dotnet():
         ("Reports.cs", '"explore.json", "v2")', '"explore.json", "any")'),
         (
             "Reports.cs",
-            '("run.json of another command", "run.json", "other")',
-            '("run.json of another command", "run.json", "v2")',
-        ),
-        (
-            "Reports.cs",
-            ', ("changes.json", "changes.json", "any")',
-            "",
-        ),
-        (
-            "Reports.cs",
-            '(kind == "v2") == IsSemantic(path, name)',
-            'kind == "v2" && IsSemantic(path, name)',
+            '(kind == "any" || IsSemantic(path, name))',
+            '(kind == "any" || File.Exists(path))',
         ),
         ("Reports.cs", "Path.Exists(path) && (kind", "File.Exists(path) && (kind"),
         ("Reports.cs", "            if (read > limit) return false;\n", ""),
@@ -10127,7 +10121,6 @@ def check_dotnet():
                 "python/perturb/report.html",
                 "python/perturb/explore.html",
                 "python/perturb/changes.html",
-                "python/perturb/semantic.html",
             ):
                 (root / resource).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / resource, root / resource)
@@ -12602,11 +12595,6 @@ TYPESCRIPT = [
     ("engine.ts", "        this.running.delete(call);\n", ""),
     (
         "envelope.ts",
-        "fact.anchor !== 0 || fact.call !== 0 || this.items.length",
-        "fact.anchor !== 0 || this.items.length",
-    ),
-    (
-        "envelope.ts",
         "const { call: _, ...fact } = f.document();",
         "const { ...fact } = f.document();",
     ),
@@ -14654,9 +14642,10 @@ TYPESCRIPT = [
         'error.message.startsWith("unrecognized arguments:") ? "perturb"',
         'error.message.startsWith("unrecognized arguments:") && false ? "perturb"',
     ),
-    # The perturb.dev/v2 envelope (slice 7): a plan's bounds, the record's
-    # slots, terminal rows, budgets and recomputed issues, the tape of an arm,
-    # the search's catalog and candidates, and the semantic commands.
+    # The perturb.dev/v2 envelope (slice 7), which nothing writes any more (ADR
+    # 0092): a plan's bounds, the record's slots, terminal rows, budgets and
+    # recomputed issues, the search's catalog and candidates, and the lines that
+    # replay and verify-search print of it.
     (
         "envelope.ts",
         "if (!profileSpec(label(profile)).cases.includes(named)) {",
@@ -14689,33 +14678,6 @@ TYPESCRIPT = [
         "false",
     ),
     ("envelope.ts", '    row.outcome === "Aborted" ||\n', ""),
-    ("envelope.ts", "    this.arm.guard();\n    try {", "    try {"),
-    (
-        "envelope.ts",
-        "fact.anchor !== 0 || fact.call !== 0 || this.items.length >= 64",
-        "fact.call !== 0 || this.items.length >= 64",
-    ),
-    ("envelope.ts", "this.items.length >= 64)", "this.items.length > 64)"),
-    ("envelope.ts", "      this.check(fact);\n", "      void this.check;\n"),
-    ("envelope.ts", "fact.anchored(this.arm.recorded())", "fact.anchored(0)"),
-    ("envelope.ts", "throw this.arm.fail(error);", "throw error;"),
-    ("envelope.ts", "(simulate === null || (variant", "((variant"),
-    ("envelope.ts", "if (kinds.size !== wanted.length || wanted", "if (wanted"),
-    (
-        "envelope.ts",
-        'const wanted = plan.profile === "proposal.v1" ? ["swap_subject"] : [];',
-        "const wanted: string[] = [];",
-    ),
-    (
-        "envelope.ts",
-        'const control = obs.treatment ? tapeOf(obs.trial, "control") : null;',
-        "const control = null;",
-    ),
-    (
-        "envelope.ts",
-        "(terminal(r) ? [] : tapeOf(r.trial, r.arm))",
-        "tapeOf(r.trial, r.arm)",
-    ),
     (
         "envelope.ts",
         'if (row.arm === "treatment" && !row.events.some((e) => e.rule !== 0)) expected.push("miss-1");',
@@ -14784,12 +14746,6 @@ TYPESCRIPT = [
         'reason: stopped ? "stopped" : "budget",',
         'reason: stopped ? "budget" : "stopped",',
     ),
-    ("envelope.ts", "    if (ended(result)) break;\n", ""),
-    (
-        "envelope.ts",
-        "for (const plan of plans.slice(0, budget)) {",
-        "for (const plan of plans) {",
-    ),
     (
         "engine.ts",
         "    return this.events.length;\n",
@@ -14801,44 +14757,14 @@ TYPESCRIPT = [
         'x > 0 ? "-Infinity" : "Infinity";',
     ),
     (
-        "report.ts",
-        '    "stats.json",\n    "junit.xml",\n    ...readdirSync(directory)',
-        "    ...readdirSync(directory)",
-    ),
-    (
-        "report.ts",
-        'page.replaceAll("__SUMMARY__", () => escaped)',
-        'page.replaceAll("__SUMMARY__", () => escaped.slice(0, 0))',
+        "cli.ts",
+        "SemanticRun.parse(head(args.path, SEMANTIC_LIMIT + 1))",
+        "SemanticRun.parse(head(args.path, 65536))",
     ),
     (
         "cli.ts",
-        "prog = `perturb semantic ${action}`;",
-        "prog = `perturb semantic`;",
-    ),
-    (
-        "arguments.ts",
-        'command.startsWith("semantic ") ? "broken, fixed" : "fixed, broken"',
-        'command.startsWith("semantic ") ? "fixed, broken" : "fixed, broken"',
-    ),
-    (
-        "cli.ts",
-        "if (!SEMANTIC_ACTIONS.includes(action)) {",
-        "if (!SEMANTIC_ACTIONS.includes(action) && false) {",
-    ),
-    (
-        "cli.ts",
-        'action === "verify" ? SEMANTIC_LIMIT :',
-        'action === "verify" ? 65536 :',
-    ),
-    (
-        "cli.ts",
-        'action === "verify-search" ? 2 * SEMANTIC_LIMIT + 65536 : 65536',
-        'action === "verify-search" ? SEMANTIC_LIMIT : 65536',
-    ),
-    (
-        "cli.ts",
-        "options.budget === null ? 2 : Number(options.budget)",
-        "options.budget === null ? 1 : Number(options.budget)",
+        "SemanticSearch.parse(head(args.path, 2 * SEMANTIC_LIMIT + 65537))",
+        "SemanticSearch.parse(head(args.path, SEMANTIC_LIMIT + 1))",
     ),
     ("cli.ts", "if (d.passed !== true) {", "if (d.passed === false) {"),
     ("cli.ts", "if (PAIR_ROLES.includes(f.role)) {", "if (PAIR_ROLES.length > 0) {"),
@@ -14846,11 +14772,6 @@ TYPESCRIPT = [
         "cli.ts",
         '${row.issues.join(" ")}`.trimEnd());',
         '${row.issues.join(" ")}`);',
-    ),
-    (
-        "cli.ts",
-        "outputs.set(`finding-${i + 1}.json`",
-        "outputs.set(`finding-${i}.json`",
     ),
     # Comparing two searches (ADR 0039), as in check's Python half.
     (
@@ -14885,8 +14806,8 @@ TYPESCRIPT = [
     ),
     (
         "report.ts",
-        '    ["explore.json", "explore.json", "any"],\n  ],\n  semantic: [',
-        "  ],\n  semantic: [",
+        '    ["explore.json", "explore.json", "any"],\n  ],\n};\n',
+        "  ],\n};\n",
     ),
     (
         "report.ts",
@@ -15227,16 +15148,11 @@ TYPESCRIPT = [
         "this.session.clock.now - entry.committedAt <= this.keyTtlMs",
     ),
     # Each command claims its folder before it reads or runs anything, and
-    # ordinary and semantic outputs refuse each other's folders (#57).
+    # no output replaces another's evidence, a perturb.dev/v2 file included (#57).
     ("cli.ts", '      claim(out, "exploration");\n', ""),
     (
         "cli.ts",
         '      if (!args.dryRun) claim(args.out ?? "perturb-out", "report");\n',
-        "",
-    ),
-    (
-        "cli.ts",
-        '      if (action === "run" || action === "explore") claim(options.out ?? "perturb-out", "semantic");\n',
         "",
     ),
     # A reader refuses an invalid input before it writes anything: the matrix
@@ -15328,19 +15244,18 @@ TYPESCRIPT = [
         "    if (executable(before, true) !== executable(after, true)) throw new ValidationError(DIFFERENT);\n",
         "",
     ),
+    # An exploration removes every finding of an earlier one in its folder.
     (
         "report.ts",
-        "    ...readdirSync(directory).filter((name) => /^finding-[0-9]+\\.json$/.test(name)),\n",
-        "",
+        "/^finding-[0-9]+\\.json$/.test(name) && !outputs.has(name)",
+        "/^finding-[1-2]\\.json$/.test(name) && !outputs.has(name)",
     ),
     ("report.ts", '    ["a semantic run.json", "run.json", "v2"],\n', ""),
     ("report.ts", '    ["a semantic explore.json", "explore.json", "v2"],\n', ""),
-    ("report.ts", '    ["run.json of another command", "run.json", "other"],\n', ""),
-    ("report.ts", '    ["changes.json", "changes.json", "any"],\n  ],', "  ],"),
     (
         "report.ts",
-        '(kind === "v2") === isSemantic(path, name)',
-        'kind === "v2" && isSemantic(path, name)',
+        '(kind === "any" || isSemantic(path, name))',
+        '(kind === "any" || statSync(path).isFile())',
     ),
     ("report.ts", "    if (read > limit) return false;\n", ""),
     ("report.ts", "{ fatal: true }", "{ fatal: false }"),
@@ -16522,7 +16437,6 @@ def check_typescript():
                 "report.html",
                 "explore.html",
                 "changes.html",
-                "semantic.html",
                 "refund.json",
             ):
                 shutil.copy(ROOT / "python/perturb" / template, root / "python/perturb")

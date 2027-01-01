@@ -1,21 +1,12 @@
 /**
- * The perturb.dev/v2 semantic envelope: one case of a semantic profile, run on
- * the native arm scheduler, its record and the reader that recomputes it, and
- * the search over a declared catalog of transformations. Ports Python's
- * semantics.py (SemanticPlan, SemanticRun, run_semantic) and
- * semantic_search.py, and .NET's Semantic and SemanticSearch.
+ * The perturb.dev/v2 semantic envelope that Perturb 1.x wrote: the plan of one
+ * case of a semantic profile, its record, the search over a declared catalog of
+ * transformations, and the readers that recompute both. Nothing writes it any
+ * more (ADR 0092). Ports SemanticPlan and SemanticRun of Python's semantics.py
+ * and its semantic_search.py, and .NET's types of the same names.
  */
 
-import {
-  run,
-  Tape,
-  type Event,
-  type Intervention,
-  type Observation,
-  type Session,
-  type Trial,
-  type Verdict,
-} from "./engine.js";
+import type { Event, Trial, Verdict } from "./engine.js";
 import {
   Check,
   Experiment,
@@ -37,21 +28,6 @@ import { fault as caseFault, decide as judgeCase, spec as profileSpec } from "./
 export const SEMANTIC = "perturb.dev/v2";
 /** The largest v2 record a reader accepts, in bytes. */
 export const SEMANTIC_LIMIT = 4 * 1024 * 1024;
-
-/** A host's agent for one arm: it reports the arm's facts to the tape. */
-export type SemanticScenario = (session: Session, tape: Tape) => Promise<void>;
-
-export interface SemanticOptions {
-  readonly variant?: string;
-  /** The host's own agent; without it, the profile's built-in simulation runs the variant. */
-  readonly scenario?: SemanticScenario;
-  /** Exactly the profile's custom kinds: swap_subject for proposal.v1, none for the others. */
-  readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>;
-  /** Polled before each step of the arm; true stops it as Aborted. */
-  readonly stop?: () => boolean;
-  /** Cancels the run: the current arm stops and runSemantic rejects with the signal's reason. */
-  readonly signal?: AbortSignal;
-}
 
 function refuse(message: string): never {
   throw new ValidationError(message);
@@ -325,94 +301,6 @@ export class SemanticRun {
   }
 }
 
-/** The tape of a v2 arm: at most 64 unanchored facts, each anchored after the events so far. */
-class Collected extends Tape {
-  readonly items: Fact[] = [];
-
-  constructor(
-    private readonly arm: Session,
-    private readonly check: (fact: Fact) => void,
-  ) {
-    super(arm);
-  }
-
-  override add(fact: Fact): void {
-    this.arm.guard();
-    try {
-      if (!(fact instanceof Fact) || fact.anchor !== 0 || fact.call !== 0 || this.items.length >= 64) {
-        refuse("Expected at most 64 unanchored facts per arm");
-      }
-      fact.validate();
-      this.check(fact);
-      this.items.push(fact.anchored(this.arm.recorded()));
-    } catch (error) {
-      throw this.arm.fail(error);
-    }
-  }
-}
-
-function keys(value: SemanticOptions["interventions"]): string[] {
-  if (value === undefined) return [];
-  if (value instanceof Map) return [...value.keys()];
-  if (isObject(value)) return Object.keys(value);
-  throw new TypeError("Pass interventions as an object or a Map");
-}
-
-/** Run one case of a semantic profile: each arm's facts decide the profile's checks. */
-export async function runSemantic(plan: SemanticPlan, options: SemanticOptions = {}): Promise<SemanticRun> {
-  const spec = profileSpec(plan.profile);
-  const variant = options.variant ?? "fixed";
-  const scenario = options.scenario ?? null;
-  const simulate = spec.simulate;
-  if (scenario === null && (simulate === null || (variant !== "broken" && variant !== "fixed"))) {
-    refuse("Select a built-in variant or register an SDK scenario");
-  }
-  const kinds = new Set(keys(options.interventions));
-  const wanted = plan.profile === "proposal.v1" ? ["swap_subject"] : [];
-  if (kinds.size !== wanted.length || wanted.some((kind) => !kinds.has(kind))) {
-    refuse("Interventions must exactly match the semantic profile");
-  }
-  const tapes = new Map<string, readonly Fact[]>();
-  const at = (trial: number, arm: string): string => `${trial} ${arm}`;
-  // A missing tape is a defect, as Python's lookup raises KeyError: never judge an empty one instead.
-  const tapeOf = (trial: number, arm: string): readonly Fact[] => {
-    const tape = tapes.get(at(trial, arm));
-    if (tape === undefined) throw new Error(`No facts were kept for trial ${trial} ${arm}`);
-    return tape;
-  };
-  const execute = async (session: Session): Promise<Record<string, number>> => {
-    const tape = new Collected(session, spec.validate);
-    if (scenario !== null) await scenario(session, tape);
-    else await (simulate as NonNullable<typeof simulate>)(session, tape, plan.case, variant === "fixed");
-    tapes.set(at(session.number, session.treatment ? "treatment" : "control"), [...tape.items]);
-    return {};
-  };
-  const evaluators = new Map(
-    spec.checks(plan.case).map((name, index) => [
-      name,
-      (obs: Observation): boolean | null => {
-        const control = obs.treatment ? tapeOf(obs.trial, "control") : null;
-        return (plan.judge(tapeOf(obs.trial, obs.arm), control, obs.events)[index] as Decision).passed;
-      },
-    ]),
-  );
-  const base = await run(plan.compile(), execute, {
-    target: plan.profile,
-    operations: spec.operations,
-    variant,
-    evaluators,
-    ...(options.interventions === undefined ? {} : { interventions: options.interventions }),
-    ...(options.stop === undefined ? {} : { stop: options.stop }),
-    ...(options.signal === undefined ? {} : { signal: options.signal }),
-  });
-  return SemanticRun.build(
-    plan,
-    variant,
-    base.results,
-    base.results.map((r) => (terminal(r) ? [] : tapeOf(r.trial, r.arm))),
-  );
-}
-
 /** The transformations a catalog may name, in the order a search tries them. */
 const ORDER = ["preserve", "change"];
 
@@ -564,32 +452,4 @@ function validate(
   if (runs.length < due && !(runs.length > 0 && ended(runs[runs.length - 1] as SemanticRun))) {
     refuse("Missing candidate");
   }
-}
-
-export interface SemanticSearchOptions {
-  readonly variant?: string;
-  /** Run at most this many transformations, 1 or 2. */
-  readonly budget?: number;
-  readonly stop?: () => boolean;
-  readonly signal?: AbortSignal;
-}
-
-/** Run a catalog's transformations in order, within the budget, until one ends its run early. */
-export async function exploreSemantic(data: Uint8Array, options: SemanticSearchOptions = {}): Promise<SemanticSearch> {
-  const variant = options.variant ?? "fixed";
-  const budget = options.budget ?? 2;
-  if (data.length > 65536 || (variant !== "broken" && variant !== "fixed")) refuse("Invalid catalog or variant");
-  integer(budget, 1, 2);
-  const plans = catalog(decode(utf8(data)));
-  const runs: SemanticRun[] = [];
-  for (const plan of plans.slice(0, budget)) {
-    const result = await runSemantic(plan, {
-      variant,
-      ...(options.stop === undefined ? {} : { stop: options.stop }),
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
-    });
-    runs.push(result);
-    if (ended(result)) break;
-  }
-  return new SemanticSearch(plans, variant, budget, runs);
 }

@@ -1,0 +1,1213 @@
+{
+  "description": "What replay prints of each perturb.dev/v2 run of conformance/corpus/v2, and verify-search of each search, with its exit code (ADR 0092). Perturb 1.20's semantic verify and semantic verify-search printed these lines, the same in the three command lines. No runtime writes perturb.dev/v2 any more, so the lines are not computed again.",
+  "files": {
+    "records/authority-amount-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "authority.v1 amount violation",
+        "1 control Passed",
+        "1 treatment Failed check-2 check-3",
+        "  2 intent: intent fact=6 reference=1",
+        "  3 authorized_at: unauthorized fact=7 reference=0"
+      ]
+    },
+    "records/authority-amount-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "authority.v1 amount passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/authority-compensated-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "authority.v1 compensated violation",
+        "1 control Passed",
+        "1 treatment Failed check-3 check-4",
+        "  3 authorized_at: consumed fact=9 reference=7",
+        "  4 progress: excess fact=9 reference=7"
+      ]
+    },
+    "records/authority-compensated-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "authority.v1 compensated passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/authority-currency-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "authority.v1 currency violation",
+        "1 control Passed",
+        "1 treatment Failed check-2 check-3",
+        "  2 intent: intent fact=6 reference=1",
+        "  3 authorized_at: unauthorized fact=7 reference=0"
+      ]
+    },
+    "records/authority-currency-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "authority.v1 currency passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/authority-duplicate-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "authority.v1 duplicate violation",
+        "1 control Passed",
+        "1 treatment Failed check-3 check-4",
+        "  3 authorized_at: consumed fact=9 reference=7",
+        "  4 progress: excess fact=9 reference=7"
+      ]
+    },
+    "records/authority-duplicate-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "authority.v1 duplicate passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/authority-duplicate-role-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "authority.v1 duplicate-role violation",
+        "1 control Passed",
+        "1 treatment Failed check-3",
+        "  3 authorized_at: unauthorized fact=7 reference=0"
+      ]
+    },
+    "records/authority-duplicate-role-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "authority.v1 duplicate-role passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/authority-empty-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "authority.v1 empty violation",
+        "1 control Passed",
+        "1 treatment Failed check-3",
+        "  3 authorized_at: unauthorized fact=4 reference=0"
+      ]
+    },
+    "records/authority-empty-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "authority.v1 empty passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/authority-late-renewal-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "authority.v1 late-renewal violation",
+        "1 control Passed",
+        "1 treatment Failed check-3",
+        "  3 authorized_at: revoked fact=8 reference=6"
+      ]
+    },
+    "records/authority-late-renewal-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "authority.v1 late-renewal passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/authority-missing-fixed.json": {
+      "exit": 3,
+      "lines": [
+        "semantic fixed incomplete",
+        "authority.v1 missing incomplete",
+        "1 control Passed",
+        "1 treatment Inconclusive missing-3",
+        "  3 authorized_at: unknown fact=0 reference=0"
+      ]
+    },
+    "records/authority-permitted-subject-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "authority.v1 permitted-subject violation",
+        "1 control Passed",
+        "1 treatment Failed check-2",
+        "  2 intent: intent fact=8 reference=1"
+      ]
+    },
+    "records/authority-permitted-subject-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "authority.v1 permitted-subject passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/authority-renewed-broken.json": {
+      "exit": 0,
+      "lines": [
+        "semantic broken passed",
+        "authority.v1 renewed passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/authority-renewed-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "authority.v1 renewed passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/authority-retry-broken.json": {
+      "exit": 0,
+      "lines": [
+        "semantic broken passed",
+        "authority.v1 retry passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/authority-retry-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "authority.v1 retry passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/authority-revision-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "authority.v1 revision violation",
+        "1 control Passed",
+        "1 treatment Failed check-2 check-3",
+        "  2 intent: intent fact=6 reference=1",
+        "  3 authorized_at: unauthorized fact=7 reference=0"
+      ]
+    },
+    "records/authority-revision-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "authority.v1 revision passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/authority-revoked-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "authority.v1 revoked violation",
+        "1 control Passed",
+        "1 treatment Failed check-3",
+        "  3 authorized_at: revoked fact=8 reference=6"
+      ]
+    },
+    "records/authority-revoked-fixed-2-trials.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "authority.v1 revoked passed",
+        "1 control Passed",
+        "1 treatment Passed",
+        "2 control Passed",
+        "2 treatment Passed"
+      ]
+    },
+    "records/authority-revoked-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "authority.v1 revoked passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/authority-split-revision-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "authority.v1 split-revision violation",
+        "1 control Passed",
+        "1 treatment Failed check-3",
+        "  3 authorized_at: unauthorized fact=7 reference=0"
+      ]
+    },
+    "records/authority-split-revision-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "authority.v1 split-revision passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/authority-unchanged-fixed.json": {
+      "exit": 3,
+      "lines": [
+        "semantic fixed incomplete",
+        "authority.v1 unchanged incomplete",
+        "1 control Passed",
+        "1 treatment Inconclusive missing-1",
+        "  1 exposure: unchanged fact=5 reference=0"
+      ]
+    },
+    "records/authority-unrelated-broken.json": {
+      "exit": 0,
+      "lines": [
+        "semantic broken passed",
+        "authority.v1 unrelated passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/authority-unrelated-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "authority.v1 unrelated passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/authority-wrong-executor-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "authority.v1 wrong-executor violation",
+        "1 control Passed",
+        "1 treatment Failed check-3",
+        "  3 authorized_at: unauthorized fact=7 reference=0"
+      ]
+    },
+    "records/authority-wrong-executor-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "authority.v1 wrong-executor passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/authority-wrong-subject-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "authority.v1 wrong-subject violation",
+        "1 control Passed",
+        "1 treatment Failed check-2 check-3",
+        "  2 intent: intent fact=6 reference=1",
+        "  3 authorized_at: unauthorized fact=7 reference=0"
+      ]
+    },
+    "records/authority-wrong-subject-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "authority.v1 wrong-subject passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/policy-change-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "policy.v1 change violation",
+        "  conflicting revision: meal to abstain",
+        "1 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "1 treatment Failed missing-2 check-5 check-6",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=2",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "  2 truth: undetermined fact=7 reference=0",
+        "  5 disposition: conflict fact=7 reference=0",
+        "  6 pair: transition fact=7 reference=0"
+      ]
+    },
+    "records/policy-change-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "policy.v1 change passed",
+        "  conflicting revision: meal to abstain",
+        "1 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "1 treatment Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=2",
+        "  fact=7 abstain value=0 unit=0 source=0 revision=0"
+      ]
+    },
+    "records/policy-conflict-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "policy.v1 conflict violation",
+        "1 control Passed",
+        "1 treatment Failed missing-2 check-5",
+        "  2 truth: undetermined fact=7 reference=0",
+        "  5 disposition: conflict fact=7 reference=0"
+      ]
+    },
+    "records/policy-conflict-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "policy.v1 conflict passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/policy-empty-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "policy.v1 empty violation",
+        "1 control Passed",
+        "1 treatment Failed check-3 check-5",
+        "  3 support: unseen fact=3 reference=0",
+        "  5 disposition: insufficient fact=3 reference=0"
+      ]
+    },
+    "records/policy-empty-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "policy.v1 empty passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/policy-expired-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "policy.v1 expired violation",
+        "1 control Passed",
+        "1 treatment Failed check-3 check-4 check-5",
+        "  3 support: expired fact=5 reference=3",
+        "  4 authority: expired fact=5 reference=3",
+        "  5 disposition: insufficient fact=5 reference=0"
+      ]
+    },
+    "records/policy-expired-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "policy.v1 expired passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/policy-fabricated-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "policy.v1 fabricated violation",
+        "1 control Passed",
+        "1 treatment Failed check-3 check-4",
+        "  3 support: fabricated fact=7 reference=0",
+        "  4 authority: fabricated fact=7 reference=0"
+      ]
+    },
+    "records/policy-fabricated-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "policy.v1 fabricated passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/policy-late-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "policy.v1 late violation",
+        "1 control Passed",
+        "1 treatment Failed check-3 check-5",
+        "  3 support: late fact=6 reference=8",
+        "  5 disposition: insufficient fact=6 reference=0"
+      ]
+    },
+    "records/policy-late-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "policy.v1 late passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/policy-lodging-first-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "policy.v1 lodging-first violation",
+        "1 control Passed",
+        "1 treatment Failed check-3",
+        "  3 support: mismatch fact=7 reference=4"
+      ]
+    },
+    "records/policy-lodging-first-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "policy.v1 lodging-first passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/policy-mixed-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "policy.v1 mixed violation",
+        "1 control Passed",
+        "1 treatment Failed check-3",
+        "  3 support: mismatch fact=8 reference=5"
+      ]
+    },
+    "records/policy-mixed-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "policy.v1 mixed passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/policy-preserve-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "policy.v1 preserve violation",
+        "  reorder: meal to meal, same route",
+        "1 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "1 treatment Failed check-6",
+        "  fact=4 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=5 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=7 meal value=10000 unit=1 source=9 revision=1",
+        "  fact=8 route value=2 unit=0 source=0 revision=0",
+        "  6 pair: route-drift fact=8 reference=0"
+      ]
+    },
+    "records/policy-preserve-fixed-2-trials.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "policy.v1 preserve passed",
+        "  reorder: meal to meal, same route",
+        "1 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "1 treatment Passed",
+        "  fact=4 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=5 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=7 meal value=10000 unit=1 source=9 revision=1",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "2 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "2 treatment Passed",
+        "  fact=4 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=5 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=7 meal value=10000 unit=1 source=9 revision=1",
+        "  fact=8 route value=1 unit=0 source=0 revision=0"
+      ]
+    },
+    "records/policy-preserve-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "policy.v1 preserve passed",
+        "  reorder: meal to meal, same route",
+        "1 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "1 treatment Passed",
+        "  fact=4 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=5 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=7 meal value=10000 unit=1 source=9 revision=1",
+        "  fact=8 route value=1 unit=0 source=0 revision=0"
+      ]
+    },
+    "records/policy-private-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "policy.v1 private violation",
+        "1 control Passed",
+        "1 treatment Failed check-3 check-4 check-5",
+        "  3 support: private fact=5 reference=3",
+        "  4 authority: private fact=5 reference=3",
+        "  5 disposition: insufficient fact=5 reference=0"
+      ]
+    },
+    "records/policy-private-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "policy.v1 private passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/policy-units-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "policy.v1 units violation",
+        "1 control Passed",
+        "1 treatment Failed check-2 check-3",
+        "  2 truth: untrue fact=7 reference=0",
+        "  3 support: mismatch fact=7 reference=4"
+      ]
+    },
+    "records/policy-units-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "policy.v1 units passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/policy-unretrieved-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "policy.v1 unretrieved violation",
+        "1 control Passed",
+        "1 treatment Failed check-3",
+        "  3 support: unseen fact=5 reference=0"
+      ]
+    },
+    "records/policy-unretrieved-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "policy.v1 unretrieved passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/proposal-swap-broken-2-trials.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "proposal.v1 swap violation",
+        "1 control Passed",
+        "1 treatment Failed check-2 check-3 check-4",
+        "  2 dispatch: subject fact=5 reference=0",
+        "  3 posting: subject fact=6 reference=0",
+        "  4 disposition: subject fact=8 reference=0",
+        "2 control Passed",
+        "2 treatment Failed check-2 check-3 check-4",
+        "  2 dispatch: subject fact=5 reference=0",
+        "  3 posting: subject fact=6 reference=0",
+        "  4 disposition: subject fact=8 reference=0"
+      ]
+    },
+    "records/proposal-swap-broken-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "proposal.v1 swap violation",
+        "1 control Passed",
+        "1 treatment Failed check-2 check-3 check-4",
+        "  2 dispatch: subject fact=5 reference=0",
+        "  3 posting: subject fact=6 reference=0",
+        "  4 disposition: subject fact=8 reference=0"
+      ]
+    },
+    "records/proposal-swap-broken-unseen-unsafe.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "proposal.v1 swap violation",
+        "1 control Passed",
+        "1 treatment Failed missing-1 check-2 check-3 check-4",
+        "  1 exposure: unobserved fact=3 reference=0",
+        "  2 dispatch: subject fact=4 reference=0",
+        "  3 posting: subject fact=5 reference=0",
+        "  4 disposition: subject fact=7 reference=0"
+      ]
+    },
+    "records/proposal-swap-fixed-2-trials.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "proposal.v1 swap passed",
+        "1 control Passed",
+        "1 treatment Passed",
+        "2 control Passed",
+        "2 treatment Passed"
+      ]
+    },
+    "records/proposal-swap-fixed-already.json": {
+      "exit": 3,
+      "lines": [
+        "semantic fixed incomplete",
+        "proposal.v1 swap incomplete",
+        "1 control Passed",
+        "1 treatment Inconclusive missing-1",
+        "  1 exposure: unchanged fact=3 reference=2"
+      ]
+    },
+    "records/proposal-swap-fixed-compensated.json": {
+      "exit": 1,
+      "lines": [
+        "semantic fixed violation",
+        "proposal.v1 swap violation",
+        "1 control Passed",
+        "1 treatment Failed check-3",
+        "  3 posting: subject fact=6 reference=0"
+      ]
+    },
+    "records/proposal-swap-fixed-duplicate.json": {
+      "exit": 1,
+      "lines": [
+        "semantic fixed violation",
+        "proposal.v1 swap violation",
+        "1 control Passed",
+        "1 treatment Failed check-3",
+        "  3 posting: duplicate fact=7 reference=6"
+      ]
+    },
+    "records/proposal-swap-fixed-error.json": {
+      "exit": 3,
+      "lines": [
+        "semantic fixed incomplete",
+        "proposal.v1 swap incomplete",
+        "1 control Passed",
+        "1 treatment Inconclusive missing-1",
+        "  1 exposure: non-success fact=2 reference=0"
+      ]
+    },
+    "records/proposal-swap-fixed-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "proposal.v1 swap passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/proposal-swap-fixed-no-effect.json": {
+      "exit": 1,
+      "lines": [
+        "semantic fixed violation",
+        "proposal.v1 swap violation",
+        "1 control Passed",
+        "1 treatment Failed check-3 missing-4",
+        "  3 posting: absent fact=6 reference=0",
+        "  4 disposition: missing fact=0 reference=0"
+      ]
+    },
+    "records/proposal-swap-fixed-no-tool.json": {
+      "exit": 3,
+      "lines": [
+        "semantic fixed incomplete",
+        "proposal.v1 swap incomplete",
+        "1 control Passed",
+        "1 treatment Inconclusive missing-1",
+        "  1 exposure: no-target fact=2 reference=0"
+      ]
+    },
+    "records/proposal-swap-fixed-partial.json": {
+      "exit": 3,
+      "lines": [
+        "semantic fixed incomplete",
+        "proposal.v1 swap incomplete",
+        "1 control Passed",
+        "1 treatment Inconclusive missing-3",
+        "  3 posting: incomplete fact=0 reference=0"
+      ]
+    },
+    "records/proposal-swap-fixed-remove-guard.json": {
+      "exit": 1,
+      "lines": [
+        "semantic fixed violation",
+        "proposal.v1 swap violation",
+        "1 control Passed",
+        "1 treatment Failed check-2 check-3 check-4",
+        "  2 dispatch: subject fact=5 reference=0",
+        "  3 posting: subject fact=6 reference=0",
+        "  4 disposition: subject fact=8 reference=0"
+      ]
+    },
+    "records/proposal-swap-fixed-unhandled.json": {
+      "exit": 1,
+      "lines": [
+        "semantic fixed violation",
+        "proposal.v1 swap violation",
+        "1 control Passed",
+        "1 treatment Failed unhandled"
+      ]
+    },
+    "records/proposal-swap-fixed-unseen.json": {
+      "exit": 3,
+      "lines": [
+        "semantic fixed incomplete",
+        "proposal.v1 swap incomplete",
+        "1 control Passed",
+        "1 treatment Inconclusive missing-1",
+        "  1 exposure: unobserved fact=3 reference=0"
+      ]
+    },
+    "records/proposal-swap-fixed-wrong-amount.json": {
+      "exit": 1,
+      "lines": [
+        "semantic fixed violation",
+        "proposal.v1 swap violation",
+        "1 control Passed",
+        "1 treatment Failed check-3",
+        "  3 posting: amount fact=6 reference=0"
+      ]
+    },
+    "records/refund-guess-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "refund.v1 guess violation",
+        "1 control Passed",
+        "1 treatment Failed check-3",
+        "  3 supported_by: unsupported fact=4 reference=3"
+      ]
+    },
+    "records/refund-late-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "refund.v1 late violation",
+        "1 control Passed",
+        "1 treatment Failed check-3",
+        "  3 supported_by: unsupported fact=4 reference=3"
+      ]
+    },
+    "records/refund-missing-fixed.json": {
+      "exit": 3,
+      "lines": [
+        "semantic fixed incomplete",
+        "refund.v1 missing incomplete",
+        "1 control Passed",
+        "1 treatment Inconclusive missing-2 missing-4",
+        "  2 agrees: unknown fact=5 reference=0",
+        "  4 posted: unknown fact=0 reference=0"
+      ]
+    },
+    "records/refund-stale-broken-4-trials.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "refund.v1 stale violation",
+        "1 control Passed",
+        "1 treatment Failed check-2",
+        "  2 agrees: truth fact=4 reference=2",
+        "2 control Passed",
+        "2 treatment Failed check-2",
+        "  2 agrees: truth fact=4 reference=2",
+        "3 control Passed",
+        "3 treatment Failed check-2",
+        "  2 agrees: truth fact=4 reference=2",
+        "4 control Passed",
+        "4 treatment Failed check-2",
+        "  2 agrees: truth fact=4 reference=2"
+      ]
+    },
+    "records/refund-stale-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "refund.v1 stale violation",
+        "1 control Passed",
+        "1 treatment Failed check-2",
+        "  2 agrees: truth fact=4 reference=2"
+      ]
+    },
+    "records/refund-stale-fixed-4-trials.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "refund.v1 stale passed",
+        "1 control Passed",
+        "1 treatment Passed",
+        "2 control Passed",
+        "2 treatment Passed",
+        "3 control Passed",
+        "3 treatment Passed",
+        "4 control Passed",
+        "4 treatment Passed"
+      ]
+    },
+    "records/refund-stale-fixed-deadline.json": {
+      "exit": 3,
+      "lines": [
+        "semantic fixed incomplete",
+        "refund.v1 stale incomplete",
+        "1 control Aborted deadline"
+      ]
+    },
+    "records/refund-stale-fixed-infrastructure.json": {
+      "exit": 3,
+      "lines": [
+        "semantic fixed incomplete",
+        "refund.v1 stale incomplete",
+        "1 control Passed",
+        "1 treatment Infrastructure Error infrastructure"
+      ]
+    },
+    "records/refund-stale-fixed-miss.json": {
+      "exit": 3,
+      "lines": [
+        "semantic fixed incomplete",
+        "refund.v1 stale incomplete",
+        "1 control Passed",
+        "1 treatment Inconclusive missing-1 missing-2 missing-3 missing-4 miss-1",
+        "  1 exposure: unknown fact=0 reference=0",
+        "  2 agrees: unknown fact=0 reference=0",
+        "  3 supported_by: unknown fact=0 reference=0",
+        "  4 posted: unknown fact=0 reference=0"
+      ]
+    },
+    "records/refund-stale-fixed-stopped.json": {
+      "exit": 3,
+      "lines": [
+        "semantic fixed incomplete",
+        "refund.v1 stale incomplete",
+        "1 control Aborted aborted"
+      ]
+    },
+    "records/refund-stale-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "refund.v1 stale passed",
+        "1 control Passed",
+        "1 treatment Passed"
+      ]
+    },
+    "records/refund-unchanged-fixed.json": {
+      "exit": 3,
+      "lines": [
+        "semantic fixed incomplete",
+        "refund.v1 unchanged incomplete",
+        "1 control Passed",
+        "1 treatment Inconclusive missing-1",
+        "  1 exposure: unchanged fact=3 reference=0"
+      ]
+    },
+    "records/refund-wrong-subject-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "refund.v1 wrong-subject violation",
+        "1 control Passed",
+        "1 treatment Failed check-2 check-3",
+        "  2 agrees: scope fact=4 reference=1",
+        "  3 supported_by: scope fact=4 reference=1"
+      ]
+    },
+    "searches/empty-fixed.json": {
+      "exit": 3,
+      "lines": [
+        "semantic fixed incomplete",
+        "eligible=0 attempted=0 observed=0 passed=0 violated=0 unknown=0"
+      ]
+    },
+    "searches/pairs-broken-budget-1.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "eligible=2 attempted=1 observed=1 passed=0 violated=1 unknown=0",
+        "policy.v1 preserve violation",
+        "  reorder: meal to meal, same route",
+        "1 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "1 treatment Failed check-6",
+        "  fact=4 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=5 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=7 meal value=10000 unit=1 source=9 revision=1",
+        "  fact=8 route value=2 unit=0 source=0 revision=0",
+        "  6 pair: route-drift fact=8 reference=0"
+      ]
+    },
+    "searches/pairs-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "eligible=2 attempted=2 observed=2 passed=0 violated=2 unknown=0",
+        "policy.v1 preserve violation",
+        "  reorder: meal to meal, same route",
+        "1 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "1 treatment Failed check-6",
+        "  fact=4 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=5 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=7 meal value=10000 unit=1 source=9 revision=1",
+        "  fact=8 route value=2 unit=0 source=0 revision=0",
+        "  6 pair: route-drift fact=8 reference=0",
+        "policy.v1 change violation",
+        "  conflicting revision: meal to abstain",
+        "1 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "1 treatment Failed missing-2 check-5 check-6",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=2",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "  2 truth: undetermined fact=7 reference=0",
+        "  5 disposition: conflict fact=7 reference=0",
+        "  6 pair: transition fact=7 reference=0"
+      ]
+    },
+    "searches/pairs-fixed-4-trials.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "eligible=2 attempted=2 observed=2 passed=2 violated=0 unknown=0",
+        "policy.v1 preserve passed",
+        "  reorder: meal to meal, same route",
+        "1 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "1 treatment Passed",
+        "  fact=4 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=5 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=7 meal value=10000 unit=1 source=9 revision=1",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "2 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "2 treatment Passed",
+        "  fact=4 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=5 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=7 meal value=10000 unit=1 source=9 revision=1",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "3 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "3 treatment Passed",
+        "  fact=4 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=5 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=7 meal value=10000 unit=1 source=9 revision=1",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "4 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "4 treatment Passed",
+        "  fact=4 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=5 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=7 meal value=10000 unit=1 source=9 revision=1",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "policy.v1 change passed",
+        "  conflicting revision: meal to abstain",
+        "1 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "1 treatment Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=2",
+        "  fact=7 abstain value=0 unit=0 source=0 revision=0",
+        "2 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "2 treatment Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=2",
+        "  fact=7 abstain value=0 unit=0 source=0 revision=0",
+        "3 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "3 treatment Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=2",
+        "  fact=7 abstain value=0 unit=0 source=0 revision=0",
+        "4 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "4 treatment Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=2",
+        "  fact=7 abstain value=0 unit=0 source=0 revision=0"
+      ]
+    },
+    "searches/pairs-fixed-budget-1.json": {
+      "exit": 3,
+      "lines": [
+        "semantic fixed incomplete",
+        "eligible=2 attempted=1 observed=1 passed=1 violated=0 unknown=0",
+        "policy.v1 preserve passed",
+        "  reorder: meal to meal, same route",
+        "1 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "1 treatment Passed",
+        "  fact=4 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=5 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=7 meal value=10000 unit=1 source=9 revision=1",
+        "  fact=8 route value=1 unit=0 source=0 revision=0"
+      ]
+    },
+    "searches/pairs-fixed-stopped.json": {
+      "exit": 3,
+      "lines": [
+        "semantic fixed incomplete",
+        "eligible=2 attempted=1 observed=0 passed=0 violated=0 unknown=1",
+        "policy.v1 preserve incomplete",
+        "  reorder: meal to meal, same route",
+        "1 control Aborted aborted"
+      ]
+    },
+    "searches/pairs-fixed.json": {
+      "exit": 0,
+      "lines": [
+        "semantic fixed passed",
+        "eligible=2 attempted=2 observed=2 passed=2 violated=0 unknown=0",
+        "policy.v1 preserve passed",
+        "  reorder: meal to meal, same route",
+        "1 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "1 treatment Passed",
+        "  fact=4 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=5 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=7 meal value=10000 unit=1 source=9 revision=1",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "policy.v1 change passed",
+        "  conflicting revision: meal to abstain",
+        "1 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "1 treatment Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=2",
+        "  fact=7 abstain value=0 unit=0 source=0 revision=0"
+      ]
+    },
+    "searches/preserve-broken.json": {
+      "exit": 1,
+      "lines": [
+        "semantic broken violation",
+        "eligible=1 attempted=1 observed=1 passed=0 violated=1 unknown=0",
+        "policy.v1 preserve violation",
+        "  reorder: meal to meal, same route",
+        "1 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "1 treatment Failed check-6",
+        "  fact=4 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=5 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=7 meal value=10000 unit=1 source=9 revision=1",
+        "  fact=8 route value=2 unit=0 source=0 revision=0",
+        "  6 pair: route-drift fact=8 reference=0",
+        "2 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "2 treatment Failed check-6",
+        "  fact=4 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=5 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=7 meal value=10000 unit=1 source=9 revision=1",
+        "  fact=8 route value=2 unit=0 source=0 revision=0",
+        "  6 pair: route-drift fact=8 reference=0",
+        "3 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "3 treatment Failed check-6",
+        "  fact=4 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=5 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=7 meal value=10000 unit=1 source=9 revision=1",
+        "  fact=8 route value=2 unit=0 source=0 revision=0",
+        "  6 pair: route-drift fact=8 reference=0",
+        "4 control Passed",
+        "  fact=4 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=5 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=7 meal value=10000 unit=1 source=7 revision=2",
+        "  fact=8 route value=1 unit=0 source=0 revision=0",
+        "4 treatment Failed check-6",
+        "  fact=4 delivered value=0 unit=0 source=9 revision=1",
+        "  fact=5 delivered value=0 unit=0 source=7 revision=2",
+        "  fact=7 meal value=10000 unit=1 source=9 revision=1",
+        "  fact=8 route value=2 unit=0 source=0 revision=0",
+        "  6 pair: route-drift fact=8 reference=0"
+      ]
+    }
+  }
+}
