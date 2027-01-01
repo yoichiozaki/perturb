@@ -374,6 +374,11 @@ def check():
             "                    if not inspect.isawaitable(answer):\n",
             "                    if False:\n",
         ),
+        (
+            "harness.py",
+            "                    if _unfinished(await answer):\n",
+            "                    if await answer and False:\n",
+        ),
         # The bridge of the def tools (#90): the worker finds the arm's loop, a call
         # on the loop's thread and a nested or lazy one latch a defect, the body
         # runs in the calling thread and context until the call has ended, and

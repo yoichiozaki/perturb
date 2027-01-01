@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable
 from typing import TypeVar
 
 from ..engine import Scenario, Session
-from ..harness import HarnessError
+from ..harness import HarnessError, _unfinished
 from ._wire import _Job, _result
 
 AgentT = TypeVar("AgentT")
@@ -71,17 +71,6 @@ def _plain(fn: object, what: str) -> None:
         )
     ):
         raise TypeError(f"{what} requires a synchronous function")
-
-
-def _unfinished(result: object) -> bool:
-    """Whether the function returned before its work ran."""
-    if inspect.iscoroutine(result):
-        result.close()  # Never awaited, by design.
-    return (
-        inspect.isawaitable(result)
-        or inspect.isgenerator(result)
-        or inspect.isasyncgen(result)
-    )
 
 
 async def _work(body: Callable[[], ResultT]) -> ResultT:

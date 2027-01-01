@@ -14,9 +14,10 @@ Python adds `perturb.adapters.sync.scenario` for manually written synchronous
 scenarios and `perturb.adapters.sync.send` for a synchronous `attach` send ([ADR 0076](adr/0076-synchronous-python-agents.md)). Existing APIs,
 definitions and records are unchanged: `attach` still calls an unwrapped `send`
 on the event loop and awaits its result. A `send` that returns
-anything but an awaitable, or raises `HarnessError`, now ends the arm as
-Infrastructure Error; it was recorded as the agent's failure, which could pass with
-`answers=False`. The plain-tool and HTTP adapters support synchronous
+anything but an awaitable, whose awaited result is itself an awaitable or a
+generator, or that raises `HarnessError`, now ends the arm as
+Infrastructure Error; it was recorded as the agent's failure, or as an answer,
+which could pass with `answers=False`. The plain-tool and HTTP adapters support synchronous
 tools and clients.
 
 Each runtime states the same release: the version of the newest released heading of [`CHANGELOG.md`](../CHANGELOG.md), with `-preview` in the TypeScript package until it is supported. Completing a milestone raises the SDK constants and package files of all three together with a new heading, and `conformance/fitness.py` fails when one differs ([ADR 0049](adr/0049-release-hygiene.md)). `perturb.version` in a record's manifest is that version.

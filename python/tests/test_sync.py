@@ -238,25 +238,32 @@ async def coroutine(agent, prompt):
 
 
 @pytest.mark.parametrize(
-    ("lazy", "wrap"),
+    ("lazy", "how"),
     [
-        (generator, False),
-        (async_generator, False),
-        (generator, True),
-        (async_generator, True),
-        (coroutine, True),
+        (generator, "plain"),
+        (async_generator, "plain"),
+        (generator, "wrapped"),
+        (async_generator, "wrapped"),
+        (coroutine, "wrapped"),
+        (generator, "async"),
+        (async_generator, "async"),
+        (coroutine, "async"),
     ],
 )
-def test_a_send_that_never_ran_the_request_does_not_pass(lazy, wrap):
+def test_a_send_that_never_ran_the_request_does_not_pass(lazy, how):
     def send(agent, prompt):
         return lazy(agent, prompt)
 
+    async def asynchronous(agent, prompt):
+        return lazy(agent, prompt)
+
+    chosen = {"plain": send, "wrapped": sync.send(send), "async": asynchronous}
     # Without the rule that the request gets an answer, the invariants of a
     # request that never ran are all satisfied.
-    row = rows(attached(sync.send(send) if wrap else send, answers=False))[0]
+    row = rows(attached(chosen[how], answers=False))[0]
     assert row.outcome == "Infrastructure Error"
     assert isinstance(row.error, HarnessError)
-    assert "sync.send" in str(row.error)
+    assert ("never ran" if how == "async" else "sync.send") in str(row.error)
 
 
 @pytest.mark.parametrize("answer", [None, "Done."])
@@ -595,6 +602,38 @@ def test_a_loop_blocked_by_its_worker_is_a_defect_at_the_deadline(where, monkeyp
     accepted = where == "accepted"
     assert ran == (["hello"] if accepted else [])
     assert [e.kind for e in row.events] == (["call"] if accepted else [])
+
+
+def test_def_tools_a_pool_maps_from_the_loop_are_a_defect_at_the_deadline(
+    monkeypatch,
+):
+    monkeypatch.setattr(_wire, "_GRACE", 0.2)
+    raised = []
+
+    def echo(text: str) -> str:
+        return text
+
+    async def work(session):
+        (tool,) = instrument(session, [echo])
+        # A tool node that maps its def tool calls over a pool and waits for
+        # them on the loop's thread, as LangGraph's does. The wait is bounded,
+        # so a loop nobody unblocks fails the test instead of hanging it.
+        pool = ThreadPoolExecutor(max_workers=2)
+        try:
+            list(pool.map(tool, ["hello", "again"], timeout=5))
+        except BaseException as error:
+            raised.append(error)
+        finally:
+            pool.shutdown(wait=False)
+        return {"done": 1}
+
+    started = time.monotonic()
+    row = joined(work, 500)
+    assert time.monotonic() - started < 5
+    assert [type(error) for error in raised] == [asyncio.CancelledError]
+    assert (row.outcome, row.issues) == ("Infrastructure Error", ("infrastructure",))
+    assert "event loop was blocked" in str(row.error)
+    assert row.events == ()
 
 
 @pytest.mark.parametrize("busy", ["loop", "tool"])

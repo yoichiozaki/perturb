@@ -23,7 +23,9 @@ function that starts an async agent, and it can create tasks or use clients boun
 to the running loop. Awaiting a coroutine that a worker returned would also have
 hidden which thread ran what. An unwrapped `send` that returns no awaitable, or a
 result that `sync.send` rejects, is the host's defect, so it ends the arm as
-Infrastructure Error with a message that names the wrapper. It used to be recorded
+Infrastructure Error with a message that names the wrapper. So does an awaitable
+`send`, such as an `async def` one, whose result is itself an awaitable or a
+generator, since the request never ran. It used to be recorded
 as the agent's own failure, which could pass with `answers=False`, for a generator
 even though the request never ran.
 

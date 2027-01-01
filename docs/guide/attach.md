@@ -12,7 +12,8 @@ handler is synchronous, opt in to a worker thread with
 its own, with a copy of the current context. Without the wrapper a handler that
 blocks holds up the deadline, and one that returns anything but an awaitable ends the
 arm as Infrastructure Error. So does a wrapped handler that returns an awaitable or a
-generator, whose work has not run. A deadline abandons the worker, not the underlying
+generator, whose work has not run, and an `async def` handler whose result is itself
+an awaitable or a generator. A deadline abandons the worker, not the underlying
 thread: its external effects may continue after the arm ends, so isolate them
 per arm. Synchronous plain tools and HTTP clients run their blocking work in
 the worker thread; the adapter submits the operation to the arm's event loop

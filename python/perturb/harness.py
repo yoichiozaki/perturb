@@ -1362,7 +1362,11 @@ class Harness(Generic[E, A]):
                             "send must return an awaitable; wrap a synchronous one "
                             "in perturb.adapters.sync.send"
                         )
-                    await answer
+                    if _unfinished(await answer):
+                        raise HarnessError(
+                            "send returned an awaitable or a generator, so the "
+                            "request never ran; await or consume it within send"
+                        )
                 except HarnessError:
                     # The host's defect, not the agent's behavior.
                     raise
@@ -1501,6 +1505,17 @@ def attach(
 
 async def _value(value: object) -> Any:
     return await value if inspect.isawaitable(value) else value
+
+
+def _unfinished(result: object) -> bool:
+    """Whether a function returned before its work ran."""
+    if inspect.iscoroutine(result):
+        result.close()  # Never awaited, by design.
+    return (
+        inspect.isawaitable(result)
+        or inspect.isgenerator(result)
+        or inspect.isasyncgen(result)
+    )
 
 
 def _goal(rule: Rule) -> Callable[[Observation], bool | None]:
