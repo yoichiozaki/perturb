@@ -862,3 +862,38 @@ node --test typescript\dist\test\fetch.test.js
 ```
 
 **Next acceptance test.** A host and a scaffold on the Vercel AI SDK, whose records equal the other hosts'.
+
+## Slice 14: the Vercel AI SDK (#89)
+
+**Decisions** ([ADR 0057, amendment](../adr/0057-host-command-line.md#amendment-the-typescript-scaffold-89), [ADR 0085, amendment](../adr/0085-a-nodejs-agent-host.md#amendment-the-vercel-ai-sdk-host-89), [ADR 0038, slice 5a](../adr/0038-typescript-engine.md#slice-5a-model-faults-over-fetch)).
+- `init --agent ai-sdk` writes a toy agent, and `refund_ai_sdk.ts` runs the reference agent. Both use the SDK's own loop and its OpenAI provider.
+- The two Node.js hosts share one workload, `refund.ts`.
+- A lost connection in `cut` and `response_loss` carries the cause that `fetch` gives it.
+- A tool that the provider runs is refused in `wireTools` with what to do instead.
+
+**Real SDK paths and fixtures that ran.** `ai` 7.1.23 with `@ai-sdk/openai` 4.0.145, offline over the scripted model: `generateText` in the host, the scaffold and the exit test of grouped calls, and `streamText` in that test, on Chat Completions and Responses. Local servers that closed their connection, and one that never answered, gave the real errors. No live model ran.
+
+**Measured.** On the i7-12700K workstation: 38 runs of each Node.js host; the whole matrix of 714 is CI's. The OpenAI Agents host's 38 records are the same as before the split. The comparison with the Python and .NET hosts is the gate's: locally the AI SDK's records were compared with the OpenAI Agents host's.
+
+**Findings.**
+- Perturb's `cut` made the SDK give up where it retries in production. The finding it caused was false.
+- The SDK does not retry a request that timed out, whoever set the deadline. An agent on it that retries failed requests itself can repeat a write.
+
+**Negative controls.**
+- With `toolCallConcurrency: 1`, the SDK runs an answer's calls one by one, and none of them is grouped.
+- Without the cause, or with another code in it, the SDK sends a cut request once, and the tests fail.
+- The fixed host passes all 47 single faults on both APIs.
+
+**Open risks.**
+- The cause that Perturb gives names undici's error. A client that reads more of it, such as its `socket`, sees less than in production.
+- The SDK's own back-off, two seconds and more, applies to a cut request, because no header of the answer shortens it.
+
+**Commands.**
+
+```powershell
+npm run --prefix typescript build
+node --test typescript\dist\test\fetch.test.js
+node typescript\dist\hosts\refund_ai_sdk.js integrations\agents\safety.json --variant broken --api chat --explore --depth 1 --out out\ai-safety
+```
+
+**Next acceptance test.** A live run of a Node.js host on a recorded deployment, with its table row beside the Python and .NET hosts.

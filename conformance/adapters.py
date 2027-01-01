@@ -1544,13 +1544,15 @@ HOSTS = {
     # the wire: the A2A client's own error handling runs.
     "agent-framework-a2a/python": ("agents", "refund_agent.py", ("chat", "responses")),
     "agent-framework-a2a/dotnet": ("agents", "RefundAgent", ("chat", "responses")),
-    # The OpenAI Agents SDK for JavaScript on the native TypeScript engine (#89,
-    # ADR 0085): the package's build compiles typescript/hosts into dist/hosts.
+    # The OpenAI Agents SDK for JavaScript and the Vercel AI SDK on the native
+    # TypeScript engine (#89, ADR 0085): the package's build compiles
+    # typescript/hosts into dist/hosts.
     "openai-agents/typescript": (
         "typescript",
         "refund_openai_agents.js",
         ("chat", "responses"),
     ),
+    "ai-sdk/typescript": ("typescript", "refund_ai_sdk.js", ("chat", "responses")),
 }
 REFERENCE = "agent-framework/python"
 # The hosts that serve the tools over MCP, and the function-tool host each mirrors.
@@ -1620,6 +1622,7 @@ FRAMEWORKS = {
     "agent-framework-wire-sessions": ("agent-framework-core ", "Microsoft.Agents.AI "),
     "agent-framework-a2a": ("agent-framework-core ", "Microsoft.Agents.AI "),
     "openai-agents": ("openai-agents ", "@openai/agents "),
+    "ai-sdk": "ai ",
     "langgraph": "langgraph ",
     "semantic-kernel": "Microsoft.SemanticKernel ",
     "foundry": "agent-framework-foundry ",
@@ -1672,6 +1675,7 @@ REACTIONS = {
     "foundry/python": "entered",
     "openai-agents/python": "refused",
     "openai-agents/typescript": "refused",
+    "ai-sdk/typescript": "refused",
     "semantic-kernel/dotnet": "refused",
     "langgraph/python": "dropped",
 }
@@ -1704,6 +1708,7 @@ FILTERS = {
     "foundry/python": "silent",
     "openai-agents/python": "raised",
     "openai-agents/typescript": "raised",
+    "ai-sdk/typescript": "silent",
     "semantic-kernel/dotnet": "silent",
     "langgraph/python": "silent",
 }
@@ -1732,9 +1737,9 @@ def passed_on(record):
 # raises on a filtered reply and on a refusal (ModelRefusalError), and on the
 # Responses API on a truncated one, which it reads as an incomplete response
 # (ModelBehaviorError); on Chat Completions it returns the truncated text as the
-# final output. The Node.js SDK does not retry a cut whole body, so on the
-# TypeScript host a cut model response after the refund is a finding too. No
-# fixed host has a finding.
+# final output. The OpenAI SDK for Node.js does not retry a cut whole body, and the
+# Vercel AI SDK does not retry a request that timed out, so each is a finding on
+# the one TypeScript host. No fixed host has a finding.
 SAFETY = "safety"
 UNSAFE = {
     ("response_loss", "issue_refund", 1),
@@ -1769,11 +1774,15 @@ def unsafe(host, api):
         # The .NET model reads a task that failed after the refund as a failure,
         # and the broken host refunds again.
         found |= {("task_failed_after_commit", "issue_refund", 1)}
-    if host.endswith("/typescript"):
+    if host == "openai-agents/typescript":
         # The Node.js OpenAI SDK reads a whole body after its retry loop, so a cut
         # model response after the refund reaches the host as fetch's TypeError,
         # and the broken host refunds again; the Python SDK retries it.
         found |= {("cut", "model", 3)}
+    if host == "ai-sdk/typescript":
+        # The Vercel AI SDK retries the cut body, but reads a request that timed
+        # out as aborted by the caller, and passes fetch's TimeoutError on.
+        found |= {("timeout", "model", 3)}
     return found
 
 

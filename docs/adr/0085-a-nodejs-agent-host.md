@@ -6,6 +6,8 @@ the TypeScript engine. `conformance/adapters.py` runs it as the host
 `openai-agents/typescript`, beside the Python and .NET hosts, and requires
 their evidence from it
 ([#89](https://github.com/yoichiozaki/perturb/issues/89), third slice).
+[An amendment](#amendment-the-vercel-ai-sdk-host-89) adds a second host, on the
+Vercel AI SDK.
 
 ## Context
 
@@ -75,3 +77,39 @@ their evidence from it
 - Not covered yet: a live model, streaming, other JavaScript frameworks
   (Vercel AI SDK, LangChain.js), MCP and A2A hosts, and a TypeScript harness
   that attaches to an existing agent. These remain in #89.
+
+## Amendment: the Vercel AI SDK host (#89)
+
+**Accepted.** [`typescript/hosts/refund_ai_sdk.ts`](../../typescript/hosts/refund_ai_sdk.ts)
+runs the same agent on `generateText` of `ai` 7.1.23 with its OpenAI provider,
+`@ai-sdk/openai` 4.0.145. `conformance/adapters.py` runs it as
+`ai-sdk/typescript` on both APIs.
+
+- **One workload, two loops.** [`hosts/refund.ts`](../../typescript/hosts/refund.ts)
+  now holds the experiment files' tools, prompts, variants, ledger, model rule
+  and command line. A host states its packages, the loop that answers a
+  request, and which errors mean that the framework gave a request up. The
+  OpenAI Agents host writes the same records as before the split, in all 38 of
+  its runs and in the replays of recorded scripts.
+- **The evidence required.** Every reference experiment and the stop run give
+  the Agent Framework host's record. A malformed call is `refused`: the model
+  reads an error, and the tool does not run. A filtered reply is `silent`: an
+  empty text. Exploring `safety.json` tries the same 47 faults and finds the
+  five that every framework finds, plus `timeout` on model call 3.
+- **A timeout is not retried.** The SDK takes `fetch`'s `TimeoutError` for the
+  caller's own abort: it sends the request once and passes the error on, not
+  as its `AISDKError`. Against a local server that never answers, its
+  `timeout` option, an `AbortSignal.timeout` and a deadline inside `fetch` all
+  end so, and the `openai` package makes three attempts. The host therefore
+  counts a `TimeoutError` as a failed request. After the refund, the broken
+  host then runs the agent again and refunds twice.
+- **What the host found in Perturb.** At first `cut` on model call 3 was a
+  finding too. It was false: the SDK does retry a body that a server really
+  cut, because it reads the code of the error's cause, which Perturb's `cut`
+  did not give. The adapters now give it
+  ([ADR 0038, slice 5a](0038-typescript-engine.md#slice-5a-model-faults-over-fetch)).
+- **Consequences.** The matrix grows from 28 to 30 framework, language and API
+  hosts, and from 676 to 714 host runs. Each of the two Node.js hosts has one
+  finding that the other has not, so a team that changes its JavaScript SDK
+  changes which failures reach its agent. A live model, streaming, and hosts on
+  other JavaScript frameworks remain open.

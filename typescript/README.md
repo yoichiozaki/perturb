@@ -577,24 +577,30 @@ answer. The model does not stream. The three runtimes answer the shared
 vectors of [`conformance/scripted-model.json`](../conformance/scripted-model.json)
 alike.
 
-### An agent host
+### Agent hosts
 
 [`hosts/refund_openai_agents.ts`](hosts/refund_openai_agents.ts) puts the
 reference refund agent under test on the OpenAI Agents SDK for JavaScript
 ([ADR 0085](../docs/adr/0085-a-nodejs-agent-host.md)). It instruments the tool
 options before `tool(...)` and wraps the scripted model's `fetch` in
-`faultFetch` under `new OpenAI({ fetch })`. `npm run build` compiles it to
-`dist/hosts`, which the package does not ship:
+`faultFetch` under `new OpenAI({ fetch })`.
+[`hosts/refund_ai_sdk.ts`](hosts/refund_ai_sdk.ts) does the same on the Vercel
+AI SDK, with `tool({ execute })` and `createOpenAI({ fetch })`. `npm run build`
+compiles them to `dist/hosts`, which the package does not ship:
 
 ```powershell
 node typescript\dist\hosts\refund_openai_agents.js integrations\agents\ack-loss.json --variant broken --api chat --out out\js-broken
 ```
 
-It reads the experiment files of the Python and .NET hosts, and
-`conformance/adapters.py` requires their records from it. A Node.js host
-must treat a `TypeError` from the agent's run as a failed request, as it
-treats the SDK's `APIError`: `fetch` rejects a lost connection with it, and
-the SDK does not retry a body cut while it reads it whole.
+They read the experiment files of the Python and .NET hosts, and
+`conformance/adapters.py` requires their records from both. An application
+must also treat one error of `fetch` itself as a failed request:
+
+- on the OpenAI SDK, the `TypeError` of a lost connection, because the SDK
+  does not retry a body cut while it reads it whole;
+- on the Vercel AI SDK, the `DOMException` named `TimeoutError`, because the
+  SDK takes a request that timed out for one that the caller aborted, and does
+  not retry it.
 
 ## Model faults over fetch
 

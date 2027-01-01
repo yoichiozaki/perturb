@@ -2705,9 +2705,30 @@ Mutation controls, each run by hand and caught by the suite of its module: 26 ne
 
 A review of the second rule found a false alarm before it shipped: a wired tool that is still running when the answer asks for a write can move the record later, with nothing more recorded. The harness now takes no reading while an operation runs, and a test holds it.
 
-Remaining for #89:
+Remaining for #89 after this slice, besides the Vercel AI SDK, which [the next one](#the-vercel-ai-sdk-scaffold-and-host-89) adds:
 - a live run of the Node.js host;
 - hosts and scaffolds on other JavaScript frameworks.
+
+### The Vercel AI SDK: scaffold and host (#89)
+
+Decision ([ADR 0057, amendment](adr/0057-host-command-line.md#amendment-the-typescript-scaffold-89)): `perturb init --agent ai-sdk` writes the toy agent on the Vercel AI SDK. The harness needs no adapter for that SDK: `wireTools` takes its tools, and `wireModel` is the `fetch` of its OpenAI provider. `@ai-sdk/openai` 4.0.145 is a new development dependency and the only package that the lock file gained.
+
+Decision ([ADR 0085, amendment](adr/0085-a-nodejs-agent-host.md#amendment-the-vercel-ai-sdk-host-89)): [`typescript/hosts/refund_ai_sdk.ts`](../typescript/hosts/refund_ai_sdk.ts) runs the reference refund agent on `generateText`. The workload that it shares with the OpenAI Agents host moved to [`refund.ts`](../typescript/hosts/refund.ts), and a host adds only its framework's loop. The host matrix grows from 28 to 30 framework, language and API hosts, and from 676 to 714 runs.
+
+What the work showed:
+- **A fault that was not faithful.** The first exploration reported a false way to refund twice: `cut` on model #3. The SDK does retry a body that a server really cut, by the code of the error's cause, and the three TypeScript wire adapters gave no cause. They now do ([ADR 0038, slice 5a](adr/0038-typescript-engine.md#slice-5a-model-faults-over-fetch)). Only a framework that reads the cause could show it.
+- **A timeout is not retried.** The same exploration was incomplete, because the SDK passes `fetch`'s `TimeoutError` on after one request, outside its own error class. A local server that never answers gives the same result, so the fault was right and the host was wrong. After the refund, the broken host now runs the agent again on it and refunds twice, a finding of this SDK alone.
+
+Measured on the workstation, offline, Node.js 22.23.2:
+- The 38 runs of each Node.js host: the OpenAI Agents host writes the records it wrote before its workload moved, and the AI SDK host writes the same ones wherever the frameworks must agree. Each passes the checks of `conformance/adapters.py` that concern it.
+- Six recorded scripts replay alike on both APIs. On the script that diverges, the AI SDK answers the model with an error, as Agent Framework does, where the OpenAI Agents SDK ends its run.
+- The error of a lost connection equals that of a local server that closes its connection on Node.js 22, 24 and 26.
+
+Mutation controls, each run by hand and caught by the suite of its module: eight new ones, and one older one whose line changed.
+
+Remaining for #89:
+- a live run of a Node.js host;
+- hosts and scaffolds on other JavaScript frameworks, such as LangGraph.js.
 
 ## Resume here
 
