@@ -1,0 +1,19 @@
+{
+  "name": "fact-gather",
+  "operations": {"hold": "write"},
+  "steps": [
+    {"gather": [
+      [{"try": [
+        {"write": "hold", "key": "a", "commit": "fresh", "agent": "first", "inside": [{"observe": "hold", "actor": 1}]},
+        {"observe": "reply", "actor": 1}
+      ], "catch": [{"count": "lost"}]}],
+      [{"try": [
+        {"write": "hold", "key": "b", "commit": "fresh", "agent": "second", "inside": [{"observe": "hold", "actor": 2}]},
+        {"observe": "reply", "actor": 2}
+      ], "catch": [{"count": "lost"}]}]
+    ]},
+    {"observe": "ledger"},
+    {"mark": "done"}
+  ],
+  "metrics": {"held": {"size": "ledger"}, "lost": {"count": "lost"}}
+}

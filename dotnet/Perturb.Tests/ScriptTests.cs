@@ -16,12 +16,26 @@ public sealed class ScriptTests
     [InlineData("""{"mark":"x","extra":true}""")]
     [InlineData("""{"mark":"x","note":"y"}""")]
     [InlineData("""{"read":"x","value":"a","posted":"b"}""")]
-    [InlineData("""{"write":"x","key":"k","commit":"unknown"}""")]
+    [InlineData("""{"write":"x","key":"k","commit":"maybe"}""")]
     [InlineData("""{"wait":-1}""")]
     [InlineData("""{"expose":"unknown"}""")]
     [InlineData("""{"if":"x","is":"y","then":[],"else":[{"count":"x","extra":1}]}""")]
     [InlineData("""{"try":[],"catch":[{"unknown":"x"}]}""")]
     [InlineData("""{"gather":[[{"call":"x","extra":1}]]}""")]
+    [InlineData("""{"observe":"x","color":1}""")]
+    [InlineData("""{"observe":1}""")]
+    [InlineData("""{"observe":"x","subject":"1"}""")]
+    [InlineData("""{"observe":"x","subject":true}""")]
+    [InlineData("""{"observe":"x","complete":1}""")]
+    [InlineData("""{"observe":"x","times":0}""")]
+    [InlineData("""{"observe":"x","states":"subject"}""")]
+    [InlineData("""{"gather":[[{"observe":"x"}]]}""")]
+    [InlineData("""{"call":"x","inside":[{"mark":"y"}]}""")]
+    [InlineData("""{"call":"x","inside":[{"observe":"y","extra":1}]}""")]
+    [InlineData("""{"read":"x","value":"a","inside":[{"join":"y"}]}""")]
+    [InlineData("""{"read":"x","value":"a","unchanged":true,"inside":[]}""")]
+    [InlineData("""{"spawn":"x"}""")]
+    [InlineData("""{"spawn":"x","steps":[{"call":"y"}]}""")]
     public void RejectsInvalidStepsBeforeRunning(string json)
     {
         var script = new JsonObject
@@ -109,6 +123,19 @@ public sealed class ScriptTests
         return JsonNode.Parse(run.ToJson())!.AsObject();
     }
 
+    private static readonly string[] FactFields =
+        ["role", "subject", "value", "revision", "actor", "unit", "source", "complete", "anchor", "call"];
+    private static readonly string[] DecisionFields = ["passed", "reason", "fact", "reference"];
+
+    // A row's facts or decisions as the values of their fields, null for the passed that an unknown decision omits.
+    private static JsonArray Values(JsonArray items, string[] fields) =>
+        new([.. items.Select(item => new JsonArray([.. fields.Select(field => item![field]?.DeepClone())]))]);
+
+    private static JsonArray Objects(JsonArray items, string[] fields) =>
+        new([.. items.Select(item => new JsonObject(fields.Zip(item!.AsArray())
+            .Where(pair => pair.Second is not null)
+            .Select(pair => KeyValuePair.Create(pair.First, pair.Second?.DeepClone()))))]);
+
     private static JsonObject Compact(JsonObject record)
     {
         var rows = new JsonArray();
@@ -129,7 +156,7 @@ public sealed class ScriptTests
                 if ((bool?)e["gather"] == true) item.Add(JsonValue.Create("gather"));
                 events.Add(item);
             }
-            rows.Add(new JsonObject
+            var compact = new JsonObject
             {
                 ["trial"] = row["trial"]!.DeepClone(),
                 ["arm"] = row["arm"]!.DeepClone(),
@@ -137,7 +164,10 @@ public sealed class ScriptTests
                 ["issues"] = row["issues"]!.DeepClone(),
                 ["metrics"] = row["metrics"]!.DeepClone(),
                 ["events"] = events,
-            });
+            };
+            if (row["facts"] is { } facts) compact["facts"] = Values(facts.AsArray(), FactFields);
+            if (row["decisions"] is { } decisions) compact["decisions"] = Values(decisions.AsArray(), DecisionFields);
+            rows.Add(compact);
         }
         return new JsonObject { ["verdict"] = record["verdict"]!.DeepClone(), ["results"] = rows };
     }
@@ -172,7 +202,7 @@ public sealed class ScriptTests
                     time = (int)timed[1]!;
                     item.RemoveAt(item.Count - 1);
                 }
-                if (attempts && kind is "inject" or "commit")
+                if (attempts && kind is "inject" or "commit" or "unknown")
                 {
                     e["call"] = item[4];
                     if (kind == "inject")
@@ -187,6 +217,8 @@ public sealed class ScriptTests
             }
             var copy = row.DeepClone().AsObject();
             copy["events"] = events;
+            if (copy["facts"] is { } facts) copy["facts"] = Objects(facts.AsArray(), FactFields);
+            if (copy["decisions"] is { } decisions) copy["decisions"] = Objects(decisions.AsArray(), DecisionFields);
             rows.Add(copy);
         }
         var result = record.DeepClone().AsObject();

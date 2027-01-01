@@ -14,8 +14,10 @@ generator. ``accepts`` lists the rules whose decisions the case reaches,
 ``rejects`` the rules whose mutant changes its record, and ``forgeries`` the
 mutant's records that every reader must refuse. Events are compact:
 ``[kind, name, agent, rule]``, then in perturb.dev/v3alpha1 an injection's
-call, stop and exposure or a commit's call, and ``"gather"`` for a call made
-in a gather.
+call, stop and exposure or a commit's or unknown effect's call, and ``"gather"``
+for a call made in a gather. A row whose definition declares facts also has
+``facts``, each the values of a record's fact in order, and ``decisions``, each
+``[passed or null, reason, fact, reference]``.
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from oracle import RULES, V1, V3, Oracle, load, validate
+from oracle import RULES, V1, V3, Oracle, load, validate, walk
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "conformance" / "scripts"
@@ -41,7 +43,8 @@ SWEPT_FORGERIES = 100
 PRINTING = threading.Lock()
 
 # Rules a reader can check from a record alone. A reader sees no gather
-# members, no host code and no swallowed defect, so the others have no forgery.
+# members, no host code, such as what a host stated of a fact (R-FACT-2), and no
+# swallowed defect, so the others have no forgery.
 READER = (
     "R-SCHED-1",
     "R-SCHED-2",
@@ -56,6 +59,7 @@ READER = (
     "R-ATTEMPT-1",
     "R-ATTEMPT-2",
     "R-TIME-5",
+    *(f"R-FACT-{n}" for n in range(1, 18) if n != 2),
     "R-OUT-1",
     "R-OUT-2",
     "R-OUT-3",
@@ -86,20 +90,11 @@ class Lcg:
         return self.below(100) < percent
 
 
-def _walk(steps: list[dict[str, Any]]):
-    for step in steps:
-        yield step
-        for key in ("then", "else", "try", "catch"):
-            yield from _walk(step.get(key, []))
-        for body in step.get("gather", []):
-            yield from _walk(body)
-
-
 def vocabulary(script: dict[str, Any]) -> dict[str, Any]:
     agents: dict[str, set[str]] = {op: set() for op in script["operations"]}
     marks: list[str] = []
     labels: set[str] = {"other"}
-    for step in _walk(script["steps"]):
+    for step in walk(script["steps"]):
         for kind in ("read", "write", "call"):
             if kind in step and step[kind] in agents:
                 agents[step[kind]].add(step.get("agent", "agent"))
@@ -113,7 +108,39 @@ def vocabulary(script: dict[str, Any]) -> dict[str, Any]:
         "marks": marks,
         "labels": sorted(labels),
         "metrics": sorted(script["metrics"]),
+        "facts": FACTS.get(script["name"], []),
     }
+
+
+SEALS = [{"role": "ledger", "seal": True}, {"role": "audit", "seal": True}]
+# What the definitions of each fact script declare. Every script reports the
+# seal ledger, complete, and no run ever admits audit.
+FACTS: dict[str, list[dict[str, Any]]] = {
+    "fact-admission": [
+        {"role": "item", "subject": [1, 9], "value": [0, 1000000], "actor": [0, 3]},
+        *SEALS,
+    ],
+    "fact-gather": [
+        {"role": "hold", "actor": [1, 2]},
+        {"role": "reply", "actor": [1, 2]},
+        *SEALS,
+    ],
+    "fact-history": [
+        {"role": "unit", "subject": [1, 2]},
+        {"role": "hold", "subject": [1, 2], "actor": [1, 2]},
+        {"role": "recall", "subject": [1, 2]},
+        {"role": "remark"},
+        {"role": "draft", "seal": True},
+        *SEALS,
+    ],
+    "fact-ledger": [
+        {"role": "refund", "subject": [1, 1], "value": [1, 5000]},
+        {"role": "answer"},
+        {"role": "payout"},
+        *SEALS,
+    ],
+    "fact-tasks": [{"role": "seen", "actor": [1, 5]}, *SEALS],
+}
 
 
 KINDS = {
@@ -182,6 +209,52 @@ def sample_checks(rng: Lcg, vocab: dict[str, Any]) -> list[dict[str, Any]]:
     return checks or [{"kind": "require", "event": marks[-1]}]
 
 
+def sample_fact_checks(rng: Lcg, vocab: dict[str, Any]) -> list[dict[str, Any]]:
+    """One to three fact checks over the roles that the script's definitions
+    declare."""
+    ordinary = [d for d in vocab["facts"] if "seal" not in d]
+    seals = [d["role"] for d in vocab["facts"] if "seal" in d]
+    writes = [op for op, kind in vocab["operations"].items() if kind == "write"]
+    kinds = ["count"]
+    if len(ordinary) > 1:
+        kinds.append("permits")
+    if writes:
+        kinds.append("reconciled")
+    checks: list[dict[str, Any]] = []
+    for _ in range(1 + rng.below(3)):
+        kind = rng.pick(kinds)
+        # The first role declared is the one the script's story is about.
+        declared = ordinary[0] if rng.chance(50) else rng.pick(ordinary)
+        role, slots = declared["role"], [k for k in declared if k != "role"]
+        check: dict[str, Any] = {"kind": kind}
+        if kind == "count":
+            check["role"] = role
+            least, more, shape = 1 + rng.below(4), rng.below(3), rng.below(4)
+            if shape == 0 and slots:
+                check.update(per=[rng.pick(slots)], max=1 + more)
+            elif shape == 1:
+                check["max"] = least + more
+            else:
+                check["min"] = least
+                if shape == 2:
+                    check["max"] = least + more
+        elif kind == "permits":
+            others = [d["role"] for d in ordinary if d is not declared]
+            consume = rng.pick(others)
+            check.update(grant=[role], consume=[consume])
+            withdrawals = [name for name in others if name != consume]
+            if withdrawals and rng.chance(60):
+                check["revoke"] = [rng.pick(withdrawals)]
+            if slots and rng.chance(60):
+                check["scope"] = [rng.pick(slots)]
+        else:
+            check.update(role=role, operation=rng.pick(writes))
+        if rng.chance(70):
+            check["closed"] = rng.pick(seals)
+        checks.append(check)
+    return checks
+
+
 def definition(
     name: str,
     target: str,
@@ -193,6 +266,7 @@ def definition(
     max_calls: int | None = None,
     domains: dict[str, list[str]] | None = None,
     deadline_ms: int | None = None,
+    facts: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     doc: dict[str, Any] = {
         "apiVersion": version,
@@ -204,6 +278,8 @@ def definition(
         "faults": faults,
         "checks": checks,
     }
+    if facts is not None:
+        doc["facts"] = facts
     if max_calls is not None:
         doc["max_calls"] = max_calls
     if deadline_ms is not None:
@@ -218,6 +294,26 @@ def _f(kind: str, op: str, **options: Any) -> dict[str, Any]:
     if kind == "delay":
         fault.setdefault("ms", 1)
     return fault
+
+
+def _count(role: str, closed: str | None = None, **bounds: Any) -> dict[str, Any]:
+    return _closed({"kind": "count", "role": role, **bounds}, closed)
+
+
+def _permits(
+    grant: str, consume: str, closed: str | None = None, **options: Any
+) -> dict[str, Any]:
+    check = {"kind": "permits", "grant": [grant], "consume": [consume], **options}
+    return _closed(check, closed)
+
+
+def _reconciled(role: str, operation: str, closed: str | None = None) -> dict[str, Any]:
+    check = {"kind": "reconciled", "role": role, "operation": operation}
+    return _closed(check, closed)
+
+
+def _closed(check: dict[str, Any], seal: str | None) -> dict[str, Any]:
+    return check if seal is None else {**check, "closed": seal}
 
 
 REFUND = load(ROOT / "experiments" / "refund.json")
@@ -415,6 +511,233 @@ CURATED: dict[
         ([_f("fail", "post")], [{"kind": "require", "event": "end"}], {}),
         ([_f("delay", "fetch")], [{"kind": "require", "event": "end"}], {}),
     ],
+    # The control reports two facts that the definition admits; each treatment
+    # reports more, chosen by the value its read returns. The facts at each end
+    # of a range and the 64th are admitted, and every other one is refused.
+    "fact-admission": [
+        *(
+            (
+                [_f("replace", "mode", value=mode)],
+                [_count("item", "ledger", min=1)],
+                {"facts": FACTS["fact-admission"]},
+            )
+            for mode in (
+                "bounds",
+                "full",
+                "over",
+                "anchored",
+                "called",
+                "ghost",
+                "below",
+                "above",
+                "stray",
+                "partial",
+                "slotted",
+                "again",
+                "after",
+            )
+        ),
+        # Without declarations a fact leaves no trace, but one that no record
+        # can hold is still refused.
+        *(
+            (
+                [_f("replace", "mode", value=mode)],
+                [{"kind": "require", "event": "end"}],
+                {},
+            )
+            for mode in (
+                "ghost",
+                "anchored",
+                "called",
+                "wide",
+                "costly",
+                "unlabelled",
+            )
+        ),
+    ],
+    "fact-gather": [
+        (
+            [_f("defer", "hold", agent="first")],
+            [
+                _reconciled("hold", "hold", "ledger"),
+                _count("reply", "ledger", min=2, max=2),
+            ],
+            {"facts": FACTS["fact-gather"]},
+        ),
+        (
+            [_f("fail", "hold", agent="second")],
+            [_reconciled("hold", "hold"), _count("hold", "ledger", max=2)],
+            {"facts": FACTS["fact-gather"]},
+        ),
+    ],
+    "fact-history": [
+        # Each bound met exactly, and a min met before the history is complete.
+        (
+            [_f("fail", "work")],
+            [
+                _count("hold", "ledger", max=4),
+                _count("hold", "ledger", per=["actor"], max=3),
+                _count("unit", "ledger", min=4, max=4),
+                _count("unit", "audit", min=4),
+                _permits("unit", "recall", "ledger"),
+            ],
+            {"facts": FACTS["fact-history"]},
+        ),
+        # Excesses, over a complete history and open ones, and short counts.
+        (
+            [_f("fail", "work")],
+            [
+                _count("hold", "ledger", max=3),
+                _count("hold", "audit", per=["subject", "actor"], max=1),
+                _count("recall", "draft", max=0),
+                _count("recall", "ledger", min=2),
+                _count("recall", min=2),
+            ],
+            {"facts": FACTS["fact-history"]},
+        ),
+        # Counts that a later fact could still change.
+        (
+            [_f("fail", "work")],
+            [
+                _count("recall", "draft", min=2),
+                _count("recall", "audit", min=2),
+                _count("unit", "audit", max=4),
+                _count("unit", "draft", min=1, max=4),
+            ],
+            {"facts": FACTS["fact-history"]},
+        ),
+        # Uses that no permit covers, over a complete history. The last check does
+        # not read the unit reported before its first use.
+        (
+            [_f("fail", "work")],
+            [
+                _permits(
+                    "unit", "hold", "ledger", revoke=["recall"], scope=["subject"]
+                ),
+                _permits("unit", "hold", "ledger", scope=["subject"]),
+                _permits("unit", "hold", revoke=["recall"]),
+                _permits("unit", "hold", "ledger", scope=["actor"]),
+                _permits("recall", "hold", "ledger"),
+            ],
+            {"facts": FACTS["fact-history"]},
+        ),
+        # The same over an open one, and histories that no seal completes.
+        (
+            [_f("fail", "work")],
+            [
+                _permits("unit", "hold", "draft", revoke=["recall"], scope=["subject"]),
+                _permits("recall", "hold", "audit"),
+                _permits("unit", "recall", "draft"),
+                _permits("unit", "recall", "audit"),
+            ],
+            {"facts": FACTS["fact-history"]},
+        ),
+        # A seal closes the role of the fact that follows it, complete or not,
+        # however the check that names the seal reads that role.
+        *(
+            ([_f("fail", "work")], [check], {"facts": FACTS["fact-history"]})
+            for check in (
+                _count("remark", "ledger", max=1),
+                _count("remark", "draft", max=1),
+                _permits("remark", "hold", "ledger"),
+                _permits("unit", "remark", "ledger"),
+                _permits("unit", "recall", "ledger", revoke=["remark"]),
+            )
+        ),
+        # A check keeps its number among checks of every kind.
+        (
+            [_f("delay", "work")],
+            [
+                {"kind": "require", "event": "closed"},
+                _count("hold", "ledger", max=3),
+                {"kind": "max", "metric": "absent", "limit": 0},
+                _permits("unit", "recall", "draft"),
+                {"kind": "before", "event": "closed", "prior": "opened"},
+            ],
+            {"facts": FACTS["fact-history"]},
+        ),
+        ([_f("fail", "work")], [{"kind": "require", "event": "closed"}], {}),
+    ],
+    "fact-ledger": [
+        # The refund posted by another call, outside every call, by a call that
+        # commits nothing and by a handler that then fails its call.
+        *(
+            (
+                [_f(kind, "refund", invocation=1)],
+                [_reconciled("refund", "refund", "ledger")],
+                {"facts": FACTS["fact-ledger"]},
+            )
+            for kind in ("fail", "timeout", "response_loss", "crash")
+        ),
+        # A commit without its fact, an unknown effect with one, both without
+        # one, and one commit with two facts, which only the count refuses.
+        *(
+            (
+                [_f("replace", "lookup", value=answer)],
+                [
+                    _reconciled("refund", "refund", "ledger"),
+                    _count("refund", "ledger", max=1),
+                ],
+                {"facts": FACTS["fact-ledger"]},
+            )
+            for answer in ("silent", "unsure", "mixed", "double")
+        ),
+        # An open history keeps a commit without a fact open, but not a fact that
+        # names another operation's call.
+        (
+            [_f("delay", "refund")],
+            [
+                _reconciled("refund", "refund"),
+                _reconciled("payout", "refund", "ledger"),
+                _reconciled("payout", "refund", "audit"),
+                _reconciled("refund", "log", "audit"),
+                _reconciled("refund", "refund", "audit"),
+            ],
+            {"facts": FACTS["fact-ledger"]},
+        ),
+        # Rows that end without a decision after they admitted a fact.
+        (
+            [_f("fail", "log")],
+            [_reconciled("refund", "refund", "ledger")],
+            {"facts": FACTS["fact-ledger"]},
+        ),
+        (
+            [_f("fail", "log")],
+            [_reconciled("refund", "refund", "ledger")],
+            {"facts": FACTS["fact-ledger"], "max_calls": 2},
+        ),
+        # No response_loss applies to an unknown effect.
+        (
+            [_f("replace", "lookup", value="unsure"), _f("response_loss", "refund")],
+            [_count("refund", "ledger", max=1)],
+            {"facts": FACTS["fact-ledger"]},
+        ),
+    ],
+    "fact-tasks": [
+        (
+            [_f("delay", "work")],
+            [_count("seen", "ledger", min=5, max=5)],
+            {"facts": FACTS["fact-tasks"]},
+        ),
+        # A failed write never spawns its tasks, and a failed call ends the arm
+        # before the scenario joins two of them.
+        *(
+            (
+                [_f("fail", operation)],
+                [_count("seen", "ledger", max=5)],
+                {"facts": FACTS["fact-tasks"]},
+            )
+            for operation in ("post", "work")
+        ),
+        (
+            [_f("fail", "work")],
+            [
+                _reconciled("seen", "post", "ledger"),
+                _reconciled("seen", "post", "audit"),
+            ],
+            {"facts": FACTS["fact-tasks"]},
+        ),
+    ],
 }
 
 
@@ -431,10 +754,17 @@ def compact(row: dict[str, Any]) -> dict[str, Any]:
         if "time" in e:
             item.insert(len(item) - (1 if e.get("gather") else 0), ["time", e["time"]])
         events.append(item)
-    return {
+    out = {
         **{k: row[k] for k in ("trial", "arm", "outcome", "issues", "metrics")},
         "events": events,
     }
+    if "facts" in row:
+        out["facts"] = [list(fact.values()) for fact in row["facts"]]
+        out["decisions"] = [
+            [d.get("passed"), d["reason"], d["fact"], d["reference"]]
+            for d in row["decisions"]
+        ]
+    return out
 
 
 def answer(run: dict[str, Any]) -> dict[str, Any]:
@@ -446,6 +776,9 @@ def evaluate(script: dict[str, Any], doc: dict[str, Any]) -> dict[str, Any]:
     expected = answer(oracle.run(script))
     rejects: dict[str, dict[str, Any]] = {}
     for rule in RULES:
+        if rule.startswith("R-FACT-") and rule not in oracle.tags:
+            # Its mutant acts only where the rule decides.
+            continue
         mutated = answer(Oracle(doc, rule).run(script))
         if mutated != expected:
             rejects[rule] = mutated
@@ -468,7 +801,12 @@ def sample_plan(
     }
     if rng.chance(15):
         options["max_calls"] = 2 + rng.below(4)
-    return faults, sample_checks(rng, vocab), options
+    checks = sample_checks(rng, vocab)
+    if vocab["facts"] and rng.chance(85):
+        options["facts"] = vocab["facts"]
+        decided = sample_fact_checks(rng, vocab)
+        checks = [*decided, *checks] if rng.chance(40) else decided
+    return faults, checks, options
 
 
 def forms(
@@ -476,7 +814,8 @@ def forms(
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
     """The options and contract versions a script's plans run with: a time
     script needs the clock domain and a deadline past its waits, and custom
-    handlers, the time rules and an unchanged replace are v3alpha1 only."""
+    handlers, the time rules, an unchanged replace and declared facts are
+    v3alpha1 only."""
     name = script["name"]
     if name.startswith("time-"):
         options = {
@@ -485,14 +824,20 @@ def forms(
             "deadline_ms": 300000,
         }
     v3_only = (
-        "handlers" in script or name.startswith("time-") or name == "custom-unchanged"
+        "handlers" in script
+        or name.startswith("time-")
+        or name == "custom-unchanged"
+        or "facts" in options
     )
     return options, (V3,) if v3_only else (V1, V3)
 
 
 def candidates() -> list[dict[str, Any]]:
     out = []
-    for path in sorted(SCRIPTS.glob("*.json")):
+    # The fact scripts come last: what select keeps of the others' sampled cases
+    # depends on the cases before them.
+    paths = sorted(SCRIPTS.glob("*.json"), key=lambda p: (p.stem in FACTS, p.name))
+    for path in paths:
         script = load(path)
         validate(script)
         name = script["name"]
@@ -580,7 +925,29 @@ def refutable(rule: str, mutated: dict[str, Any]) -> bool:
         )
     if rule == "R-ATTEMPT-2":
         return any(_quiet(events) for events in rows)
+    if rule in ("R-FACT-7", "R-FACT-8", "R-FACT-9"):
+        return any(_misplaced(row) for row in mutated["results"])
     return True
+
+
+def _misplaced(row: dict[str, Any]) -> bool:
+    """A fact that no run records there: anchored past the row's events, or
+    naming a call that had ended by its anchor. A call ends at its own commit or
+    unknown effect and, unless it deferred, at the next call or effect of
+    another."""
+    events = row["events"]
+    for *_, anchor, call in row.get("facts", []):
+        if anchor > len(events):
+            return True
+        if not call:
+            continue
+        deferred = any(e[:2] == ["inject", "defer"] and e[4] == call for e in events)
+        for e in events[call:anchor]:
+            if e[0] == "call" and not deferred:
+                return True
+            if e[0] in ("commit", "unknown") and (e[4] == call or not deferred):
+                return True
+    return False
 
 
 def _quiet(events: list[list[Any]]) -> bool:

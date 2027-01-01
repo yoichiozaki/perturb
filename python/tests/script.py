@@ -7,10 +7,13 @@ what the SDK did rather than what the oracle expects.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from perturb import Injected, Receipt, Session, Unchanged, phased
+from perturb import Fact, Injected, Receipt, Session, Unchanged, phased
+
+_SLOTS = ("subject", "value", "revision", "actor", "unit", "source")
 
 
 class _State:
@@ -19,12 +22,17 @@ class _State:
         self.vars: dict[str, str] = {}
         self.counters: dict[str, int] = {}
         self.pending_exposures: list[tuple[int, int]] = []
+        # The arm's session, which a custom handler is not given.
+        self.session: Session | None = None
+        self.tasks: dict[str, tuple[asyncio.Event, asyncio.Task[None]]] = {}
 
-    def reset(self) -> None:
+    def reset(self, session: Session) -> None:
         self.ledger.clear()
         self.vars.clear()
         self.counters.clear()
         self.pending_exposures.clear()
+        self.session = session
+        self.tasks.clear()
 
 
 def scenario(
@@ -63,16 +71,19 @@ def scenario(
                 "late",
                 "redeliver",
             )
-            or set(spec) - {"effect", "phase"}
+            or set(spec) - {"effect", "phase", "inside"}
             or spec.get("effect") not in ("fail", "continue")
             or spec.get("phase", "admit") not in ("admit", "dispatch", "response")
         ):
             raise ValueError("Invalid custom handler")
+        _validate_inside(spec.get("inside", []), {"observe"})
     _validate_steps(script["steps"])
     state = _State()
     for name, spec in script.get("handlers", {}).items():
 
         async def handle(context, handler_spec=spec):
+            for step in handler_spec.get("inside", []):
+                _observe(state.session, step)
             if handler_spec["effect"] == "fail":
                 return "fail"
             state.vars[context.fault.kind] = "yes"
@@ -86,7 +97,7 @@ def scenario(
             interventions[name] = handler
 
     async def body(s: Session) -> dict[str, int]:
-        state.reset()
+        state.reset(s)
         await _block(s, state, script["steps"])
         return {
             name: len(state.ledger)
@@ -101,9 +112,12 @@ def scenario(
 _SHAPES = {
     "mark": ({"mark"}, {"agent"}),
     "note": ({"note"}, {"agent"}),
-    "read": ({"read"}, {"value", "posted", "into", "agent", "unchanged"}),
-    "write": ({"write", "key", "commit"}, {"agent"}),
-    "call": ({"call"}, {"agent"}),
+    "read": ({"read"}, {"value", "posted", "into", "agent", "unchanged", "inside"}),
+    "write": ({"write", "key", "commit"}, {"agent", "inside"}),
+    "call": ({"call"}, {"agent", "inside"}),
+    "observe": ({"observe"}, {*_SLOTS, "complete", "times", "states"}),
+    "spawn": ({"spawn", "steps"}, set()),
+    "join": ({"join"}, set()),
     "set": ({"set", "to"}, set()),
     "count": ({"count"}, set()),
     "if": ({"if", "is", "then"}, {"else"}),
@@ -131,8 +145,8 @@ def _validate_steps(steps: list[dict[str, Any]]) -> None:
             and not isinstance(step["unchanged"], bool)
         ):
             raise ValueError("unchanged is boolean")
-        if kind == "write" and step["commit"] not in ("fresh", "never"):
-            raise ValueError("A write commits fresh or never")
+        if kind == "write" and step["commit"] not in ("fresh", "never", "unknown"):
+            raise ValueError("A write commits fresh, never or unknown")
         if kind == "wait" and (
             not isinstance(step["wait"], int)
             or isinstance(step["wait"], bool)
@@ -141,6 +155,22 @@ def _validate_steps(steps: list[dict[str, Any]]) -> None:
             raise ValueError("A wait needs a nonnegative integer duration")
         if kind == "expose" and step["expose"] not in ("applied", "ineffective"):
             raise ValueError("An exposure report is applied or ineffective")
+        if kind == "read" and "inside" in step and "unchanged" in step:
+            raise ValueError("An unchanged read has no inside")
+        if kind in ("read", "write", "call"):
+            tasks = set() if kind == "read" else {"spawn", "join"}
+            _validate_inside(step.get("inside", []), {"observe", *tasks})
+        elif kind == "spawn":
+            _validate_inside(step["steps"], {"observe"})
+        elif kind == "observe" and (
+            not isinstance(step["observe"], str)
+            or any(type(step.get(slot, 0)) is not int for slot in _SLOTS)
+            or type(step.get("complete", True)) is not bool
+            or type(step.get("times", 1)) is not int
+            or not 1 <= step.get("times", 1) <= 64
+            or step.get("states", "call") not in ("anchor", "call")
+        ):
+            raise ValueError(f"Invalid fact in step {step}")
         if kind == "if":
             _validate_steps(step["then"])
             _validate_steps(step.get("else", []))
@@ -152,6 +182,12 @@ def _validate_steps(steps: list[dict[str, Any]]) -> None:
                 if not body or not _starts(body[0]):
                     raise ValueError("A member starts with an operation")
                 _validate_steps(body)
+
+
+def _validate_inside(steps: list[dict[str, Any]], allowed: set[str]) -> None:
+    if any(not allowed & step.keys() for step in steps):
+        raise ValueError(f"Only {sorted(allowed)} steps can run here")
+    _validate_steps(steps)
 
 
 def _starts(step: dict[str, Any]) -> bool:
@@ -179,11 +215,13 @@ async def _step(s: Session, state: _State, step: dict[str, Any]) -> None:
     elif "read" in step:
 
         async def read() -> str:
-            if "posted" in step:
-                return "yes" if step["posted"] in state.ledger else "no"
-            return str(step["value"])
+            posted = "yes" if step.get("posted") in state.ledger else "no"
+            await _block(s, state, step.get("inside", []))
+            return posted if "posted" in step else str(step["value"])
 
         def replacement(value: str) -> str:
+            for inner in step.get("inside", []):
+                _observe(s, inner)
             if step.get("unchanged") and value == str(step.get("value")):
                 raise Unchanged()
             return value
@@ -192,7 +230,9 @@ async def _step(s: Session, state: _State, step: dict[str, Any]) -> None:
             step["read"],
             read,
             agent=agent,
-            replacement=replacement if step.get("unchanged") else None,
+            replacement=replacement
+            if step.get("unchanged") or "inside" in step
+            else None,
         )
         if "into" in step:
             state.vars[step["into"]] = result
@@ -200,18 +240,36 @@ async def _step(s: Session, state: _State, step: dict[str, Any]) -> None:
 
         async def post() -> Receipt[bool]:
             committed = False
-            if step["commit"] == "fresh":
+            if step["commit"] != "never":
                 committed = step["key"] not in state.ledger
                 state.ledger.add(step["key"])
+            await _block(s, state, step.get("inside", []))
+            if step["commit"] == "unknown":
+                return Receipt.unknown(True)
             return Receipt(True, committed)
 
         await s.write(step["write"], post, agent=agent)
     elif "call" in step:
 
         async def call() -> None:
-            return None
+            await _block(s, state, step.get("inside", []))
 
         await s.call(step["call"], call, agent=agent)
+    elif "observe" in step:
+        _observe(s, step)
+    elif "spawn" in step:
+        released = asyncio.Event()
+
+        async def work() -> None:
+            await released.wait()
+            await _block(s, state, step["steps"])
+
+        state.tasks[step["spawn"]] = released, s.spawn(work)
+    elif "join" in step:
+        if step["join"] in state.tasks:
+            release, task = state.tasks.pop(step["join"])
+            release.set()
+            await task
     elif "set" in step:
         state.vars[step["set"]] = step["to"]
     elif "count" in step:
@@ -245,6 +303,17 @@ async def _step(s: Session, state: _State, step: dict[str, Any]) -> None:
         s.expose(attempt, rule, step["expose"] == "applied")
     else:
         raise ValueError(f"Unknown step {step}")
+
+
+def _observe(s: Session, step: dict[str, Any]) -> None:
+    fact = Fact(
+        step["observe"],
+        **{slot: step[slot] for slot in _SLOTS if slot in step},
+        complete=step.get("complete", True),
+        **({step["states"]: 1} if "states" in step else {}),
+    )
+    for _ in range(step.get("times", 1)):
+        s.observe(fact)
 
 
 def _member(

@@ -25,6 +25,8 @@ interface Row {
   issues: string[];
   metrics: Json;
   events: Compact[];
+  facts?: Compact[];
+  decisions?: Compact[];
 }
 interface Record_ {
   verdict: string;
@@ -57,12 +59,26 @@ test("script rejects invalid steps before running", () => {
     { mark: "x", extra: true },
     { mark: "x", note: "y" },
     { read: "x", value: "a", posted: "b" },
-    { write: "x", key: "k", commit: "unknown" },
+    { write: "x", key: "k", commit: "maybe" },
     { wait: -1 },
     { expose: "unknown" },
     { if: "x", is: "y", then: [], else: [{ count: "x", extra: 1 }] },
     { try: [], catch: [{ unknown: "x" }] },
     { gather: [[{ call: "x", extra: 1 }]] },
+    { observe: "x", color: 1 },
+    { observe: 1 },
+    { observe: "x", subject: "1" },
+    { observe: "x", subject: true },
+    { observe: "x", complete: 1 },
+    { observe: "x", times: 0 },
+    { observe: "x", states: "subject" },
+    { gather: [[{ observe: "x" }]] },
+    { call: "x", inside: [{ mark: "y" }] },
+    { call: "x", inside: [{ observe: "y", extra: 1 }] },
+    { read: "x", value: "a", inside: [{ join: "y" }] },
+    { read: "x", value: "a", unchanged: true, inside: [] },
+    { spawn: "x" },
+    { spawn: "x", steps: [{ call: "y" }] },
   ]) {
     assert.throws(() => scenario({ name: "test", operations: {}, steps: [step], metrics: {} }));
   }
@@ -95,6 +111,20 @@ async function record(definition: Json, name: string): Promise<Json> {
   return JSON.parse(JSON.stringify(result.document())) as Json;
 }
 
+const FACT = ["role", "subject", "value", "revision", "actor", "unit", "source", "complete", "anchor", "call"];
+const DECISION = ["passed", "reason", "fact", "reference"];
+
+/** A row's facts or decisions as the values of their fields, null for the passed that an unknown decision omits. */
+function values(items: unknown, keys: readonly string[]): Compact[] {
+  return (items as Json[]).map((item) => keys.map((key) => item[key] ?? null));
+}
+
+function objects(items: readonly Compact[], keys: readonly string[]): Json[] {
+  return items.map((item) =>
+    Object.fromEntries(keys.map((key, index) => [key, item[index]]).filter(([, value]) => value !== null)),
+  );
+}
+
 function compact(document: Json): Record_ {
   const rows = (document["results"] as Json[]).map((row) => {
     const events = (row["events"] as Json[]).map((e) => {
@@ -112,6 +142,8 @@ function compact(document: Json): Record_ {
       issues: row["issues"] as string[],
       metrics: row["metrics"] as Json,
       events,
+      ...("facts" in row ? { facts: values(row["facts"], FACT) } : {}),
+      ...("decisions" in row ? { decisions: values(row["decisions"], DECISION) } : {}),
     };
   });
   return { verdict: document["verdict"] as string, results: rows };
@@ -130,7 +162,7 @@ function expand(document: Json, forged: Record_): Json {
       if (rest.length > 0 && Array.isArray(rest[rest.length - 1]) && (rest[rest.length - 1] as unknown[])[0] === "time") {
         event["time"] = (rest.pop() as unknown[])[1];
       }
-      if (v3 && (kind === "inject" || kind === "commit")) {
+      if (v3 && (kind === "inject" || kind === "commit" || kind === "unknown")) {
         event["call"] = rest[0];
         if (kind === "inject") {
           event["stop"] = rest[1];
@@ -139,7 +171,12 @@ function expand(document: Json, forged: Record_): Json {
       }
       return event;
     });
-    return { ...row, events };
+    return {
+      ...row,
+      events,
+      ...(row.facts !== undefined ? { facts: objects(row.facts, FACT) } : {}),
+      ...(row.decisions !== undefined ? { decisions: objects(row.decisions, DECISION) } : {}),
+    };
   });
   return { ...document, verdict: forged.verdict, results: rows };
 }

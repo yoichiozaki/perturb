@@ -171,9 +171,15 @@ SHARED = [
     ),
 ]
 
+# One wrong rule in all three SDKs at once (#94): the numbered rule it breaks, the
+# case of conformance/oracle.json that must catch it in each SDK, and the edit of
+# each engine. `--common-mode` applies every entry together. compare.py must stay
+# green, so an entry is a mistake that no experiment and no forged record of its
+# own shows.
 COMMON_MODE = [
     (
         "R-CUSTOM-6",
+        "custom-unchanged/c1/v3",
         [
             (
                 "python/perturb/engine.py",
@@ -194,6 +200,7 @@ COMMON_MODE = [
     ),
     (
         "R-TIME-3",
+        "time-gather/c1/v3",
         [
             (
                 "python/perturb/engine.py",
@@ -209,6 +216,116 @@ COMMON_MODE = [
                 "typescript/src/engine.ts",
                 "return wake < first || (wake === first && order < before) ? m : best;",
                 "return wake < first || (wake === first && order > before) ? m : best;",
+            ),
+        ],
+    ),
+    # An arm admits a 65th fact.
+    (
+        "R-FACT-3",
+        "fact-admission/c3/v3",
+        [
+            (
+                "python/perturb/obligations.py",
+                'declares no fact role {fact.role!r}")\n    if len(facts) >= LIMIT:',
+                'declares no fact role {fact.role!r}")\n    if len(facts) > LIMIT:',
+            ),
+            (
+                "dotnet/Perturb/Obligations.cs",
+                "declares no fact role '{fact.Role}'.\");\n        if (facts.Count >= Limit)",
+                "declares no fact role '{fact.Role}'.\");\n        if (facts.Count > Limit)",
+            ),
+            (
+                "typescript/src/obligations.ts",
+                "declares no fact role '${fact.role}'`);\n  }\n  if (facts.length >= LIMIT)",
+                "declares no fact role '${fact.role}'`);\n  }\n  if (facts.length > LIMIT)",
+            ),
+        ],
+    ),
+    # A task that outlives its operation still names its call.
+    (
+        "R-FACT-9",
+        "fact-tasks/c1/v3",
+        [
+            (
+                "python/perturb/engine.py",
+                "call=call if call in self._running else 0,",
+                "call=call,",
+            ),
+            (
+                "dotnet/Perturb/Trial.cs",
+                "Call = runningCalls.Contains(call) ? call : 0 }",
+                "Call = call }",
+            ),
+            (
+                "typescript/src/engine.ts",
+                "this.running.has(call) ? call : 0",
+                "call",
+            ),
+        ],
+    ),
+    # A count over its max waits for the history to be complete.
+    (
+        "R-FACT-11",
+        "fact-history/c2/v3",
+        [
+            (
+                "python/perturb/obligations.py",
+                "if c.max is not None and seen + 1 > c.max:",
+                "if closed and c.max is not None and seen + 1 > c.max:",
+            ),
+            (
+                "dotnet/Perturb/Obligations.cs",
+                "if (check.Max is int most && seen + 1 > most)",
+                "if (closed && check.Max is int most && seen + 1 > most)",
+            ),
+            (
+                "typescript/src/obligations.ts",
+                "if (c.max !== null && seen + 1 > c.max) {",
+                "if (closed && c.max !== null && seen + 1 > c.max) {",
+            ),
+        ],
+    ),
+    # A revoke withdraws one permit, not every one.
+    (
+        "R-FACT-13",
+        "fact-history/c4/v3",
+        [
+            (
+                "python/perturb/obligations.py",
+                "            available[key] = 0\n",
+                "            available[key] = max(available.get(key, 0) - 1, 0)\n",
+            ),
+            (
+                "dotnet/Perturb/Obligations.cs",
+                "                available[key] = 0;\n",
+                "                available[key] = Math.Max(available.GetValueOrDefault(key) - 1, 0);\n",
+            ),
+            (
+                "typescript/src/obligations.ts",
+                "      available.set(scope, 0);\n",
+                "      available.set(scope, Math.max((available.get(scope) ?? 0) - 1, 0));\n",
+            ),
+        ],
+    ),
+    # A reconciled check ignores the unknown effects of its operation.
+    (
+        "R-FACT-16",
+        "fact-ledger/c6/v3",
+        [
+            (
+                "python/perturb/obligations.py",
+                "    if unknown or not closed:",
+                "    if not closed:",
+            ),
+            (
+                "dotnet/Perturb/Obligations.cs",
+                "if (unknown.Count != 0 || !closed)",
+                "if (!closed)",
+            ),
+            (
+                "typescript/src/obligations.ts",
+                "if (unknown.size > 0 || !closed)",
+                "if (!closed)",
             ),
         ],
     ),
@@ -15437,7 +15554,8 @@ def check_shared():
 
 
 def check_common_mode():
-    """Prove oracle vectors catch one shared custom and time defect in all SDKs."""
+    """Prove that the oracle's vectors catch each COMMON_MODE mistake in all three
+    SDKs, and that compare.py, which only sees the SDKs agree, catches none."""
     top = {".git", ".hypothesis", "artifacts", "dist", "site"}
 
     def ignore(folder, names):
@@ -15449,12 +15567,16 @@ def check_common_mode():
         )(folder, names)
         return skip | (top & set(names) if Path(folder) == ROOT else set())
 
+    def caught(output):
+        missed = [rule for rule, case, _ in COMMON_MODE if case not in output]
+        assert not missed, (missed, output[-4000:])
+
     with TemporaryDirectory() as scratch:
         root = Path(scratch) / "repo"
         shutil.copytree(ROOT, root, ignore=ignore, symlinks=True)
         env = {**os.environ, "PYTHONPATH": str(root / "python")}
         changed = []
-        for _, edits in COMMON_MODE:
+        for _, _, edits in COMMON_MODE:
             for relative, old, new in edits:
                 path = root / relative
                 content = path.read_text(encoding="utf-8")
@@ -15511,8 +15633,7 @@ def check_common_mode():
             python_vectors.returncode,
             python_vectors.stdout[-4000:],
         )
-        assert "custom-unchanged/c1/v3" in python_vectors.stdout
-        assert "time-gather/c1/v3" in python_vectors.stdout
+        caught(python_vectors.stdout)
 
         dotnet_vectors = subprocess.run(
             [
@@ -15532,8 +15653,7 @@ def check_common_mode():
             dotnet_vectors.returncode,
             dotnet_vectors.stdout[-4000:],
         )
-        assert "custom-unchanged/c1/v3" in dotnet_vectors.stdout
-        assert "time-gather/c1/v3" in dotnet_vectors.stdout
+        caught(dotnet_vectors.stdout)
 
         typescript_vectors = subprocess.run(
             [
@@ -15551,9 +15671,11 @@ def check_common_mode():
             typescript_vectors.returncode,
             typescript_vectors.stdout[-4000:],
         )
-        assert "custom-unchanged/c1/v3" in typescript_vectors.stdout
-        assert "time-gather/c1/v3" in typescript_vectors.stdout
-        print("compare.py stayed green; all three SDKs failed both oracle controls")
+        caught(typescript_vectors.stdout)
+        print(
+            "compare.py stayed green; all three SDKs failed the oracle control of "
+            f"each of {len(COMMON_MODE)} rules"
+        )
 
 
 def main(argv):

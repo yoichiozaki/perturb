@@ -18,12 +18,24 @@ from perturb.model import V3
 from perturb.reporting import _read_document
 from script import scenario
 
-from conformance.oracle import validate
+from conformance.oracle import Oracle, validate
 
 ROOT = Path(__file__).resolve().parents[2]
 # generate.py --sweep points the tests at more sampled cases.
 VECTORS = Path(os.environ.get("PERTURB_ORACLE", ROOT / "conformance" / "oracle.json"))
 CASES = json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]
+FACT = (
+    "role",
+    "subject",
+    "value",
+    "revision",
+    "actor",
+    "unit",
+    "source",
+    "complete",
+    "anchor",
+    "call",
+)
 SCRIPTS = {
     script["name"]: script
     for script in (
@@ -41,12 +53,26 @@ FORGERIES = [(case, rule) for case in CASES for rule in case["forgeries"]]
         {"mark": "x", "extra": True},
         {"mark": "x", "note": "y"},
         {"read": "x", "value": "a", "posted": "b"},
-        {"write": "x", "key": "k", "commit": "unknown"},
+        {"write": "x", "key": "k", "commit": "maybe"},
         {"wait": -1},
         {"expose": "unknown"},
         {"if": "x", "is": "y", "then": [], "else": [{"count": "x", "extra": 1}]},
         {"try": [], "catch": [{"unknown": "x"}]},
         {"gather": [[{"call": "x", "extra": 1}]]},
+        {"observe": "x", "color": 1},
+        {"observe": 1},
+        {"observe": "x", "subject": "1"},
+        {"observe": "x", "subject": True},
+        {"observe": "x", "complete": 1},
+        {"observe": "x", "times": 0},
+        {"observe": "x", "states": "subject"},
+        {"gather": [[{"observe": "x"}]]},
+        {"call": "x", "inside": [{"mark": "y"}]},
+        {"call": "x", "inside": [{"observe": "y", "extra": 1}]},
+        {"read": "x", "value": "a", "inside": [{"join": "y"}]},
+        {"read": "x", "value": "a", "unchanged": True, "inside": []},
+        {"spawn": "x"},
+        {"spawn": "x", "steps": [{"call": "y"}]},
     ],
 )
 def test_script_rejects_invalid_steps_before_running(step):
@@ -85,6 +111,32 @@ def test_script_rejects_builtin_custom_handlers():
         scenario(script)
 
 
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [{"join": "x"}],
+        [{"spawn": "x", "steps": []}, {"spawn": "x", "steps": []}],
+        [{"spawn": "x", "steps": []}, {"wait": 1}, {"join": "x"}],
+    ],
+)
+def test_the_oracle_rejects_tasks_it_cannot_order(steps):
+    script = {"name": "test", "operations": {}, "steps": steps, "metrics": {}}
+    with pytest.raises(ValueError):
+        validate(script)
+
+
+def test_the_oracle_rejects_checks_it_does_not_decide():
+    definition = {
+        "apiVersion": V3,
+        "trials": 1,
+        "seed": 0,
+        "faults": [],
+        "checks": [{"kind": "agrees", "metric": "a", "reference": "b"}],
+    }
+    with pytest.raises(ValueError, match="agrees"):
+        Oracle(definition)
+
+
 def _record(definition: dict[str, Any], name: str) -> dict[str, Any]:
     script = SCRIPTS[name]
     interventions: dict[str, Any] = {}
@@ -116,12 +168,18 @@ def _compact(document: dict[str, Any]) -> dict[str, Any]:
             if e.get("gather"):
                 item.append("gather")
             events.append(item)
-        rows.append(
-            {
-                **{k: row[k] for k in ("trial", "arm", "outcome", "issues", "metrics")},
-                "events": events,
-            }
-        )
+        compact = {
+            **{k: row[k] for k in ("trial", "arm", "outcome", "issues", "metrics")},
+            "events": events,
+        }
+        if "facts" in row:
+            compact["facts"] = [[fact[k] for k in FACT] for fact in row["facts"]]
+        if "decisions" in row:
+            compact["decisions"] = [
+                [d.get("passed"), d["reason"], d["fact"], d["reference"]]
+                for d in row["decisions"]
+            ]
+        rows.append(compact)
     return {"verdict": document["verdict"], "results": rows}
 
 
@@ -144,14 +202,26 @@ def _expand(document: dict[str, Any], forged: dict[str, Any]) -> dict[str, Any]:
                 event["gather"] = True
             if rest and isinstance(rest[-1], list) and rest[-1][0] == "time":
                 event["time"] = rest.pop()[1]
-            if v3 and kind in ("inject", "commit"):
+            if v3 and kind in ("inject", "commit", "unknown"):
                 event["call"] = rest[0]
                 if kind == "inject":
                     event["stop"], event["exposure"] = rest[1], rest[2]
             events.append(event)
-        rows.append(
-            {**{k: v for k, v in row.items() if k != "events"}, "events": events}
-        )
+        expanded = {**row, "events": events}
+        if "facts" in row:
+            expanded["facts"] = [
+                dict(zip(FACT, fact, strict=True)) for fact in row["facts"]
+            ]
+            expanded["decisions"] = [
+                {
+                    **({} if passed is None else {"passed": passed}),
+                    "reason": reason,
+                    "fact": fact,
+                    "reference": reference,
+                }
+                for passed, reason, fact, reference in row["decisions"]
+            ]
+        rows.append(expanded)
     return {**document, "verdict": forged["verdict"], "results": rows}
 
 

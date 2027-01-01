@@ -6,14 +6,26 @@
  * record shows what the SDK did rather than what the oracle expects.
  */
 
-import { ExperimentStopped, Injected, Receipt, Unchanged, phased, type Intervention, type Session } from "../src/index.js";
+import {
+  ExperimentStopped,
+  Fact,
+  Injected,
+  Receipt,
+  Unchanged,
+  phased,
+  type Intervention,
+  type Session,
+} from "../src/index.js";
 
 export interface Script {
   readonly name: string;
   readonly operations: Record<string, "read" | "write" | "call">;
   readonly steps: Step[];
   readonly metrics: Record<string, { size?: "ledger"; count?: string }>;
-  readonly handlers?: Record<string, { effect: "fail" | "continue"; phase?: "admit" | "dispatch" | "response" }>;
+  readonly handlers?: Record<
+    string,
+    { effect: "fail" | "continue"; phase?: "admit" | "dispatch" | "response"; inside?: Step[] }
+  >;
 }
 
 type Step = { [key: string]: unknown };
@@ -23,12 +35,17 @@ class State {
   readonly vars = new Map<string, string>();
   readonly counters = new Map<string, number>();
   readonly pending: Array<{ attempt: number; rule: number }> = [];
+  /** The arm's session, which a custom handler is not given. */
+  session: Session | null = null;
+  readonly tasks = new Map<string, { release: () => void; work: Promise<void> }>();
 
-  reset(): void {
+  reset(session: Session): void {
     this.ledger.clear();
     this.vars.clear();
     this.counters.clear();
     this.pending.length = 0;
+    this.session = session;
+    this.tasks.clear();
   }
 }
 
@@ -57,14 +74,17 @@ export function scenario(
   for (const [name, spec] of Object.entries(script.handlers ?? {})) {
     if (
       ["fail", "timeout", "delay", "defer", "replace", "response_loss", "outage", "late", "redeliver"].includes(name) ||
-      !["fail", "continue"].includes(spec.effect)
+      !["fail", "continue"].includes(spec.effect) ||
+      Object.keys(spec).some((key) => !["effect", "phase", "inside"].includes(key))
     ) {
       throw new Error("Invalid custom handler");
     }
+    validateInside(spec.inside ?? [], ["observe"]);
   }
   const state = new State();
   for (const [name, spec] of Object.entries(script.handlers ?? {})) {
     const handler: Intervention = async (context) => {
+      for (const step of spec.inside ?? []) observe(state.session as Session, step);
       if (spec.effect === "fail") return "fail";
       state.vars.set(context.fault.kind, "yes");
       state.pending.push({ attempt: context.attempt, rule: context.rule });
@@ -74,7 +94,7 @@ export function scenario(
   }
   validateSteps(script.steps);
   return async (s) => {
-    state.reset();
+    state.reset(s);
     await block(s, state, script.steps);
     const metrics = new Map<string, number>();
     for (const [name, spec] of Object.entries(script.metrics)) {
@@ -93,12 +113,17 @@ async function block(s: Session, state: State, steps: readonly Step[]): Promise<
 
 const has = (step: Step, key: string): boolean => Object.prototype.hasOwnProperty.call(step, key);
 
+const slots = ["subject", "value", "revision", "actor", "unit", "source"] as const;
+
 const shapes: Record<string, readonly [readonly string[], readonly string[]]> = {
   mark: [["mark"], ["agent"]],
   note: [["note"], ["agent"]],
-  read: [["read"], ["value", "posted", "into", "agent", "unchanged"]],
-  write: [["write", "key", "commit"], ["agent"]],
-  call: [["call"], ["agent"]],
+  read: [["read"], ["value", "posted", "into", "agent", "unchanged", "inside"]],
+  write: [["write", "key", "commit"], ["agent", "inside"]],
+  call: [["call"], ["agent", "inside"]],
+  observe: [["observe"], [...slots, "complete", "times", "states"]],
+  spawn: [["spawn", "steps"], []],
+  join: [["join"], []],
   set: [["set", "to"], []],
   count: [["count"], []],
   if: [["if", "is", "then"], ["else"]],
@@ -132,8 +157,30 @@ function validateSteps(steps: readonly Step[]): void {
     if (kind === "wait" && (!Number.isSafeInteger(step["wait"]) || (step["wait"] as number) < 0)) {
       throw new Error("A wait needs a nonnegative integer");
     }
-    if (kind === "write" && step["commit"] !== "fresh" && step["commit"] !== "never") {
-      throw new Error("A write commits fresh or never");
+    if (kind === "write" && !["fresh", "never", "unknown"].includes(step["commit"] as string)) {
+      throw new Error("A write commits fresh, never or unknown");
+    }
+    if (kind === "read" && has(step, "inside") && has(step, "unchanged")) {
+      throw new Error("An unchanged read has no inside");
+    }
+    if (kind === "read" || kind === "write" || kind === "call") {
+      const tasks = kind === "read" ? [] : ["spawn", "join"];
+      validateInside((step["inside"] as Step[] | undefined) ?? [], ["observe", ...tasks]);
+    } else if (kind === "spawn") {
+      validateInside(step["steps"] as Step[], ["observe"]);
+    } else if (kind === "observe") {
+      const times = step["times"] ?? 1;
+      if (
+        typeof step["observe"] !== "string" ||
+        slots.some((slot) => !Number.isSafeInteger(step[slot] ?? 0)) ||
+        typeof (step["complete"] ?? true) !== "boolean" ||
+        !Number.isSafeInteger(times) ||
+        (times as number) < 1 ||
+        (times as number) > 64 ||
+        !["anchor", "call"].includes((step["states"] as string | undefined) ?? "call")
+      ) {
+        throw new Error("Invalid fact");
+      }
     }
     if (kind === "if") {
       validateSteps(step["then"] as Step[]);
@@ -150,6 +197,13 @@ function validateSteps(steps: readonly Step[]): void {
   }
 }
 
+function validateInside(steps: readonly Step[], allowed: readonly string[]): void {
+  if (steps.some((step) => !allowed.some((key) => has(step, key)))) {
+    throw new Error(`Only ${allowed.join(", ")} steps can run here`);
+  }
+  validateSteps(steps);
+}
+
 function starts(step: Step): boolean {
   if (["read", "write", "call"].some((key) => has(step, key))) return true;
   if (has(step, "wait")) return true;
@@ -157,8 +211,17 @@ function starts(step: Step): boolean {
   return body !== undefined && body.length > 0 && starts(body[0] as Step);
 }
 
+function observe(s: Session, step: Step): void {
+  const stated = Object.fromEntries([...slots, "complete"].filter((key) => has(step, key)).map((key) => [key, step[key]]));
+  const states = has(step, "states") ? { [step["states"] as string]: 1 } : {};
+  const fact = new Fact(step["observe"] as string, { ...stated, ...states });
+  for (let times = (step["times"] as number | undefined) ?? 1; times > 0; times -= 1) s.observe(fact);
+}
+
 async function perform(s: Session, state: State, step: Step): Promise<void> {
   const agent = { agent: (step["agent"] as string | undefined) ?? "agent" };
+  // The steps that an operation's action runs before it returns.
+  const inside = (): Promise<void> => block(s, state, (step["inside"] as Step[] | undefined) ?? []);
   if (has(step, "mark")) {
     s.mark(step["mark"] as string, agent);
   } else if (has(step, "note")) {
@@ -167,15 +230,17 @@ async function perform(s: Session, state: State, step: Step): Promise<void> {
     const result = await s.read(
       step["read"] as string,
       async () => {
-        if (has(step, "posted")) return state.ledger.has(step["posted"] as string) ? "yes" : "no";
-        return String(step["value"]);
+        const posted = state.ledger.has(step["posted"] as string) ? "yes" : "no";
+        await inside();
+        return has(step, "posted") ? posted : String(step["value"]);
       },
       {
         ...agent,
-        ...(step["unchanged"] === true
+        ...(step["unchanged"] === true || has(step, "inside")
           ? {
               replacement: (value: string) => {
-                if (value === String(step["value"])) throw new Unchanged();
+                for (const inner of (step["inside"] as Step[] | undefined) ?? []) observe(s, inner);
+                if (step["unchanged"] === true && value === String(step["value"])) throw new Unchanged();
                 return value;
               },
             }
@@ -188,17 +253,39 @@ async function perform(s: Session, state: State, step: Step): Promise<void> {
       step["write"] as string,
       async () => {
         let committed = false;
-        if (step["commit"] === "fresh") {
+        if (step["commit"] !== "never") {
           const key = step["key"] as string;
           committed = !state.ledger.has(key);
           state.ledger.add(key);
         }
-        return new Receipt(true, committed);
+        await inside();
+        return step["commit"] === "unknown" ? Receipt.unknown(true) : new Receipt(true, committed);
       },
       agent,
     );
   } else if (has(step, "call")) {
-    await s.call(step["call"] as string, async () => null, agent);
+    await s.call(step["call"] as string, inside, agent);
+  } else if (has(step, "observe")) {
+    observe(s, step);
+  } else if (has(step, "spawn")) {
+    let release = (): void => {};
+    const released = new Promise<void>((resolve, reject) => {
+      release = resolve;
+      // JavaScript cannot cancel a promise, so the end of the arm releases a task that nothing joined.
+      s.signal.addEventListener("abort", () => reject(s.signal.reason as Error), { once: true });
+    });
+    const work = s.spawn(async () => {
+      await released;
+      await block(s, state, step["steps"] as Step[]);
+    });
+    state.tasks.set(step["spawn"] as string, { release, work });
+  } else if (has(step, "join")) {
+    const task = state.tasks.get(step["join"] as string);
+    if (task !== undefined) {
+      state.tasks.delete(step["join"] as string);
+      task.release();
+      await task.work;
+    }
   } else if (has(step, "set")) {
     state.vars.set(step["set"] as string, step["to"] as string);
   } else if (has(step, "count")) {

@@ -1,0 +1,20 @@
+{
+  "name": "fact-history",
+  "operations": {"work": "call"},
+  "steps": [
+    {"mark": "opened"},
+    {"observe": "unit", "subject": 1},
+    {"observe": "hold", "subject": 1, "actor": 1},
+    {"observe": "unit", "subject": 2, "times": 3},
+    {"observe": "hold", "subject": 2, "actor": 1},
+    {"try": [{"call": "work"}], "catch": [{"count": "errors"}]},
+    {"observe": "recall", "subject": 2},
+    {"observe": "hold", "subject": 2, "actor": 2},
+    {"observe": "hold", "subject": 1, "actor": 1},
+    {"mark": "closed"},
+    {"observe": "ledger"},
+    {"observe": "draft", "complete": false},
+    {"observe": "remark"}
+  ],
+  "metrics": {"errors": {"count": "errors"}}
+}

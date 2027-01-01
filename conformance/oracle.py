@@ -20,9 +20,16 @@ Scripts
 - ``{"read": op, "value": label | "posted": key, "into"?: var, "agent"?}``: the
   read returns ``value``, or ``yes``/``no`` for whether ``key`` was posted; a
   ``replace`` fault returns its label instead.
-- ``{"write": op, "key": key, "commit": "fresh"|"never", "agent"?}``: ``fresh``
-  posts ``key`` and reports a commit when it was not posted before.
+- ``{"write": op, "key": key, "commit": "fresh"|"never"|"unknown", "agent"?}``:
+  ``fresh`` posts ``key`` and reports a commit when it was not posted before;
+  ``unknown`` posts it and reports that it cannot tell.
 - ``{"call": op, "agent"?}``
+- ``{"observe": role, slot?: n, ..., "complete"?: bool, "times"?: n,
+  "states"?: "anchor"|"call"}``: the host reports a fact, ``times`` times. With
+  ``states`` it also states that field, as 1, which only the runtime may.
+- ``{"spawn": name, "steps": [observe, ...]}``, ``{"join": name}``: a task that
+  waits until it is joined, then runs its steps to their end before the joiner
+  goes on. A join of a task that was never spawned does nothing.
 - ``{"set": var, "to": label}``, ``{"count": counter}``
 - ``{"if": var, "is": label, "then": [...], "else"?: [...]}``
 - ``{"try": [...], "catch": [...], "kind"?: var, "all"?: true}``: catches an
@@ -31,13 +38,19 @@ Scripts
 - ``{"gather": [[...], ...]}``: every member starts with an operation, or a try
   that starts with one, so no mark depends on timing.
 
-An operation the script does not register, or calls through another
-capability, is a host defect.
+A ``read``, ``write`` or ``call`` may state ``inside``: ``observe``, ``spawn`` and
+``join`` steps that its action runs after it read or posted and before it
+returns. Those of a read are ``observe`` steps, which the replacement of a
+replaced read runs too. A handler may state ``inside`` with ``observe`` steps,
+which it runs before it answers. An operation the script does not register, or
+calls through another capability, is a host defect, and so is a task that
+nothing joins.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,6 +59,10 @@ from typing import Any
 V1 = "perturb.dev/v1"
 V3 = "perturb.dev/v3alpha1"
 TERMINAL = ("fail", "timeout", "replace")
+SLOTS = ("subject", "value", "revision", "actor", "unit", "source")
+FACT_LIMIT = 64
+CHECKS = ("max", "min", "require", "before", "within")
+FACT_CHECKS = ("count", "permits", "reconciled")
 
 # Each rule and the wrong rule its mutant implements instead.
 RULES = {
@@ -77,6 +94,23 @@ RULES = {
     "R-TIME-3": "gather sleepers resume in member order instead of wake-up order",
     "R-TIME-4": "virtual time expires the real deadline",
     "R-TIME-5": "event timestamps are omitted or decrease",
+    "R-FACT-1": "a row that ended without a decision keeps its facts",
+    "R-FACT-2": "an anchor or a call that the host states is overwritten",
+    "R-FACT-3": "an arm admits a 65th fact",
+    "R-FACT-4": "a seal is admitted twice",
+    "R-FACT-5": "a slot that the role does not declare is not checked",
+    "R-FACT-6": "a fact follows the seal that closes its role",
+    "R-FACT-7": "a fact is anchored at the next event",
+    "R-FACT-8": "a fact names the arm's latest call, not the one it is reported in",
+    "R-FACT-9": "a task that outlives its operation still names its call",
+    "R-FACT-10": "an incomplete seal completes the history",
+    "R-FACT-11": "an excess is open until the history is complete",
+    "R-FACT-12": "a count of exactly min is short",
+    "R-FACT-13": "a revoke withdraws one permit, not every one",
+    "R-FACT-14": "a use without a permit fails while the history is open",
+    "R-FACT-15": "a fact may name a call that committed nothing",
+    "R-FACT-16": "an unknown effect leaves no decision open",
+    "R-FACT-17": "an unknown decision is no issue",
     "R-OUT-1": "before ignores its reset mark",
     "R-OUT-2": "within counts notes",
     "R-OUT-3": "max passes only below its limit",
@@ -146,6 +180,24 @@ class Definition:
             for f in doc["faults"]
         ]
         self.checks: list[dict[str, Any]] = doc["checks"]
+        self.facts = {d["role"]: d for d in doc.get("facts", [])}
+        for check in self.checks:
+            if check["kind"] not in (*CHECKS, *FACT_CHECKS):
+                raise ValueError(f"The oracle does not decide {check['kind']!r} checks")
+
+
+def _roles(c: dict[str, Any]) -> list[str]:
+    """The fact roles that a check reads, apart from its seal."""
+    if "role" in c:
+        return [c["role"]]
+    return [*c.get("grant", ()), *c.get("consume", ()), *c.get("revoke", ())]
+
+
+def _decision(
+    passed: bool | None, reason: str, fact: int = 0, reference: int = 0
+) -> dict[str, Any]:
+    stated = {} if passed is None else {"passed": passed}
+    return {**stated, "reason": reason, "fact": fact, "reference": reference}
 
 
 class _Group:
@@ -183,11 +235,11 @@ def validate(script: dict[str, Any]) -> None:
             "redeliver",
         ):
             raise ValueError(f"Cannot register built-in kind {kind!r}")
-        if set(handler) - {"effect", "phase"} or handler.get("effect") not in (
-            "fail",
-            "continue",
-        ):
+        if set(handler) - {"effect", "phase", "inside"} or handler.get(
+            "effect"
+        ) not in ("fail", "continue"):
             raise ValueError(f"Invalid handler {kind!r}")
+        _inside(handler.get("inside", []), {"observe"})
         if handler.get("phase", "admit") not in ("admit", "dispatch", "response"):
             raise ValueError(f"Invalid phase for handler {kind!r}")
     for capability in script["operations"].values():
@@ -200,14 +252,34 @@ def validate(script: dict[str, Any]) -> None:
         ):
             raise ValueError(f"Unknown metric {spec!r}")
     _steps(script["steps"], member=False)
+    steps = list(walk(script["steps"]))
+    spawned = [step["spawn"] for step in steps if "spawn" in step]
+    joined = {step["join"] for step in steps if "join" in step}
+    if len(set(spawned)) != len(spawned) or joined - set(spawned):
+        raise ValueError("Spawn each task once, and join only tasks a step spawns")
+    if spawned and any("wait" in step for step in steps):
+        raise ValueError("A script that spawns a task cannot wait on the clock")
+
+
+def walk(steps: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    for step in steps:
+        yield step
+        for key in ("then", "else", "try", "catch", "inside"):
+            if key in step:
+                yield from walk(step[key])
+        for body in step.get("gather", []):
+            yield from walk(body)
 
 
 SHAPES = {
     "mark": ({"mark"}, {"agent"}),
     "note": ({"note"}, {"agent"}),
-    "read": ({"read"}, {"value", "posted", "into", "agent", "unchanged"}),
-    "write": ({"write", "key", "commit"}, {"agent"}),
-    "call": ({"call"}, {"agent"}),
+    "read": ({"read"}, {"value", "posted", "into", "agent", "unchanged", "inside"}),
+    "write": ({"write", "key", "commit"}, {"agent", "inside"}),
+    "call": ({"call"}, {"agent", "inside"}),
+    "observe": ({"observe"}, {*SLOTS, "complete", "times", "states"}),
+    "spawn": ({"spawn", "steps"}, set()),
+    "join": ({"join"}, set()),
     "set": ({"set", "to"}, set()),
     "count": ({"count"}, set()),
     "if": ({"if", "is", "then"}, {"else"}),
@@ -239,8 +311,8 @@ def _steps(steps: list[dict[str, Any]], member: bool) -> None:
             raise ValueError(f"Unknown keys in {step}")
         if kind == "read" and ("value" in step) == ("posted" in step):
             raise ValueError("A read returns a value or whether a key was posted")
-        if kind == "write" and step["commit"] not in ("fresh", "never"):
-            raise ValueError("A write commits fresh or never")
+        if kind == "write" and step["commit"] not in ("fresh", "never", "unknown"):
+            raise ValueError("A write commits fresh, never or unknown")
         if (
             kind == "read"
             and "unchanged" in step
@@ -255,6 +327,15 @@ def _steps(steps: list[dict[str, Any]], member: bool) -> None:
             raise ValueError("A wait needs a nonnegative integer duration")
         if kind == "expose" and step["expose"] not in ("applied", "ineffective"):
             raise ValueError("An exposure report is applied or ineffective")
+        if kind == "observe":
+            _observation(step)
+        if kind == "read" and "inside" in step and "unchanged" in step:
+            raise ValueError("An unchanged replacement and its read would both report")
+        if kind in ("read", "write", "call"):
+            tasks = set() if kind == "read" else {"spawn", "join"}
+            _inside(step.get("inside", []), {"observe", *tasks})
+        elif kind == "spawn":
+            _inside(step["steps"], {"observe"})
         if kind == "if":
             _steps(step["then"], member)
             _steps(step.get("else", []), member)
@@ -268,6 +349,26 @@ def _steps(steps: list[dict[str, Any]], member: bool) -> None:
                         "A member starts with an operation or a virtual wait"
                     )
                 _steps(body, member=True)
+
+
+def _inside(steps: list[dict[str, Any]], allowed: set[str]) -> None:
+    if any(head(step) not in allowed for step in steps):
+        raise ValueError(f"Only {sorted(allowed)} steps can run here")
+    _steps(steps, member=False)
+
+
+def _observation(step: dict[str, Any]) -> None:
+    if not isinstance(step["observe"], str):
+        raise ValueError("A fact has a role")
+    for slot in SLOTS:
+        if type(step.get(slot, 0)) is not int or abs(step.get(slot, 0)) >= 2**31:
+            raise ValueError("A slot is a 32-bit integer")
+    if type(step.get("complete", True)) is not bool:
+        raise ValueError("complete is boolean")
+    if type(step.get("times", 1)) is not int or not 1 <= step.get("times", 1) <= 64:
+        raise ValueError("A step reports its fact 1 to 64 times")
+    if step.get("states", "call") not in ("anchor", "call"):
+        raise ValueError("A host can only misstate an anchor or a call")
 
 
 def _starts(step: dict[str, Any]) -> bool:
@@ -310,6 +411,12 @@ class _Arm:
         self.ledger: set[str] = set()
         self.vars: dict[str, str] = {}
         self.counters: dict[str, int] = {}
+        self.facts: list[dict[str, Any]] = []
+        self.decisions: list[dict[str, Any]] = []
+        # The calls whose operation has not returned, and the tasks that wait to
+        # be joined: their steps and the call whose operation spawned them.
+        self.running: set[int] = set()
+        self.tasks: dict[str, tuple[list[dict[str, Any]], int]] = {}
 
     def defect(self) -> Defect:
         self.failure = True
@@ -328,7 +435,7 @@ class _Arm:
             "rule": rule,
         }
         if self.d.v3:
-            if kind in ("inject", "commit"):
+            if kind in ("inject", "commit", "unknown"):
                 call = extra["call"]
                 if self.m == "R-ATTEMPT-1":
                     call = max(
@@ -437,6 +544,21 @@ class _Arm:
         if member is not None and self.d.v3:
             self.tags.add("R-ATTEMPT-3")
         self.emit("call", name, agent, gather=gathered)
+        self.running.add(call)
+        try:
+            return (yield from self.admitted(step, capability, member, call))
+        finally:
+            self.running.discard(call)
+
+    def admitted(
+        self,
+        step: dict[str, Any],
+        capability: str,
+        member: _Member | None,
+        call: int,
+    ) -> Iterator[str]:
+        name = step[capability]
+        agent = step.get("agent", "agent")
         rules = self.enter(name, agent)
         before = [j for j in rules if self.faults[j - 1].kind != "response_loss"]
         if len(before) > 1:
@@ -473,6 +595,7 @@ class _Arm:
                 self.tags.update(("R-CUSTOM-2", "R-CUSTOM-3", "R-CUSTOM-4"))
                 if handler.get("phase", "admit") == "response":
                     self.tags.add("R-CUSTOM-1")
+                self.inside(handler.get("inside", []), call)
                 if handler["effect"] == "fail":
                     self.events[-1]["stop"] = True
                     self.events[-1]["exposure"] = "applied"
@@ -502,6 +625,7 @@ class _Arm:
                         self.events[-1]["exposure"] = "ineffective"
                         continue
                 yield from self.hold(member, deferrals)
+                self.inside(step.get("inside", []), call)
                 return f.value
             elif f.kind in TERMINAL:
                 yield from self.hold(member, deferrals)
@@ -516,15 +640,21 @@ class _Arm:
                     self._advance_clock(f.ms)
         yield from self.hold(member, deferrals)
         if capability == "read":
-            if "posted" in step:
-                return "yes" if step["posted"] in self.ledger else "no"
-            return step["value"]
+            posted = "yes" if step.get("posted") in self.ledger else "no"
+            self.inside(step.get("inside", []), call)
+            return posted if "posted" in step else step["value"]
+        committed = False
+        if capability == "write" and step["commit"] != "never":
+            committed = step["commit"] == "fresh" and step["key"] not in self.ledger
+            self.ledger.add(step["key"])
+        self.inside(step.get("inside", []), call)
         if capability == "call":
             return None
-        committed = False
-        if step["commit"] == "fresh":
-            committed = step["key"] not in self.ledger
-            self.ledger.add(step["key"])
+        if step["commit"] == "unknown":
+            # A v1 record cannot say that nobody knows what a write did.
+            if not self.d.v3:
+                raise self.defect()
+            self.emit("unknown", name, agent, call=call, operation=name)
         if any(self.faults[j - 1].kind == "response_loss" for j in rules):
             self.tags.update(("R-SCHED-8", "R-SCHED-9"))
         if committed:
@@ -605,6 +735,8 @@ class _Arm:
                 self.tags.add("R-TIME-4")
                 if self.m == "R-TIME-4":
                     raise Stop
+        elif kind in ("observe", "spawn", "join"):
+            self.inside([step], 0)
         elif kind == "expose":
             self.tags.update(("R-CUSTOM-4", "R-CUSTOM-5"))
             if len(self.pending_exposures) > 1:
@@ -621,6 +753,185 @@ class _Arm:
                     self.events[wrong]["exposure"],
                     self.events[index]["exposure"],
                 )
+
+    def inside(self, steps: list[dict[str, Any]], call: int) -> None:
+        """Run the steps of code that ``call``'s operation runs, or that no
+        operation runs (0)."""
+        for step in steps:
+            kind = head(step)
+            if kind == "observe":
+                for _ in range(step.get("times", 1)):
+                    self.observe(step, call)
+            elif kind == "spawn":
+                self.tasks[step["spawn"]] = step["steps"], call
+            elif step["join"] in self.tasks:
+                self.inside(*self.tasks.pop(step["join"]))
+
+    # R-FACT-1..9: what the runtime records of a fact that a host reports from
+    # code that belongs to ``call``, or to none.
+    def observe(self, step: dict[str, Any], call: int) -> None:
+        role = step["observe"]
+        slots = {slot: step.get(slot, 0) for slot in SLOTS}
+        complete = step.get("complete", True)
+        if "states" in step:
+            self.tags.add("R-FACT-2")
+            if self.m != "R-FACT-2":
+                raise self.defect()
+        tops = {slot: 1_000_000 if slot == "value" else 255 for slot in SLOTS}
+        if not re.fullmatch("[A-Za-z][A-Za-z0-9_.-]{0,63}", role) or any(
+            not 0 <= slots[slot] <= tops[slot] for slot in SLOTS
+        ):
+            raise self.defect()
+        self.tags.add("R-FACT-1")
+        if not self.d.facts:
+            return
+        self.tags.add("R-FACT-3")
+        declared = self.d.facts.get(role)
+        most = FACT_LIMIT + (self.m == "R-FACT-3")
+        if declared is None or len(self.facts) >= most:
+            raise self.defect()
+        reported = {fact["role"] for fact in self.facts}
+        if declared.get("seal"):
+            self.tags.add("R-FACT-4")
+            if any(slots.values()) or (role in reported and self.m != "R-FACT-4"):
+                raise self.defect()
+        else:
+            self.tags.add("R-FACT-5")
+            for slot, value in slots.items():
+                if slot not in declared and self.m == "R-FACT-5":
+                    continue
+                low, high = declared.get(slot, (0, 0))
+                if not low <= value <= high:
+                    raise self.defect()
+            if not complete:
+                raise self.defect()
+            closing = {c.get("closed") for c in self.d.checks if role in _roles(c)}
+            if any(self.d.facts[other].get("seal") for other in reported):
+                self.tags.add("R-FACT-6")
+            if closing & reported and self.m != "R-FACT-6":
+                raise self.defect()
+        self.tags.add("R-FACT-7")
+        anchor = len(self.events) + (self.m == "R-FACT-7")
+        if call in self.running:
+            self.tags.add("R-FACT-8")
+            if self.m == "R-FACT-8":
+                call = max(e["seq"] for e in self.events if e["kind"] == "call")
+        else:
+            self.tags.add("R-FACT-9")
+            if self.m != "R-FACT-9":
+                call = 0
+        self.facts.append(
+            {
+                "role": role,
+                **slots,
+                "complete": complete,
+                "anchor": anchor,
+                "call": call,
+            }
+        )
+
+    # R-FACT-10: whether the history a check reads is complete, and its seal's
+    # number.
+    def history(self, c: dict[str, Any]) -> tuple[bool, int]:
+        if "closed" not in c:
+            return True, 0
+        self.tags.add("R-FACT-10")
+        for n, fact in enumerate(self.facts, 1):
+            if fact["role"] == c["closed"]:
+                return fact["complete"] or self.m == "R-FACT-10", n
+        return False, 0
+
+    def decide(self, c: dict[str, Any]) -> dict[str, Any]:
+        """The decision of a fact check, as a record states it."""
+        decision = {
+            "count": self.count,
+            "permits": self.permits,
+            "reconciled": self.reconciled,
+        }[c["kind"]](c, *self.history(c))
+        self.decisions.append(decision)
+        return decision
+
+    # R-FACT-11 and 12.
+    def count(self, c: dict[str, Any], closed: bool, seal: int) -> dict[str, Any]:
+        groups: dict[tuple[int, ...], list[int]] = {}
+        total = 0
+        for n, fact in enumerate(self.facts, 1):
+            if fact["role"] != c["role"]:
+                continue
+            total += 1
+            group = groups.setdefault(tuple(fact[s] for s in c.get("per", ())), [])
+            group.append(n)
+            if "max" in c and len(group) > c["max"]:
+                self.tags.add("R-FACT-11")
+                if self.m == "R-FACT-11" and not closed:
+                    return _decision(None, "open", seal)
+                return _decision(False, "excess", n, group[0] if group[0] != n else 0)
+        self.tags.add("R-FACT-12")
+        least = c.get("min", 0) + (self.m == "R-FACT-12" and "min" in c)
+        if not closed and ("max" in c or total < least):
+            return _decision(None, "open", seal)
+        if total < least:
+            return _decision(False, "short", seal)
+        return _decision(True, "ok")
+
+    # R-FACT-13 and 14.
+    def permits(self, c: dict[str, Any], closed: bool, seal: int) -> dict[str, Any]:
+        available: dict[tuple[int, ...], int] = {}
+        last: dict[tuple[int, ...], int] = {}
+        for n, fact in enumerate(self.facts, 1):
+            role = fact["role"]
+            if role not in _roles(c):
+                continue
+            key = tuple(fact[s] for s in c.get("scope", ()))
+            held = available.get(key, 0)
+            self.tags.add("R-FACT-13")
+            if role in c["grant"]:
+                available[key] = held + 1
+            elif role in c["consume"] and held:
+                available[key] = held - 1
+            elif role in c["consume"]:
+                self.tags.add("R-FACT-14")
+                if not closed and self.m != "R-FACT-14":
+                    return _decision(None, "open", n)
+                if key not in last:
+                    return _decision(False, "unauthorized", n)
+                before = self.facts[last[key] - 1]["role"]
+                reason = "revoked" if before in c.get("revoke", ()) else "exhausted"
+                return _decision(False, reason, n, last[key])
+            else:
+                available[key] = max(held - 1, 0) if self.m == "R-FACT-13" else 0
+            last[key] = n
+        self.tags.add("R-FACT-14")
+        return _decision(True, "ok") if closed else _decision(None, "open", seal)
+
+    # R-FACT-15 and 16.
+    def reconciled(self, c: dict[str, Any], closed: bool, seal: int) -> dict[str, Any]:
+        effects: dict[str, set[int]] = {"commit": set(), "unknown": set()}
+        for event in self.events:
+            if event["kind"] in effects and event["name"] == c["operation"]:
+                effects[event["kind"]].add(event["call"])
+        named = set()
+        for n, fact in enumerate(self.facts, 1):
+            if fact["role"] != c["role"]:
+                continue
+            self.tags.add("R-FACT-15")
+            call = fact["call"]
+            if not call:
+                return _decision(False, "unobserved", n)
+            if self.events[call - 1]["name"] != c["operation"]:
+                return _decision(False, "foreign", n)
+            if (
+                call not in effects["commit"] | effects["unknown"]
+                and self.m != "R-FACT-15"
+            ):
+                return _decision(False, "uncommitted", n)
+            named.add(call)
+        self.tags.add("R-FACT-16")
+        if closed and effects["commit"] - named:
+            return _decision(False, "unposted", seal)
+        if not closed or (effects["unknown"] and self.m != "R-FACT-16"):
+            return _decision(None, "open", seal)
+        return _decision(True, "ok")
 
     def _advance_clock(self, ms: int) -> None:
         if not self.d.timed:
@@ -727,6 +1038,9 @@ class _Arm:
         try:
             for _ in self.block(self.script["steps"], None):
                 raise AssertionError("Only a member waits for its turn")
+            if self.tasks:
+                # A host joins every task it spawned before it returns.
+                raise self.defect()
             metrics = self.metrics()
             outcome, issues = self.evaluate(metrics)
         except Stop:
@@ -749,7 +1063,7 @@ class _Arm:
                     ["infrastructure"],
                     {},
                 )
-        return {
+        row = {
             "trial": self.trial,
             "arm": "treatment" if self.treatment else "control",
             "outcome": outcome,
@@ -757,9 +1071,24 @@ class _Arm:
             "metrics": metrics,
             "events": self.events,
         }
+        if self.d.facts:
+            self.tags.add("R-FACT-1")
+            decided = outcome not in ("Aborted", "Infrastructure Error") and issues != [
+                "unhandled"
+            ]
+            kept = decided or self.m == "R-FACT-1"
+            row["facts"] = self.facts if kept else []
+            row["decisions"] = self.decisions if decided else []
+        return row
 
     def check(self, c: dict[str, Any], metrics: dict[str, int]) -> bool | None:
         kind = c["kind"]
+        if kind in FACT_CHECKS:
+            # R-FACT-17: a failed decision fails the check and an unknown one
+            # leaves it missing.
+            passed = self.decide(c).get("passed")
+            self.tags.add("R-FACT-17")
+            return True if passed is None and self.m == "R-FACT-17" else passed
         if kind in ("max", "min"):
             if c["metric"] not in metrics:
                 self.tags.add("R-OUT-4")

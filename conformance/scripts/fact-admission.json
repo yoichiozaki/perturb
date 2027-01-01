@@ -1,0 +1,29 @@
+{
+  "name": "fact-admission",
+  "operations": {"mode": "read"},
+  "steps": [
+    {"observe": "item", "subject": 1},
+    {"try": [{"read": "mode", "value": "plain", "into": "mode"}], "catch": [{"count": "errors"}]},
+    {"if": "mode", "is": "bounds", "then": [{"observe": "item", "subject": 9, "value": 1000000, "actor": 3}]},
+    {"if": "mode", "is": "anchored", "then": [{"observe": "item", "subject": 1, "states": "anchor"}]},
+    {"if": "mode", "is": "called", "then": [{"observe": "item", "subject": 1, "states": "call"}]},
+    {"if": "mode", "is": "wide", "then": [{"observe": "item", "subject": 256}]},
+    {"if": "mode", "is": "costly", "then": [{"observe": "item", "subject": 1, "value": 1000001}]},
+    {"if": "mode", "is": "unlabelled", "then": [{"observe": "two words"}]},
+    {"if": "mode", "is": "ghost", "then": [
+      {"try": [{"observe": "ghost"}], "catch": [{"mark": "refused"}], "all": true}
+    ]},
+    {"if": "mode", "is": "below", "then": [{"observe": "item"}]},
+    {"if": "mode", "is": "above", "then": [{"observe": "item", "subject": 10}]},
+    {"if": "mode", "is": "stray", "then": [{"observe": "item", "subject": 1, "unit": 1}]},
+    {"if": "mode", "is": "partial", "then": [{"observe": "item", "subject": 1, "complete": false}]},
+    {"if": "mode", "is": "full", "then": [{"observe": "item", "subject": 1, "times": 62}]},
+    {"if": "mode", "is": "over", "then": [{"observe": "item", "subject": 1, "times": 63}]},
+    {"if": "mode", "is": "slotted", "then": [{"observe": "audit", "subject": 1}]},
+    {"observe": "ledger"},
+    {"if": "mode", "is": "again", "then": [{"observe": "ledger"}]},
+    {"if": "mode", "is": "after", "then": [{"observe": "item", "subject": 1}]},
+    {"mark": "end"}
+  ],
+  "metrics": {"errors": {"count": "errors"}}
+}

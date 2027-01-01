@@ -18,13 +18,18 @@ internal sealed class Script : IScenario
         public Dictionary<string, string> Vars { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, int> Counters { get; } = new(StringComparer.Ordinal);
         public List<(int Attempt, int Rule)> Pending { get; } = [];
+        // The arm's trial, which a custom handler is not given.
+        public Trial? Trial { get; private set; }
+        public Dictionary<string, (TaskCompletionSource Release, Task Work)> Tasks { get; } = new(StringComparer.Ordinal);
 
-        public void Reset()
+        public void Reset(Trial trial)
         {
             Ledger.Clear();
             Vars.Clear();
             Counters.Clear();
             Pending.Clear();
+            Trial = trial;
+            Tasks.Clear();
         }
     }
 
@@ -48,10 +53,11 @@ internal sealed class Script : IScenario
                 if (new[] { "fail", "timeout", "delay", "defer", "replace", "response_loss", "outage", "late", "redeliver" }.Contains(name, StringComparer.Ordinal))
                     throw new ArgumentException("Cannot register a built-in handler.");
                 var spec = node!.AsObject();
-                if (spec.Any(pair => pair.Key is not ("effect" or "phase"))
+                if (spec.Any(pair => pair.Key is not ("effect" or "phase" or "inside"))
                     || (string?)spec["effect"] is not ("fail" or "continue")
                     || (string?)spec["phase"] is not (null or "admit" or "dispatch" or "response"))
                     throw new ArgumentException("Invalid custom handler.");
+                ValidateInside(spec["inside"], "observe");
             }
         ValidateSteps(script["steps"]!.AsArray());
         this.script = script;
@@ -67,6 +73,7 @@ internal sealed class Script : IScenario
             var spec = node!.AsObject();
             FaultHandler handler = (context, _) =>
             {
+                foreach (var step in spec["inside"]?.AsArray() ?? []) Observe(state.Trial!, step!.AsObject());
                 if ((string?)spec["effect"] == "fail")
                     return ValueTask.FromResult(FaultEffect.Fail);
                 state.Vars[context.Fault.Kind] = "yes";
@@ -86,13 +93,18 @@ internal sealed class Script : IScenario
         return handlers;
     }
 
+    private static readonly string[] Slots = ["subject", "value", "revision", "actor", "unit", "source"];
+
     private static readonly Dictionary<string, (string[] Required, string[] Optional)> Shapes = new(StringComparer.Ordinal)
     {
         ["mark"] = (["mark"], ["agent"]),
         ["note"] = (["note"], ["agent"]),
-        ["read"] = (["read"], ["value", "posted", "into", "agent", "unchanged"]),
-        ["write"] = (["write", "key", "commit"], ["agent"]),
-        ["call"] = (["call"], ["agent"]),
+        ["read"] = (["read"], ["value", "posted", "into", "agent", "unchanged", "inside"]),
+        ["write"] = (["write", "key", "commit"], ["agent", "inside"]),
+        ["call"] = (["call"], ["agent", "inside"]),
+        ["observe"] = (["observe"], [.. Slots, "complete", "times", "states"]),
+        ["spawn"] = (["spawn", "steps"], []),
+        ["join"] = (["join"], []),
         ["set"] = (["set", "to"], []),
         ["count"] = (["count"], []),
         ["if"] = (["if", "is", "then"], ["else"]),
@@ -116,14 +128,24 @@ internal sealed class Script : IScenario
                 throw new ArgumentException("Invalid step fields.");
             if (kind == "read" && step.ContainsKey("value") == step.ContainsKey("posted"))
                 throw new ArgumentException("A read requires exactly one of value and posted.");
-            if (kind == "write" && (string?)step["commit"] is not ("fresh" or "never"))
-                throw new ArgumentException("A write commits fresh or never.");
+            if (kind == "write" && (string?)step["commit"] is not ("fresh" or "never" or "unknown"))
+                throw new ArgumentException("A write commits fresh, never or unknown.");
             if (kind == "read" && step["unchanged"] is { } unchanged && (bool?)unchanged is null)
                 throw new ArgumentException("unchanged is boolean.");
             if (kind == "wait" && ((int?)step["wait"] is not { } ms || ms < 0))
                 throw new ArgumentException("A wait needs a nonnegative duration.");
             if (kind == "expose" && (string?)step["expose"] is not ("applied" or "ineffective"))
                 throw new ArgumentException("An exposure report is applied or ineffective.");
+            if (kind == "read" && step.ContainsKey("inside") && step.ContainsKey("unchanged"))
+                throw new ArgumentException("An unchanged read has no inside.");
+            if (kind == "read") ValidateInside(step["inside"], "observe");
+            else if (kind is "write" or "call") ValidateInside(step["inside"], "observe", "spawn", "join");
+            else if (kind == "spawn") ValidateInside(step["steps"], "observe");
+            else if (kind == "observe" && (!Is<string>(step["observe"]) || Slots.Any(slot => step.ContainsKey(slot) && !Is<int>(step[slot]))
+                || step.ContainsKey("complete") && !Is<bool>(step["complete"])
+                || step.ContainsKey("times") && !(Is<int>(step["times"]) && (int)step["times"]! is >= 1 and <= 64)
+                || step.ContainsKey("states") && !(Is<string>(step["states"]) && (string)step["states"]! is "anchor" or "call")))
+                throw new ArgumentException("Invalid fact.");
             if (kind == "if")
             {
                 ValidateSteps(step["then"]!.AsArray());
@@ -145,6 +167,16 @@ internal sealed class Script : IScenario
         }
     }
 
+    private static bool Is<T>(JsonNode? node) => node is JsonValue value && value.TryGetValue(out T? _);
+
+    private static void ValidateInside(JsonNode? steps, params string[] allowed)
+    {
+        if (steps is null) return;
+        if (steps.AsArray().Any(step => !allowed.Any(step!.AsObject().ContainsKey)))
+            throw new ArgumentException($"Only {string.Join(", ", allowed)} steps can run here.");
+        ValidateSteps(steps.AsArray());
+    }
+
     private static bool Starts(JsonObject step)
     {
         if (step.ContainsKey("read") || step.ContainsKey("write") || step.ContainsKey("call")) return true;
@@ -163,7 +195,7 @@ internal sealed class Script : IScenario
 
     public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
     {
-        state.Reset();
+        state.Reset(trial);
         await BlockAsync(trial, state, script["steps"]!.AsArray(), cancellationToken);
         var metrics = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var (name, spec) in script["metrics"]!.AsObject())
@@ -176,6 +208,19 @@ internal sealed class Script : IScenario
         foreach (var step in steps) await StepAsync(trial, state, step!.AsObject(), cancellationToken);
     }
 
+    // The steps that an operation's action runs before it returns.
+    private static Task InsideAsync(Trial trial, State state, JsonObject step, CancellationToken cancellationToken) =>
+        BlockAsync(trial, state, step["inside"]?.AsArray() ?? [], cancellationToken);
+
+    private static void Observe(Trial trial, JsonObject step)
+    {
+        int Slot(string name) => (int?)step[name] ?? 0;
+        var states = (string?)step["states"];
+        var fact = new Fact((string)step["observe"]!, Slot("subject"), Slot("value"), Slot("revision"), Slot("actor"),
+            Slot("unit"), Slot("source"), (bool?)step["complete"] ?? true, states == "anchor" ? 1 : 0, states == "call" ? 1 : 0);
+        for (int times = (int?)step["times"] ?? 1; times > 0; times--) trial.Observe(fact);
+    }
+
     private static async Task StepAsync(Trial trial, State state, JsonObject step, CancellationToken cancellationToken)
     {
         string agent = (string?)step["agent"] ?? "agent";
@@ -183,24 +228,58 @@ internal sealed class Script : IScenario
         else if (step["note"] is { } note) trial.Note((string)note!, agent);
         else if (step["read"] is { } read)
         {
-            var action = new Func<CancellationToken, Task<string>>(_ => Task.FromResult(step["posted"] is { } key
-                ? state.Ledger.Contains((string)key!) ? "yes" : "no"
-                : (string)step["value"]!));
-            var result = step["unchanged"] is { } same && (bool)same
+            var action = new Func<CancellationToken, Task<string>>(async token =>
+            {
+                string answer = step["posted"] is { } key
+                    ? state.Ledger.Contains((string)key!) ? "yes" : "no"
+                    : (string)step["value"]!;
+                await InsideAsync(trial, state, step, token);
+                return answer;
+            });
+            bool unchanged = (bool?)step["unchanged"] == true;
+            var result = unchanged || step["inside"] is not null
                 ? await trial.ReadAsync((string)read!, action, value =>
-                    value == (string)step["value"]! ? throw new UnchangedException() : value, agent)
+                {
+                    foreach (var inner in step["inside"]?.AsArray() ?? []) Observe(trial, inner!.AsObject());
+                    return unchanged && value == (string)step["value"]! ? throw new UnchangedException() : value;
+                }, agent)
                 : await trial.ReadAsync((string)read!, action, agent);
             if (step["into"] is { } into) state.Vars[(string)into!] = result;
         }
         else if (step["write"] is { } write)
         {
-            await trial.WriteAsync((string)write!, _ =>
+            await trial.WriteAsync((string)write!, async token =>
             {
-                bool committed = (string)step["commit"]! == "fresh" && state.Ledger.Add((string)step["key"]!);
-                return Task.FromResult(new Receipt<bool>(true, committed));
+                string commit = (string)step["commit"]!;
+                bool committed = commit != "never" && state.Ledger.Add((string)step["key"]!);
+                await InsideAsync(trial, state, step, token);
+                return commit == "unknown" ? Receipt<bool>.Unknown(true) : new Receipt<bool>(true, committed);
             }, agent);
         }
-        else if (step["call"] is { } call) await trial.CallAsync((string)call!, _ => Task.FromResult(true), agent);
+        else if (step["call"] is { } call)
+            await trial.CallAsync((string)call!, async token =>
+            {
+                await InsideAsync(trial, state, step, token);
+                return true;
+            }, agent);
+        else if (step["observe"] is not null) Observe(trial, step);
+        else if (step["spawn"] is { } spawned)
+        {
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            state.Tasks.Add((string)spawned!, (release, trial.Fork(async token =>
+            {
+                await release.Task.WaitAsync(token);
+                await BlockAsync(trial, state, step["steps"]!.AsArray(), token);
+            })));
+        }
+        else if (step["join"] is { } joined)
+        {
+            if (state.Tasks.Remove((string)joined!, out var task))
+            {
+                task.Release.SetResult();
+                await task.Work;
+            }
+        }
         else if (step["set"] is { } set) state.Vars[(string)set!] = (string)step["to"]!;
         else if (step["count"] is { } count)
             state.Counters[(string)count!] = state.Counters.GetValueOrDefault((string)count!) + 1;

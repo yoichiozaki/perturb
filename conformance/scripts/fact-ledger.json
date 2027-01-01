@@ -1,0 +1,37 @@
+{
+  "name": "fact-ledger",
+  "operations": {"lookup": "read", "refund": "write", "log": "write", "script": "call"},
+  "handlers": {"crash": {"effect": "fail", "inside": [{"observe": "refund", "subject": 1, "value": 3500}]}},
+  "steps": [
+    {"try": [
+      {"read": "lookup", "value": "eligible", "into": "decision", "inside": [{"observe": "answer"}]}
+    ], "catch": [{"set": "decision", "to": "handoff"}]},
+    {"if": "decision", "is": "eligible", "then": [
+      {"try": [
+        {"write": "refund", "key": "order-1", "commit": "fresh", "inside": [{"observe": "refund", "subject": 1, "value": 3500}]}
+      ], "catch": [], "kind": "signal"}
+    ]},
+    {"if": "decision", "is": "double", "then": [
+      {"write": "refund", "key": "order-1", "commit": "fresh", "inside": [{"observe": "refund", "subject": 1, "value": 3500, "times": 2}]}
+    ]},
+    {"if": "decision", "is": "silent", "then": [{"write": "refund", "key": "order-1", "commit": "fresh"}]},
+    {"if": "decision", "is": "unsure", "then": [
+      {"write": "refund", "key": "order-1", "commit": "unknown", "inside": [{"observe": "refund", "subject": 1, "value": 3500}]}
+    ]},
+    {"if": "decision", "is": "mixed", "then": [
+      {"write": "refund", "key": "order-1", "commit": "unknown"},
+      {"write": "refund", "key": "order-2", "commit": "fresh"}
+    ]},
+    {"if": "signal", "is": "fail", "then": [
+      {"call": "script", "inside": [{"observe": "refund", "subject": 1, "value": 3500}]}
+    ]},
+    {"if": "signal", "is": "timeout", "then": [{"observe": "refund", "subject": 1, "value": 3500}]},
+    {"if": "signal", "is": "response_loss", "then": [
+      {"write": "refund", "key": "order-1", "commit": "fresh", "inside": [{"observe": "refund", "subject": 1, "value": 3500}]}
+    ]},
+    {"write": "log", "key": "entry", "commit": "fresh"},
+    {"mark": "done"},
+    {"observe": "ledger"}
+  ],
+  "metrics": {"posted": {"size": "ledger"}}
+}

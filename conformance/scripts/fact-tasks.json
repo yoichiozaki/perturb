@@ -1,0 +1,21 @@
+{
+  "name": "fact-tasks",
+  "operations": {"post": "write", "work": "call"},
+  "steps": [
+    {"spawn": "outside", "steps": [{"observe": "seen", "actor": 1}]},
+    {"try": [
+      {"write": "post", "key": "a", "commit": "fresh", "inside": [
+        {"spawn": "early", "steps": [{"observe": "seen", "actor": 2}]},
+        {"spawn": "late", "steps": [{"observe": "seen", "actor": 3}]},
+        {"spawn": "later", "steps": [{"observe": "seen", "actor": 4}]},
+        {"join": "early"}
+      ]}
+    ], "catch": [{"count": "lost"}]},
+    {"join": "late"},
+    {"call": "work", "inside": [{"join": "later"}, {"observe": "seen", "actor": 5}]},
+    {"join": "outside"},
+    {"observe": "ledger"},
+    {"mark": "done"}
+  ],
+  "metrics": {"lost": {"count": "lost"}}
+}
