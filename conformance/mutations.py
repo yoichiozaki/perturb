@@ -3571,10 +3571,12 @@ def check():
                 )
 
             def verify_search(*options):
+                # A stop that a running candidate saw once must still stop the
+                # search; its test runs serially too, so "parallel" misses it.
                 return verify(
                     *options,
                     "-k",
-                    "parallel",
+                    "parallel or stop_seen_once",
                     selected=[
                         str(ROOT / "python/tests/test_explore.py"),
                         str(ROOT / "python/tests/test_harness.py"),
