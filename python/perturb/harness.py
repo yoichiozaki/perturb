@@ -43,10 +43,18 @@ from .engine import (
     Trial,
     Verdict,
     _cause,
+    registrations,
 )
 from .engine import run as _run
-from .exploration import MAX_BUDGET, MAX_DEPTH, Exploration, _bounded
-from .exploration import explore as _explore
+from .exploration import (
+    MAX_BUDGET,
+    MAX_DEPTH,
+    MAX_PARALLEL,
+    Exploration,
+    _bounded,
+    _explore,
+    validate_resume,
+)
 from .model import (
     V3,
     Capability,
@@ -55,9 +63,10 @@ from .model import (
     Fault,
     _read_definition,
     check_manifest,
+    fingerprint,
     label,
 )
-from .reporting import claim, report, report_exploration
+from .reporting import claim, read_exploration, report, report_exploration
 
 E = TypeVar("E")
 A = TypeVar("A")
@@ -79,6 +88,10 @@ _ANSWER = "The request gets an answer"
 _ANSWER_CHECK = Check("require", event=_ANSWERED)
 # How many of a failing control's last steps a summary shows.
 _LAST_STEPS = 8
+# The manifest entries that bind a search to what it ran: the fingerprints of
+# the workload the host states and of the prompt. Only the harness writes them.
+_WORKLOAD = "harness.workload"
+_PROMPT = "harness.prompt"
 _LABEL = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")
 # Names Windows keeps for devices, with or without an extension: no folder of a
 # case can have one.
@@ -869,6 +882,7 @@ class Harness(Generic[E, A]):
         deadline_ms: int = 300_000,
         answers: bool = True,
         manifest: Mapping[str, str] | None = None,
+        workload: str | None = None,
     ) -> None:
         self.name = label(name)
         self.framework = framework
@@ -886,7 +900,12 @@ class Harness(Generic[E, A]):
         self.deadline_ms = deadline_ms
         self.answers = answers
         # Refused here, before any arm, as a run refuses it.
-        self.manifest = dict(check_manifest(manifest or {}))
+        self.manifest = _labels(manifest or {})
+        if workload is not None and (
+            not isinstance(workload, str) or not workload.strip()
+        ):
+            raise ValueError("A workload is a text that names what is tested")
+        self._workload = None if workload is None else fingerprint(workload)
         self.rules: list[Rule] = []
         # Each limited operation and the most calls an arm may make of it.
         self.limits: dict[str, int] = {}
@@ -1151,6 +1170,8 @@ class Harness(Generic[E, A]):
         *,
         budget: int = 256,
         depth: int = 2,
+        parallel: int = 1,
+        resume: str | Path | None = None,
         trials: int | None = None,
         variant: str = "custom",
         cases: Iterable[str] | None = None,
@@ -1179,7 +1200,15 @@ class Harness(Generic[E, A]):
         not yet started ends without its control. ``manifest`` adds labels to
         the harness's for this search. ``progress`` is called with the name of
         the case (the harness's name for a prompt) and the number of
-        candidates recorded after each one."""
+        candidates recorded after each one.
+
+        With ``parallel`` above one, a factory that returns the environment or
+        agent of another arm, or one whose identity cannot be followed, raises
+        :class:`HarnessError`, and there is no search. ``resume`` continues the
+        saved search of one prompt or case; a complete one gives its own result
+        again without running the agent. It needs the harness's ``workload``
+        (:func:`attach`); the workload, the prompt and every manifest entry of
+        the host must be those of the saved search."""
         capabilities = await self.capabilities()
         operations = capabilities.operations
         if not operations:
@@ -1189,8 +1218,15 @@ class Harness(Generic[E, A]):
             )
         depth = _bounded("depth", depth, MAX_DEPTH)
         budget = _bounded("budget", budget, MAX_BUDGET)
+        parallel = _bounded("parallel", parallel, MAX_PARALLEL)
+        if parallel > 1:
+            async with self._open() as environment:
+                try:
+                    self._fresh(environment, "env")
+                except HarnessError as error:
+                    raise _shared("environment", error) from None
         variant = label(variant)
-        labels = dict(check_manifest({**self.manifest, **(manifest or {})}))
+        labels = _labels({**self.manifest, **(manifest or {})})
         if prompt is None and not self.cases:
             raise ValueError(
                 "Give a prompt, or state a case with case(name, prompt) first"
@@ -1207,6 +1243,17 @@ class Harness(Generic[E, A]):
                     f"The harness states no case {unknown[0]!r}; its cases are "
                     f"{', '.join(self.cases)}"
                 )
+        if (
+            resume is not None
+            and prompt is None
+            and len(chosen if chosen is not None else self.cases) != 1
+        ):
+            raise ValueError("Resume requires exactly one harness case")
+        if resume is not None and self._workload is None:
+            raise ValueError(
+                "Resume needs the harness's workload: a text, given to attach, "
+                "that names what is tested, such as the agent's commit and variant"
+            )
         if minutes is not None and not (
             isinstance(minutes, int | float)
             and not isinstance(minutes, bool)
@@ -1229,21 +1276,48 @@ class Harness(Generic[E, A]):
 
         async def search(name: str, request: str, case: str | None) -> Search:
             plan = self._plan(faults, trials, name)
-            found = await _explore(
+            identity = self._identity(labels, request)
+            # The factories that broke isolation in this search: a parallel one
+            # stops at the first and gives no result.
+            broken: list[tuple[str, HarnessError]] = []
+            saved = None if resume is None else read_exploration(Path(resume))
+            if saved is not None:
+                _continues(saved, identity)
+                validate_resume(
+                    plan,
+                    target=self.name,
+                    variant=variant,
+                    registered=registrations(operations, self._interventions or None),
+                    depth=depth,
+                    budget=budget,
+                    alone=tuple(sorted(capabilities.seams)),
+                    resume=saved,
+                )
+            exploring = _explore(
                 plan,
-                self._scenario(request),
+                self._scenario(request, broken),
                 target=self.name,
                 operations=operations,
                 variant=variant,
                 depth=depth,
                 budget=budget,
-                stop=stopped,
+                parallel=parallel,
+                _resume=saved,
+                stop=lambda: stopped() or (parallel > 1 and bool(broken)),
                 evaluators=self._evaluators(plan),
                 interventions=self._interventions or None,
-                manifest=labels,
+                manifest=identity,
                 alone=sorted(capabilities.seams),
                 progress=None if progress is None else lambda ran: progress(name, ran),
             )
+            try:
+                found = await exploring
+            except Exception:
+                if parallel > 1 and broken:
+                    raise _shared(*broken[0]) from None
+                raise
+            if parallel > 1 and broken:
+                raise _shared(*broken[0])
             return Search(self, found, case=case, stopped=stopped())
 
         if prompt is not None:
@@ -1253,6 +1327,15 @@ class Harness(Generic[E, A]):
             if chosen is None or name in chosen:
                 searches[name] = await search(name, request, name)
         return Search(self, cases=searches)
+
+    def _identity(self, labels: Mapping[str, str], prompt: str) -> dict[str, str]:
+        """The labels a search records: with a workload, also the fingerprints
+        that let the record be continued."""
+        if self._workload is None:
+            return dict(labels)
+        return check_manifest(
+            {**labels, _WORKLOAD: self._workload, _PROMPT: fingerprint(prompt)}
+        )
 
     def _plan(
         self, faults: tuple[Fault, ...], trials: int | None, name: str | None = None
@@ -1368,13 +1451,23 @@ class Harness(Generic[E, A]):
             manifest=self.manifest,
         )
 
-    def _scenario(self, prompt: str) -> Callable[[Session], Awaitable[dict[str, int]]]:
+    def _scenario(
+        self, prompt: str, broken: list[tuple[str, HarnessError]] | None = None
+    ) -> Callable[[Session], Awaitable[dict[str, int]]]:
+        def fresh(value: object, what: str, factory: str) -> None:
+            try:
+                self._fresh(value, what)
+            except HarnessError as error:
+                if broken is not None:
+                    broken.append((factory, error))
+                raise
+
         async def scenario(session: Session) -> dict[str, int]:
             async with self._open() as environment:
-                self._fresh(environment, "env")
+                fresh(environment, "env", "environment")
                 wiring = Wiring[E](self, environment, session)
                 agent = await _value(self._agent(environment, wiring))
-                self._fresh(agent, "agent")
+                fresh(agent, "agent", "agent")
                 if self._instrument is not None:
                     self._instrument(agent, wiring)
                 try:
@@ -1485,6 +1578,7 @@ def attach(
     deadline_ms: int = 300_000,
     answers: bool = True,
     manifest: Mapping[str, str] | None = None,
+    workload: str | None = None,
 ) -> Harness[E, A]:
     """Attach Perturb to an existing agent.
 
@@ -1504,7 +1598,16 @@ def attach(
     request gets an answer": ``send`` returns rather than raises; turn it off
     for a handler that may raise by design. ``manifest`` labels what was
     tested, such as the model or the agent's commit, in every record the
-    harness writes (``perturb.*`` keys are the runtime's)."""
+    harness writes (``perturb.*`` keys are the runtime's).
+
+    ``workload`` lets a saved search be resumed. It names everything that
+    decides what an arm does and how it is judged: the agent's code and variant,
+    its model and settings, tools, starting data, measures and custom faults.
+    Change it whenever one of them changes. Perturb cannot inspect closures or
+    remote services, so it trusts this text and only compares it: two agents
+    given one workload are taken for the same. Searches record its fingerprint
+    and the prompt's, never the texts; a guess at a short text can be confirmed
+    against its fingerprint."""
     return Harness(
         agent,
         environment=environment,
@@ -1522,7 +1625,36 @@ def attach(
         deadline_ms=deadline_ms,
         answers=answers,
         manifest=manifest,
+        workload=workload,
     )
+
+
+def _labels(entries: Mapping[str, str]) -> dict[str, str]:
+    checked = check_manifest(entries)
+    for entry in (_WORKLOAD, _PROMPT):
+        if entry in checked:
+            raise ValueError(f"The harness writes the manifest entry {entry!r} itself")
+    return checked
+
+
+def _continues(saved: Exploration, identity: Mapping[str, str]) -> None:
+    """Refuse a saved search whose arms ran something else: its verdict would say
+    nothing about this agent. A refusal names entries, never their values."""
+    if saved.manifest.get("perturb.sdk") != "python":
+        raise ValueError("Resume needs an exploration of this SDK's harness")
+    before = {k: v for k, v in saved.manifest.items() if not k.startswith("perturb.")}
+    differing = sorted(
+        k for k in before.keys() | identity.keys() if before.get(k) != identity.get(k)
+    )
+    if differing:
+        raise ValueError(
+            "Resume needs the workload, prompt and manifest of the saved "
+            f"exploration; these entries differ: {', '.join(differing)}"
+        )
+
+
+def _shared(factory: str, error: HarnessError) -> HarnessError:
+    return HarnessError(f"Parallel search requires a fresh {factory} instance: {error}")
 
 
 async def _value(value: object) -> Any:

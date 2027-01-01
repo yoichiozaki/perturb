@@ -1,3 +1,8 @@
+import type { Scenario } from "./engine.js";
+import { exploreVerified, type Exploration, type ExploreOptions } from "./exploration.js";
+import type { Experiment } from "./model.js";
+import { readExploration } from "./reader.js";
+
 export {
   Clock,
   Event,
@@ -55,7 +60,6 @@ export {
   SearchedCall,
   Treatments,
   VariedCall,
-  explore,
   type CandidateVerdict,
   type ExploreOptions,
 } from "./exploration.js";
@@ -134,3 +138,14 @@ export {
 export { builtin } from "./targets.js";
 // Registers the semantic profiles (ADR 0028) when the package loads.
 import "./semantics.js";
+
+/** Explore a design, optionally continuing a search read and verified from PATH. */
+export async function explore(
+  plan: Experiment,
+  scenario: Scenario,
+  options: ExploreOptions,
+): Promise<Exploration> {
+  const { resume: path, ...settings } = options;
+  const resume = path === undefined ? undefined : readExploration(path);
+  return exploreVerified(plan, scenario, { ...settings, ...(resume !== undefined ? { resume } : {}) });
+}

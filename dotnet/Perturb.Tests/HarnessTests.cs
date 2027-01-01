@@ -196,7 +196,7 @@ public sealed class HarnessTests
         IReadOnlyCollection<string>? calls = null, string name = "shop", bool goal = true, bool grouped = false,
         bool crashing = false, bool answers = true, bool boolean = false,
         IReadOnlyDictionary<string, string>? manifest = null, string? billing = null, bool slow = false,
-        bool raising = false)
+        bool raising = false, string? workload = null)
     {
         Clerk Agent(Shop env, Wiring<Shop> wiring)
         {
@@ -229,6 +229,7 @@ public sealed class HarnessTests
             Calls = calls ?? [],
             Answers = answers,
             Manifest = manifest,
+            Workload = workload,
         });
         if (boolean) harness.Invariant(Charged, env => env.Charges.Count <= 1);
         else harness.Invariant(Charged, env => env.Charges.Count, atMost: 1);
@@ -436,9 +437,9 @@ public sealed class HarnessTests
     }
 
     internal static Harness<Shop, Clerk> Cased(bool retries = true, bool slow = false,
-        IReadOnlyDictionary<string, string>? manifest = null, bool raising = false)
+        IReadOnlyDictionary<string, string>? manifest = null, bool raising = false, string? workload = null)
     {
-        var harness = Build(retries, slow: slow, manifest: manifest, raising: raising);
+        var harness = Build(retries, slow: slow, manifest: manifest, raising: raising, workload: workload);
         harness.Case("charge", "Charge order o-1");
         harness.Case("again", "Charge order o-1 again");
         return harness;
@@ -876,6 +877,219 @@ public sealed class HarnessTests
         Assert.Equal("Infrastructure Error", row.Outcome);
         Assert.Contains("returned the agent of an earlier arm", row.Error!.Message);
     }
+
+    [Fact]
+    public async Task ParallelSearchRefusesAReusedEnvironmentBeforeRunningCandidates()
+    {
+        var reused = new Shop();
+        var harness = Harness.Attach<Shop, Clerk>(
+            (env, wiring) => new Clerk(Toolbox(env, wiring), retries: false), () => reused, Send,
+            new HarnessOptions<Shop> { Reads = ["lookup"], Commits = Probe });
+        harness.Invariant(Charged, env => env.Charges.Count, atMost: 1);
+        await harness.CapabilitiesAsync();
+        int requests = Volatile.Read(ref sent);
+
+        var error = await Assert.ThrowsAsync<HarnessException>(() =>
+            harness.ExploreAsync("o-1", parallel: 2));
+
+        Assert.Contains("Parallel search requires a fresh environment instance", error.Message);
+        Assert.Equal(requests, Volatile.Read(ref sent));
+    }
+
+    private static Harness<Shop, Clerk> Pooling(string what, int fresh)
+    {
+        int environments = fresh, agents = fresh;
+        var gate = new Lock();
+        Shop? shop = null;
+        Clerk? clerk = null;
+        var harness = Harness.Attach<Shop, Clerk>(
+            (env, wiring) =>
+            {
+                lock (gate)
+                    return what != "agent" || agents-- > 0 ? new Clerk(Toolbox(env, wiring), retries: false)
+                        : clerk ??= new Clerk(Toolbox(env, wiring), retries: false);
+            },
+            () =>
+            {
+                lock (gate)
+                    return what != "environment" || environments-- > 0 ? new Shop() : shop ??= new Shop();
+            }, Send, new HarnessOptions<Shop> { Name = "shop", Reads = ["lookup"], Commits = Probe });
+        harness.Invariant(Charged, env => env.Charges.Count, atMost: 1);
+        return harness;
+    }
+
+    [Theory]
+    [InlineData("environment", 2)]
+    [InlineData("environment", 3)]
+    [InlineData("environment", 4)]
+    [InlineData("agent", 2)]
+    [InlineData("agent", 3)]
+    [InlineData("agent", 4)]
+    public async Task AParallelSearchIsRefusedWhenAnArmReusesAnInstance(string what, int fresh)
+    {
+        // Discovery and the probe pass, and a later arm meets the shared object.
+        var error = await Assert.ThrowsAsync<HarnessException>(() =>
+            Pooling(what, fresh).ExploreAsync("o-1", parallel: 4));
+        Assert.Contains($"requires a fresh {what} instance", error.Message);
+        Assert.Contains($"returned the {what} of an earlier arm", error.Message);
+    }
+
+    [Fact]
+    public async Task ASerialSearchRecordsAReusedEnvironmentAsIncomplete() =>
+        Assert.Equal("incomplete", (await Pooling("environment", 3).ExploreAsync("o-1")).Verdict);
+
+    [Fact]
+    public async Task AParallelSearchWithFreshInstancesEqualsASerialOne() =>
+        Assert.Equal((await Build().ExploreAsync("o-1")).Exploration!.ToJson(),
+            (await Build().ExploreAsync("o-1", parallel: 4)).Exploration!.ToJson());
+
+    private const string Order = "Charge order o-1";
+
+    private static readonly IReadOnlyDictionary<string, string> Model =
+        new Dictionary<string, string> { ["model"] = "scripted" };
+
+    private static async Task<string> CutAsync(string folder, string? workload = "agent-1", int budget = 2)
+    {
+        var harness = Build(manifest: Model, workload: workload);
+        (await harness.ExploreAsync(Order, budget)).Write(folder);
+        return Path.Combine(folder, "explore.json");
+    }
+
+    private static async Task<string> RefusedAsync(string saved, string? workload = "agent-1",
+        IReadOnlyDictionary<string, string>? manifest = null, string prompt = Order, bool retries = true)
+    {
+        int before = Volatile.Read(ref sent);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+            Build(retries, manifest: manifest ?? Model, workload: workload).ExploreAsync(prompt, resume: saved));
+        Assert.Equal(before, Volatile.Read(ref sent));
+        return error.Message;
+    }
+
+    [Fact]
+    public async Task ACutResumesWithTheSameWorkloadAndPrompt()
+    {
+        string folder = Folder();
+        try
+        {
+            string saved = await CutAsync(folder);
+            string text = await File.ReadAllTextAsync(saved);
+            Assert.DoesNotContain("Charge order", text);
+            Assert.DoesNotContain("agent-1", text);
+            int start = Volatile.Read(ref sent);
+            var resumed = await Build(manifest: Model, workload: "agent-1").ExploreAsync(Order, resume: saved);
+            int resumedArms = Volatile.Read(ref sent) - start;
+            var whole = await Build(manifest: Model, workload: "agent-1").ExploreAsync(Order);
+            int wholeArms = Volatile.Read(ref sent) - start - resumedArms;
+            Assert.True(resumed.Complete);
+            Assert.Equal(whole.Exploration!.ToJson(), resumed.Exploration!.ToJson());
+            // The saved arms did not run again, and the others did.
+            Assert.InRange(resumedArms, 1, wholeArms - 1);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, "agent-1", "scripted", "Charge order o-2", "harness.prompt")]
+    // The naive and the fixed agent share a plan, a variant and a prompt.
+    [InlineData(false, "agent-2", "scripted", Order, "harness.workload")]
+    [InlineData(true, "agent-1", "other", Order, "model")]
+    [InlineData(true, "agent-1", null, Order, "model")]
+    public async Task ACutOfAnotherWorkloadOrPromptIsRefused(bool retries, string workload, string? model,
+        string prompt, string entry)
+    {
+        string folder = Folder();
+        try
+        {
+            var manifest = new Dictionary<string, string>();
+            if (model is not null) manifest["model"] = model;
+            string message = await RefusedAsync(await CutAsync(folder), workload, manifest, prompt, retries);
+            Assert.EndsWith($"entries differ: {entry}.", message);
+            Assert.DoesNotContain("agent-", message);
+            Assert.DoesNotContain("Charge", message);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ACutWithoutAWorkloadIsRefused()
+    {
+        string folder = Folder();
+        try
+        {
+            string saved = await CutAsync(folder, workload: null);
+            Assert.Contains("needs the harness's workload", await RefusedAsync(saved, workload: null));
+            Assert.Contains("entries differ: harness.prompt, harness.workload", await RefusedAsync(saved));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AFinishedSearchResumesToItselfOnlyForItsOwnWorkload()
+    {
+        string folder = Folder();
+        try
+        {
+            string complete = await CutAsync(folder, budget: 256);
+            int before = Volatile.Read(ref sent);
+            var again = await Build(manifest: Model, workload: "agent-1").ExploreAsync(Order, resume: complete);
+            Assert.Equal(before, Volatile.Read(ref sent));
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse(await File.ReadAllTextAsync(complete)),
+                JsonNode.Parse(again.Exploration!.ToJson())));
+            // Without this the old verdict would pass for an agent that never ran.
+            Assert.Contains("entries differ: harness.workload",
+                await RefusedAsync(complete, "agent-2", retries: false));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ACutOfAnotherSdkIsRefused()
+    {
+        string folder = Folder();
+        try
+        {
+            string saved = await CutAsync(folder);
+            var document = JsonNode.Parse(await File.ReadAllTextAsync(saved))!;
+            document["manifest"]!["perturb.sdk"] = "python";
+            await File.WriteAllTextAsync(saved, document.ToJsonString());
+            Assert.Contains("this SDK's harness", await RefusedAsync(saved));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("harness.workload")]
+    [InlineData("harness.prompt")]
+    public async Task AManifestCannotStateTheIdentity(string entry)
+    {
+        var mine = new Dictionary<string, string> { [entry] = "mine" };
+        Assert.Contains(entry, Assert.Throws<ArgumentException>(() => Build(manifest: mine)).Message);
+        Assert.Contains(entry, (await Assert.ThrowsAsync<ArgumentException>(() =>
+            Build().ExploreAsync("o-1", manifest: mine))).Message);
+        // Without a workload the harness records neither.
+        var found = await Build().ExploreAsync("o-1", budget: 1);
+        Assert.DoesNotContain(entry, found.Exploration!.Manifest.Keys);
+    }
+
+    [Fact]
+    public void ABlankWorkloadIsRefused() =>
+        Assert.Contains("names what is tested",
+            Assert.Throws<ArgumentException>(() => Build(workload: " ")).Message);
 
     [Fact]
     public async Task AFindingForAnotherAgentOrGoalIsRefused()

@@ -9,8 +9,8 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { suite, test } from "node:test";
 
-import { Exploration, explore, orderedDefinition } from "../src/exploration.js";
-import { builtin, run } from "../src/index.js";
+import { Exploration, orderedDefinition } from "../src/exploration.js";
+import { builtin, explore, run } from "../src/index.js";
 import { Experiment, Float, JsonFloat, V3, canonicalJson, decode, evidenceJson, pythonJson } from "../src/model.js";
 import { readExploration, readRecord } from "../src/reader.js";
 import { report, reportExploration, reportPool, reportSearchComparison } from "../src/report.js";

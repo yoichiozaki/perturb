@@ -1,6 +1,6 @@
 import asyncio
 import json
-from dataclasses import astuple
+from dataclasses import astuple, replace
 from pathlib import Path
 
 import pytest
@@ -15,7 +15,7 @@ from perturb import (
     explore,
     run,
 )
-from perturb.reporting import exit_code, report_exploration
+from perturb.reporting import exit_code, read_exploration, report_exploration
 from perturb.scenarios import builtin
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,6 +23,7 @@ SAFETY = Experiment.load(ROOT / "experiments/explore/refund.json")
 ORDERS = Experiment.load(ROOT / "experiments/explore/cart.json")
 # The exploration of the varying agent below; the .NET tests compare theirs to it.
 VARIED = ROOT / "conformance/explore-varied.json"
+PARALLEL_SEARCH = ROOT / "conformance/parallel-search.json"
 
 
 def test_changed_requires_observation_even_for_a_failed_treatment():
@@ -752,4 +753,691 @@ def test_exploration_lazy_frontier_bounds_work_and_documents_incomplete_prefix()
         16,
         False,
         "incomplete",
+    )
+
+
+@pytest.mark.parametrize("parallel", [0, 65, -1, 1.5, True])
+def test_parallel_must_be_an_integer_from_one_to_sixty_four(parallel):
+    async def scenario(s):
+        return {"count": 0}
+
+    try:
+        probe(
+            scenario,
+            (Fault("get", "fail"),),
+            (Check("max", "count", 0),),
+            parallel=parallel,
+        )
+    except ValueError as error:
+        assert "parallel must be from 1 to 64" in str(error)
+    else:
+        raise AssertionError(f"Accepted invalid parallel setting {parallel!r}")
+
+
+def test_parallel_overlaps_candidates_but_commits_in_proposal_order():
+    async def scenario(s):
+        nonlocal active, overlap
+        try:
+            await s.read("get", lambda: asyncio.sleep(0, "ok"))
+        except Injected as injected:
+            active += 1
+            overlap = max(overlap, active)
+            await asyncio.sleep(0.05 if injected.kind == "fail" else 0.001)
+            completed.append(injected.kind)
+            active -= 1
+        return {"count": 0}
+
+    active, overlap = 0, 0
+    completed: list[str] = []
+    found = probe(
+        scenario,
+        (Fault("get", "fail"),),
+        (Check("max", "count", 0),),
+        depth=1,
+        parallel=2,
+    )
+    assert overlap == 2
+    assert completed == ["timeout", "fail"]
+    assert [candidate.faults[0].kind for candidate in found.candidates] == [
+        "fail",
+        "timeout",
+    ]
+
+
+def test_parallel_awaits_cancelled_siblings_after_candidate_error(monkeypatch):
+    import perturb.exploration as implementation
+
+    original = implementation._run
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def failing_run(design, *args, **kwargs):
+        if kwargs.get("controls"):
+            return await original(design, *args, **kwargs)
+        if design.faults[0].kind == "fail":
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+        await started.wait()
+        raise RuntimeError("candidate worker failed")
+
+    monkeypatch.setattr(implementation, "_run", failing_run)
+
+    async def scenario(s):
+        await s.read("get", lambda: asyncio.sleep(0, "ok"))
+        return {"count": 0}
+
+    with pytest.raises(RuntimeError, match="candidate worker failed"):
+        probe(
+            scenario,
+            (Fault("get", "fail"),),
+            (Check("max", "count", 0),),
+            depth=1,
+            parallel=2,
+        )
+    assert cancelled.is_set()
+
+
+def test_parallel_revives_a_frontier_after_the_proposal_iterator_is_exhausted():
+    async def scenario(s):
+        for _ in range(2):
+            try:
+                await s.read("get", lambda: asyncio.sleep(0, "ok"))
+            except Injected:
+                pass
+        return {"count": 0}
+
+    found = probe(
+        scenario,
+        (Fault("get", "fail"),),
+        (Check("max", "count", 0),),
+        depth=2,
+        parallel=64,
+    )
+    assert found.complete
+    assert any(len(candidate.faults) == 2 for candidate in found.candidates)
+
+
+@pytest.mark.parametrize("parallel", [5, 8])
+def test_parallel_discards_a_prefetched_superset_at_commit_time(
+    parallel, tmp_path, monkeypatch
+):
+    import perturb.exploration as implementation
+
+    async def scenario(s):
+        ledger: set[str] = set()
+
+        async def first_write():
+            ledger.add("first")
+            return Receipt(len(ledger), True)
+
+        async def second_write():
+            ledger.add(f"second-{len(ledger)}")
+            return Receipt(len(ledger), True)
+
+        try:
+            await s.write("post", first_write)
+        except Injected:
+            try:
+                await s.write("post", first_write)
+            except Injected:
+                pass
+        try:
+            await s.write("post", second_write)
+        except Injected:
+            try:
+                await s.write("post", second_write)
+            except Injected:
+                pass
+        return {"posts": len(ledger)}
+
+    plan = Experiment(
+        "commit-superset",
+        "probe",
+        "The second write is not duplicated after a lost reply.",
+        (Fault("post", "fail"),),
+        (Check("max", "posts", 2),),
+        api_version="perturb.dev/v3alpha1",
+    )
+
+    def run_search(workers, **kwargs):
+        return asyncio.run(
+            explore(
+                plan,
+                scenario,
+                target="probe",
+                operations={"post": "write"},
+                depth=2,
+                parallel=workers,
+                **kwargs,
+            )
+        )
+
+    def compare(name, stop_at=None, **kwargs):
+        def run(workers):
+            if stop_at is None:
+                return run_search(workers, **kwargs)
+            progress = []
+            result = run_search(
+                workers,
+                progress=progress.append,
+                stop=lambda: len(progress) >= stop_at,
+                **kwargs,
+            )
+            assert progress == list(range(1, stop_at + 1))
+            return result
+
+        serial = run(1)
+        found = run(parallel)
+        report_exploration(serial, tmp_path / name / "serial")
+        report_exploration(found, tmp_path / name / "parallel")
+        path = tmp_path / name / "parallel" / "explore.json"
+        assert (
+            path.read_bytes()
+            == (tmp_path / name / "serial" / "explore.json").read_bytes()
+        )
+        assert read_exploration(path).boundary == found.boundary
+        return found
+
+    found = compare("full")
+    assert found.verdict == "violation"
+    assert found.boundary is not None and found.boundary.superset >= 1
+    assert any(
+        c.faults == (Fault("post", "response_loss", agent="agent", invocation=2),)
+        for c in found.candidates
+        if c.verdict == "violation"
+    )
+    assert not any(
+        {f.kind for f in c.faults} == {"fail", "response_loss"}
+        and any(f.invocation == 1 and f.kind == "fail" for f in c.faults)
+        and any(f.invocation == 2 and f.kind == "response_loss" for f in c.faults)
+        for c in found.candidates
+    )
+
+    # #6 is the finding. With five workers, its superset is already in
+    # flight. Before #6 commits, neither outcome may affect the cut.
+    for n in (5, 6, 7):
+        budget = compare(f"budget-{n}", budget=n)
+        assert budget.boundary.budget > 0
+        assert budget.candidates == found.candidates[:n]
+        assert (budget.boundary.superset > 0) == (n >= 6)
+        stopped = compare(f"stop-{n}", stop_at=n)
+        assert stopped.boundary.stopped == budget.boundary.budget
+        assert stopped.boundary.superset == budget.boundary.superset
+
+    both = compare("both", budget=6, stop_at=6)
+    assert both.document() == run_search(1, budget=6).document()
+    # Leave room for the fixed-width counts but not another candidate.
+    limit = len(json.dumps(both.document(), separators=(",", ":"))) + 256
+    monkeypatch.setattr(implementation, "RECORD_LIMIT", limit)
+    sized = compare("size")
+    assert len(sized.candidates) == 6
+    assert sized.boundary.size == both.boundary.budget
+    assert sized.boundary.superset == both.boundary.superset
+
+
+def test_verified_parallel_resume_reuses_recorded_candidates_and_matches_bytes(
+    tmp_path,
+):
+    vector = json.loads(PARALLEL_SEARCH.read_text(encoding="utf-8"))
+    plan = Experiment.load(ROOT / vector["plan"])
+    workload, operations = builtin(plan.target, vector["variant"])
+    calls = [0]
+
+    def counted(scenario):
+        async def run(s):
+            calls[0] += 1
+            return await scenario(s)
+
+        return run
+
+    cut = asyncio.run(
+        explore(
+            plan,
+            counted(workload),
+            target=plan.target,
+            operations=operations,
+            variant=vector["variant"],
+            depth=vector["depth"],
+            budget=vector["cutBudget"],
+            parallel=vector["serial"],
+        )
+    )
+    assert len(cut.candidates) == vector["cutBudget"]
+    cut_path = tmp_path / "cut" / "explore.json"
+    report_exploration(cut, cut_path.parent)
+    assert len(read_exploration(cut_path).candidates) == vector["cutBudget"]
+
+    before_resume = calls[0]
+    try:
+        asyncio.run(
+            explore(
+                plan,
+                counted(workload),
+                target=plan.target,
+                operations=operations,
+                variant="broken",
+                depth=vector["depth"],
+                budget=vector["budget"],
+                resume=cut_path,
+            )
+        )
+    except ValueError as error:
+        assert "variant differs" in str(error)
+    else:
+        raise AssertionError("Resumed another variant's search")
+    assert calls[0] == before_resume
+
+    resumed = asyncio.run(
+        explore(
+            plan,
+            counted(workload),
+            target=plan.target,
+            operations=operations,
+            variant=vector["variant"],
+            depth=vector["depth"],
+            budget=vector["budget"],
+            parallel=vector["parallel"],
+            resume=cut_path,
+        )
+    )
+    assert len(resumed.candidates) == vector["candidates"]
+    assert (
+        calls[0] - before_resume
+        == (vector["candidates"] - vector["cutBudget"]) * 2 * plan.trials
+    )
+
+    serial = asyncio.run(
+        explore(
+            plan,
+            workload,
+            target=plan.target,
+            operations=operations,
+            variant=vector["variant"],
+            depth=vector["depth"],
+            budget=vector["budget"],
+            parallel=vector["serial"],
+        )
+    )
+    assert len(serial.candidates) == vector["candidates"]
+    report_exploration(resumed, tmp_path / "resumed")
+    report_exploration(serial, tmp_path / "serial")
+    assert (tmp_path / "resumed" / "explore.json").read_bytes() == (
+        tmp_path / "serial" / "explore.json"
+    ).read_bytes()
+
+
+V3_READS = Experiment(
+    "reads",
+    "probe",
+    "Failed reads are handled.",
+    (Fault("get", "fail"),),
+    (Check("max", "count", 0),),
+    api_version="perturb.dev/v3alpha1",
+)
+
+
+async def four_reads(s):
+    for _ in range(4):
+        try:
+            await s.read("get", lambda: asyncio.sleep(0, "ok"))
+        except Injected:
+            pass
+    return {"count": 0}
+
+
+def v3_search(scenario=four_reads, plan=V3_READS, **kwargs):
+    return explore(plan, scenario, target="probe", operations={"get": "read"}, **kwargs)
+
+
+def place(fault):
+    return (fault.kind, fault.invocation)
+
+
+def hooked(monkeypatch, hook):
+    """Run ``hook(fault)`` before each candidate's arms, outside its session."""
+    import perturb.exploration as implementation
+
+    original = implementation._run
+
+    async def patched(design, *args, **kwargs):
+        if not kwargs.get("controls"):
+            await hook(place(design.faults[0]))
+        return await original(design, *args, **kwargs)
+
+    monkeypatch.setattr(implementation, "_run", patched)
+
+
+@pytest.mark.parametrize("env", [False, True])
+def test_a_stop_keeps_the_candidates_recorded_before_it_and_no_aborted_one(
+    monkeypatch, env
+):
+    monkeypatch.delenv("PERTURB_STOP", raising=False)
+    started: list = []
+    recorded: list[int] = []
+    stopping = False
+
+    async def main():
+        nonlocal stopping
+        third, waiting = asyncio.Event(), asyncio.Event()
+
+        def check():
+            if len(recorded) == 2 and len(started) == 5:
+                waiting.set()
+
+        async def hook(fault):
+            started.append(fault)
+            check()
+            if fault == ("fail", 2):
+                await third.wait()
+
+        def progress(count):
+            recorded.append(count)
+            check()
+
+        hooked(monkeypatch, hook)
+        search = asyncio.create_task(
+            v3_search(depth=1, parallel=3, stop=lambda: stopping, progress=progress)
+        )
+        # The third candidate still runs, so only a search without a barrier
+        # records the two before it.
+        async with asyncio.timeout(5):
+            await waiting.wait()
+        if env:
+            monkeypatch.setenv("PERTURB_STOP", "1")
+        else:
+            stopping = True
+        third.set()
+        return await search
+
+    found = asyncio.run(main())
+    assert [place(c.faults[0]) for c in found.candidates] == [
+        ("fail", 1),
+        ("timeout", 1),
+    ]
+    assert all(c.verdict == "passed" for c in found.candidates)
+    assert len(started) == 5
+    assert (found.complete, found.boundary.stopped) == (False, 6)
+
+
+def test_a_stop_is_latched_and_starts_no_more_work():
+    seen: list[int] = []
+    asked = False
+
+    def once():
+        nonlocal asked
+        if len(seen) == 1 and not asked:
+            asked = True
+            return True
+        return False
+
+    found = asyncio.run(v3_search(depth=1, stop=once, progress=seen.append))
+    assert asked and seen == [1]
+    assert (len(found.candidates), found.boundary.stopped) == (1, 7)
+
+
+@pytest.mark.parametrize("parallel", [1, 3])
+def test_a_stop_seen_once_by_a_running_candidate_stops_the_search(tmp_path, parallel):
+    armed = True
+    halt = False
+
+    def once():
+        nonlocal halt
+        seen, halt = halt, False
+        return seen
+
+    async def scenario(s):
+        nonlocal halt
+        for _ in range(2):
+            try:
+                await s.read("get", lambda: asyncio.sleep(0, "ok"))
+            except Injected:
+                halt = halt or armed
+        return {"count": 0}
+
+    cut = asyncio.run(v3_search(scenario, depth=1, parallel=parallel, stop=once))
+    assert not any("aborted" in c.issues for c in cut.candidates)
+    assert cut.control == "passed" and not cut.complete
+    armed = False
+    report_exploration(cut, tmp_path / "cut")
+    resumed = asyncio.run(
+        v3_search(
+            scenario,
+            depth=1,
+            parallel=parallel,
+            resume=tmp_path / "cut" / "explore.json",
+        )
+    )
+    whole = asyncio.run(v3_search(scenario, depth=1))
+    assert whole.complete
+    assert resumed.document() == whole.document()
+
+
+@pytest.mark.parametrize("parallel", [1, 3])
+def test_an_arm_the_scenario_aborts_is_recorded_when_nothing_stopped_the_search(
+    parallel,
+):
+    async def scenario(s):
+        try:
+            await s.read("get", lambda: asyncio.sleep(0, "ok"))
+        except Injected:
+            s.stop()
+        return {"count": 0}
+
+    found = asyncio.run(v3_search(scenario, depth=1, parallel=parallel))
+    assert found.complete
+    assert [(c.verdict, c.issues) for c in found.candidates] == [
+        ("incomplete", ("aborted",)),
+        ("incomplete", ("aborted",)),
+    ]
+
+
+@pytest.mark.parametrize("parallel", [1, 3])
+@pytest.mark.parametrize("env", [False, True])
+@pytest.mark.parametrize(
+    ("ends", "late", "issue"),
+    [
+        ("defect", True, "infrastructure"),
+        ("deadline", False, "deadline"),
+        ("deadline", True, "deadline"),
+        # The engine lets an abort win over an error raised while a stop holds.
+        ("defect", False, None),
+        ("read", False, None),
+    ],
+)
+def test_only_an_arm_that_the_stop_aborted_is_dropped(
+    monkeypatch, ends, late, issue, env, parallel
+):
+    """``late`` stops the search once the arm has ended, before its turn is over."""
+    import perturb.exploration as implementation
+
+    monkeypatch.delenv("PERTURB_STOP", raising=False)
+    original = implementation._run
+    stopping = False
+
+    def halt():
+        nonlocal stopping
+        if env:
+            monkeypatch.setenv("PERTURB_STOP", "1")
+        else:
+            stopping = True
+
+    async def scenario(s):
+        try:
+            await s.read("get", lambda: asyncio.sleep(0, "ok"))
+        except Injected:
+            if not late:
+                halt()
+            if ends == "deadline":
+                await asyncio.sleep(5)
+            if ends == "defect":
+                raise RuntimeError("host defect") from None
+            await s.read("get", lambda: asyncio.sleep(0, "ok"))
+        return {"count": 0}
+
+    async def patched(design, *args, **kwargs):
+        if kwargs.get("controls"):
+            return await original(design, *args, **kwargs)
+        # Only the first candidate gets as far as its arms.
+        if place(design.faults[0]) != ("fail", 1):
+            await asyncio.Future()
+        result = await original(design, *args, **kwargs)
+        if late:
+            halt()
+        return result
+
+    monkeypatch.setattr(implementation, "_run", patched)
+    found = asyncio.run(
+        v3_search(
+            scenario,
+            replace(V3_READS, deadline_ms=200),
+            depth=1,
+            parallel=parallel,
+            stop=lambda: stopping,
+        )
+    )
+    assert found.control == "passed" and not found.complete
+    assert [(c.verdict, c.issues) for c in found.candidates] == (
+        [] if issue is None else [("incomplete", (issue,))]
+    )
+    assert found.boundary is not None
+    assert found.boundary.stopped == 2 - len(found.candidates)
+    assert found.boundary.budget == found.boundary.size == 0
+
+
+@pytest.mark.parametrize("cancels", [1, 2])
+def test_cancelling_a_search_cancels_each_candidate_once_and_awaits_them(
+    monkeypatch, cancels
+):
+    running: set = set()
+    received: list = []
+    cleaned: list = []
+
+    async def main():
+        ready = asyncio.Event()
+
+        async def hook(fault):
+            running.add(fault)
+            if len(running) == 3:
+                ready.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                received.append(fault)
+                # A second cancel would end this cleanup early.
+                await asyncio.sleep(0.03)
+                cleaned.append(fault)
+                raise
+
+        hooked(monkeypatch, hook)
+        search = asyncio.create_task(v3_search(depth=1, parallel=3))
+        async with asyncio.timeout(5):
+            await ready.wait()
+        for _ in range(cancels):
+            search.cancel()
+            await asyncio.sleep(0.005)
+            assert not search.done()
+        with pytest.raises(asyncio.CancelledError):
+            await search
+        assert set(cleaned) == running
+        assert len(asyncio.all_tasks()) == 1
+
+    asyncio.run(main())
+    assert len(received) == len(cleaned) == 3
+
+
+def test_resume_restarts_a_baseline_that_a_stop_ended(tmp_path):
+    cut = asyncio.run(v3_search(depth=1, stop=lambda: True))
+    assert (cut.control, cut.candidates) == ("incomplete", ())
+    report_exploration(cut, tmp_path / "cut")
+    resumed = asyncio.run(
+        v3_search(depth=1, parallel=3, resume=tmp_path / "cut" / "explore.json")
+    )
+    whole = asyncio.run(v3_search(depth=1))
+    assert whole.verdict == "passed"
+    assert resumed.document() == whole.document()
+
+
+@pytest.mark.parametrize(
+    ("ends", "control", "issues"),
+    [
+        ("violated", "violation", ("check-1",)),
+        ("missing", "incomplete", ("missing-1",)),
+        ("defect", "incomplete", ("infrastructure",)),
+        ("deadline", "incomplete", ("deadline",)),
+    ],
+)
+def test_resume_does_not_rerun_a_baseline_that_no_stop_ended(
+    tmp_path, ends, control, issues
+):
+    arms = 0
+
+    async def scenario(s):
+        nonlocal arms
+        arms += 1
+        if ends == "defect":
+            raise RuntimeError("host defect")
+        if ends == "deadline":
+            await asyncio.sleep(5)
+        return {} if ends == "missing" else {"count": 1}
+
+    plan = replace(V3_READS, deadline_ms=100) if ends == "deadline" else V3_READS
+    saved = asyncio.run(v3_search(scenario, plan))
+    assert (saved.control, arms) == (control, 1)
+    assert saved.baseline[0].issues == issues
+    report_exploration(saved, tmp_path / "saved")
+    resumed = asyncio.run(
+        v3_search(
+            scenario, plan, budget=300, resume=tmp_path / "saved" / "explore.json"
+        )
+    )
+    assert arms == 1
+    assert resumed.document() == saved.document()
+
+
+@pytest.mark.parametrize("room", [0, 1])
+def test_resume_with_a_longer_budget_cuts_where_a_whole_search_would(
+    tmp_path, monkeypatch, room
+):
+    import perturb.exploration as implementation
+
+    def compact(found):
+        return len(json.dumps(found.document(), separators=(",", ":")))
+
+    async def two_trials(s):
+        if s.number == 2:
+            await s.read("get", lambda: asyncio.sleep(0, "ok"))
+        return await four_reads(s)
+
+    plan = replace(V3_READS, trials=2)
+
+    def run_search(**kwargs):
+        return asyncio.run(v3_search(two_trials, plan, **kwargs))
+
+    # Find the least limit at which a one-digit budget records five candidates.
+    full = run_search(budget=5)
+    low, high = compact(full), compact(full) + 1024
+    while low < high:
+        middle = (low + high) // 2
+        monkeypatch.setattr(implementation, "RECORD_LIMIT", middle)
+        if len(run_search(budget=5).candidates) == 5:
+            high = middle
+        else:
+            low = middle + 1
+    # A two-digit budget takes one byte more.
+    monkeypatch.setattr(implementation, "RECORD_LIMIT", low + room)
+    cut = run_search(budget=5)
+    assert (len(cut.candidates), cut.boundary.size) == (5, 0)
+    report_exploration(cut, tmp_path / "cut")
+    whole = run_search(budget=10)
+    assert len(whole.candidates) == 4 + room
+    assert whole.boundary.size > 0
+    resumed = run_search(budget=10, resume=tmp_path / "cut" / "explore.json")
+    assert resumed.document() == whole.document()
+    report_exploration(resumed, tmp_path / "resumed")
+    assert (
+        read_exploration(tmp_path / "resumed" / "explore.json").boundary
+        == whole.boundary
     )

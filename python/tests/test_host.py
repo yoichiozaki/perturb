@@ -14,6 +14,11 @@ def factory(variant, **options):
     return _cased(retries=variant == "naive", **options)
 
 
+def stated(variant):
+    """A harness whose searches can be resumed: each variant is a workload."""
+    return factory(variant, workload=f"agent-1/{variant}")
+
+
 def host(capsys, *args, build=factory, variants=VARIANTS):
     """Run the host; returns its exit code, standard output and error."""
     code = main(build, variants=variants, args=[str(a) for a in args])
@@ -150,6 +155,67 @@ def test_the_gate_compares_each_case_with_the_baseline(capsys, tmp_path, monkeyp
         capsys, "gate", "--baseline", baseline, "--variant", "fixed", "--out", gate
     )
     assert code == 0, out
+
+
+def test_explore_and_accept_resume_a_cut_of_the_same_workload(capsys, tmp_path):
+    def run(*args, build=stated):
+        return host(capsys, *args, build=build)
+
+    def record(name):
+        return (tmp_path / name / "again" / "explore.json").read_bytes()
+
+    one = ("--case", "again", "--variant", "fixed")
+    saved = tmp_path / "cut" / "again" / "explore.json"
+    resume = (*one, "--parallel", "4", "--resume", saved)
+    assert run("explore", *one, "--out", tmp_path / "serial")[0] == 0
+    assert run("explore", *one, "--budget", "3", "--out", tmp_path / "cut")[0] == 3
+    assert run("explore", *resume, "--out", tmp_path / "resumed")[0] == 0
+    assert run("accept", *resume, "--baseline", tmp_path / "baseline")[0] == 0
+    assert record("serial") == record("resumed") == record("baseline")
+    refused = tmp_path / "refused"
+    for args, message in (
+        ((*resume, "--depth", "1"), "depth"),
+        ((*resume, "--manifest", "model=other"), "entries differ: model"),
+        ((*resume, "--manifest", "harness.workload=x"), "harness.workload"),
+        (("--case", "charge", *resume[2:]), "entries differ: harness.prompt"),
+        (
+            ("--case", "again", "--variant", "naive", "--resume", saved),
+            "entries differ: harness.workload",
+        ),
+    ):
+        for command in (("explore", "--out"), ("accept", "--baseline")):
+            code, _, err = run(*command, refused, *args)
+            assert code == 2, err
+            assert message in err
+            assert not refused.exists()
+    code, _, err = run("explore", *resume, "--out", refused, build=factory)
+    assert code == 2
+    assert "Resume needs the harness's workload" in err
+    assert not refused.exists()
+
+
+def test_the_gate_refuses_to_resume_even_a_matching_search(capsys, tmp_path):
+    def run(*args):
+        return host(capsys, *args, build=stated)
+
+    baseline, cut, gate = (tmp_path / name for name in ("baseline", "cut", "gate"))
+    one = ("--case", "again", "--variant", "fixed")
+    assert run("accept", *one, "--baseline", baseline)[0] == 0
+    assert run("explore", *one, "--budget", "3", "--out", cut)[0] == 3
+    # The arms may be those of an earlier agent, or the baseline's own.
+    for source in (cut, baseline):
+        saved = source / "again" / "explore.json"
+        code, _, err = run(
+            "gate", *one, "--baseline", baseline, "--resume", saved, "--out", gate
+        )
+        assert code == 2
+        assert err.endswith(
+            f"perturb-host: error: unrecognized arguments: --resume {saved}\n"
+        )
+        assert not gate.exists()
+    # Without --resume, the same gate runs its own arms and passes.
+    code, out, err = run("gate", *one, "--baseline", baseline, "--out", gate)
+    assert code == 0, (out, err)
 
 
 def test_the_gate_refuses_a_baseline_that_does_not_match_the_cases(capsys, tmp_path):

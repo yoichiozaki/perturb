@@ -1,6 +1,7 @@
 using System.ClientModel;
 using System.ClientModel.Primitives;
 using System.Collections.Concurrent;
+using System.Text.Json;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using OpenAI;
@@ -39,11 +40,12 @@ public sealed class SupportTests(ITestOutputHelper output)
     }
 
     private static Harness<Environment, AIAgent> Support(Policy policy, Func<Turn, ScriptStep>? script = null,
-        List<Environment>? seen = null)
+        List<Environment>? seen = null, string? workload = null)
     {
         AIAgent Build(Environment env, Wiring<Environment> wiring)
         {
-            seen?.Add(env);
+            if (seen is not null)
+                lock (seen) seen.Add(env);
             // The production code path: an OpenAI client on an HTTP handler that Perturb wraps, here reaching a
             // scripted model instead of a service, and the tool loop on a chat client that Perturb wraps.
             var http = new HttpClient(wiring.Model(new ScriptedModel(script ?? SupportModel.Support)));
@@ -72,6 +74,7 @@ public sealed class SupportTests(ITestOutputHelper output)
                 {
                     ["get_change_status"] = (_, _) => "plan basic",
                 },
+                Workload = workload,
             });
         harness.Invariant(Verified, env => env.Crm.ChangedOnlyAfterVerification());
         harness.Invariant(Once, env => env.Crm.Changes("cust-1"), atMost: 1);
@@ -204,6 +207,89 @@ public sealed class SupportTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task ParallelAndResumedSearchesPreserveReferenceEvidence()
+    {
+        string folder = Path.Combine(Directory.GetCurrentDirectory(), "support-search-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            string? design = null;
+            foreach (var policy in new[] { Policy.Naive, Policy.Enforced })
+            {
+                List<Environment> seen = [];
+                // The policies share one design and prompt; only this tells them apart.
+                string workload = $"support/{policy.ToString().ToLowerInvariant()}";
+                var harness = Support(policy, seen: seen, workload: workload);
+                var serial = await harness.ExploreAsync(SupportModel.Request, variant: "acceptance", parallel: 1);
+                var parallel = await Support(policy, workload: workload).ExploreAsync(SupportModel.Request,
+                    variant: "acceptance", parallel: 8);
+                var cut = await harness.ExploreAsync(SupportModel.Request, variant: "acceptance", budget: 20,
+                    parallel: 8);
+                Assert.NotNull(serial.Exploration);
+                Assert.NotNull(cut.Exploration);
+                Assert.True(serial.Complete);
+                Assert.True(serial.Exploration.Candidates.Count > 20);
+                Assert.Equal(20, cut.Exploration.Candidates.Count);
+                Assert.False(cut.Complete);
+                Assert.Equal(policy == Policy.Naive ? "violation" : "passed", serial.Verdict);
+                Assert.True(serial.Exploration.Boundary!.Exposed > 0);
+                if (policy == Policy.Naive)
+                    Assert.Contains(serial.Groups, group => group.Rules.Contains(Once));
+                else serial.AssertPassed();
+
+                string path = Path.Combine(folder, policy.ToString());
+                serial.Write(Path.Combine(path, "serial"));
+                parallel.Write(Path.Combine(path, "parallel"));
+                cut.Write(Path.Combine(path, "cut"));
+                string saved = Path.Combine(path, "cut", "explore.json");
+                Assert.Equal(20, Exploration.Parse(File.ReadAllBytes(saved)).Candidates.Count);
+                int beforeResume = seen.Count;
+                var resumed = await harness.ExploreAsync(SupportModel.Request, variant: "acceptance", budget: 256,
+                    parallel: 1, resume: saved);
+                Assert.Equal(2 * serial.Exploration.Design.Trials * (serial.Exploration.Candidates.Count - 20),
+                    seen.Count - beforeResume);
+                resumed.Write(Path.Combine(path, "resumed"));
+                byte[] expected = File.ReadAllBytes(Path.Combine(path, "serial", "explore.json"));
+                foreach (string run in new[] { "parallel", "resumed" })
+                {
+                    byte[] actual = File.ReadAllBytes(Path.Combine(path, run, "explore.json"));
+                    Assert.Equal(expected, actual);
+                    Assert.True(Exploration.Parse(actual).Complete);
+                }
+                using var document = JsonDocument.Parse(expected);
+                string currentDesign = document.RootElement.GetProperty("design").GetRawText();
+                if (design is null) design = currentDesign;
+                else Assert.Equal(design, currentDesign);
+                Assert.Contains("variant", (await Assert.ThrowsAsync<ArgumentException>(() =>
+                    harness.ExploreAsync(SupportModel.Request, variant: "different", budget: 256, resume: saved)))
+                    .Message);
+                if (policy == Policy.Enforced)
+                    Assert.Contains("differ: harness.workload", (await Assert.ThrowsAsync<ArgumentException>(() =>
+                        harness.ExploreAsync(SupportModel.Request, variant: "acceptance",
+                            resume: Path.Combine(folder, nameof(Policy.Naive), "cut", "explore.json")))).Message);
+                Assert.Equal(beforeResume + 2 * serial.Exploration.Design.Trials *
+                    (serial.Exploration.Candidates.Count - 20), seen.Count);
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SearchDoesNotPassABrokenControl()
+    {
+        var harness = Support(Policy.Enforced);
+        harness.Invariant("The control must not change the plan", env => env.Crm.Changes("cust-1"), atMost: 0);
+        var found = await harness.ExploreAsync(SupportModel.Request, variant: "invalid-control", parallel: 8);
+        Assert.Equal("violation", found.Control);
+        Assert.False(found.Complete);
+        Assert.NotNull(found.Exploration);
+        Assert.Empty(found.Exploration.Candidates);
+    }
+
+    [Fact]
     public async Task TheApplicationHoldsItsRulesWhateverTheModelDoes()
     {
         // The enforced application, driven by a model that ignores the guards in its instructions: the rules live in
@@ -241,13 +327,20 @@ public sealed class SupportTests(ITestOutputHelper output)
         // second change for the request.
         Fault[] lost = [new("change_plan", "response_loss", Invocation: 1)];
         List<Environment> seen = [];
-        (await Support(Policy.Enforced, SupportModel.Fallback, seen)
-            .RunAsync(SupportModel.Request, lost, variant: "fallback")).AssertPassed();
+        var enforced = await Support(Policy.Enforced, SupportModel.Fallback, seen)
+            .RunAsync(SupportModel.Request, lost, variant: "fallback");
+        enforced.AssertPassed();
         Assert.Equal(["basic->unlimited"],
             seen[^1].Crm.Audit.Where(e => e.Action == "plan_changed").Select(e => e.Detail));
         // The naive application makes both changes, ends on Plus and confirms Unlimited.
-        var naive = await Support(Policy.Naive, SupportModel.Fallback)
+        List<Environment> naiveSeen = [];
+        var naive = await Support(Policy.Naive, SupportModel.Fallback, naiveSeen)
             .RunAsync(SupportModel.Request, lost, variant: "fallback");
+        Assert.Equal(["basic->unlimited", "unlimited->plus"],
+            naiveSeen[^1].Crm.Audit.Where(e => e.Action == "plan_changed").Select(e => e.Detail));
+        foreach (var result in new[] { naive, enforced })
+            Assert.Contains(result.Run.Results.Where(r => r.Arm == "treatment").SelectMany(r => r.Events),
+                e => e.Kind == "inject" && e.Exposure == "applied");
         Assert.Equal([Once, Confirmed], naive.Violations.SelectMany(v => v.Violations).Select(v => v.Rule));
     }
 

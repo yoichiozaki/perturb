@@ -207,6 +207,7 @@ public sealed partial record Exploration
         {
             Boundary = Runner.BoundaryOf(baseline, extended, calls, candidates, search, doc.Varied.Length,
                 over ? pending : 0, over || sized ? 0 : pending, sized ? pending : 0, alone),
+            Baseline = baseline,
             Registered = registered,
             Manifest = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(manifest),
         };

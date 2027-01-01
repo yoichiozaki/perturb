@@ -17,6 +17,10 @@ public sealed class HostTests
 
     private static Harness<Shop, Clerk> Factory(string variant) => Cased(retries: variant == "naive");
 
+    // A harness whose searches can be resumed: each variant is a workload of its own.
+    private static Harness<Shop, Clerk> Stated(string variant) =>
+        Cased(retries: variant == "naive", workload: $"agent-1/{variant}");
+
     private static async Task<(int Code, string Out, string Err)> HostAsync(params object[] args) =>
         await HostAsync(Factory, args);
 
@@ -108,6 +112,121 @@ public sealed class HostTests
             Assert.Equal("scripted", (string?)written["manifest"]!["model"]);
             Assert.Contains("perturb-host: again: 10 candidates, ", error);
             Assert.Contains(" minutes left\n", error);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SearchesRunInParallelAndOnlyExploreAndAcceptResumeACut()
+    {
+        string folder = Folder();
+        try
+        {
+            string At(string name) => Path.Combine(folder, name);
+            byte[] Record(params string[] parts) => File.ReadAllBytes(Path.Combine([folder, .. parts, "again", "explore.json"]));
+            string[] one = ["--case", "again", "--variant", "fixed"];
+            var (code, _, error) = await HostAsync(Stated, (string[])["explore", .. one, "--out", At("serial")]);
+            Assert.True(code == 0, error);
+            (code, _, error) = await HostAsync(Stated, (string[])["explore", .. one, "--parallel", "4", "--out", At("parallel")]);
+            Assert.True(code == 0, error);
+            Assert.Equal(Record("serial"), Record("parallel"));
+            (code, _, error) = await HostAsync(Stated, (string[])["explore", .. one, "--budget", "3", "--parallel", "2", "--out", At("cut")]);
+            Assert.True(code == 3, error);
+            Assert.Equal(3, Exploration.Parse(Record("cut")).Candidates.Count);
+
+            string[] resume = [.. one, "--parallel", "4", "--resume", Path.Combine(At("cut"), "again", "explore.json")];
+            (code, _, error) = await HostAsync(Stated, (string[])["explore", .. resume, "--out", At("resumed")]);
+            Assert.True(code == 0, error);
+            Assert.Equal(Record("serial"), Record("resumed"));
+            (code, _, error) = await HostAsync(Stated, (string[])["accept", .. resume, "--baseline", At("baseline")]);
+            Assert.True(code == 0, error);
+            Assert.Equal(Record("serial"), Record("baseline"));
+            (code, _, error) = await HostAsync(Stated, (string[])["gate", .. one, "--parallel", "4", "--baseline", At("baseline"), "--out", At("gate")]);
+            Assert.True(code == 0, error);
+            Assert.Equal(Record("serial"), Record("gate", "search"));
+
+            // An equal record alone could be a fresh search; a refused mismatch shows that each command read the cut.
+            foreach (string[] command in new string[][]
+            {
+                ["explore", "--out", At("refused")],
+                ["accept", "--baseline", At("refused")],
+            })
+            {
+                (code, _, error) = await HostAsync(Stated, (string[])[.. command, .. resume, "--depth", "1"]);
+                Assert.Equal(2, code);
+                Assert.Contains("The resume depth differs", error);
+                Assert.False(Path.Exists(At("refused")));
+            }
+
+            // A gate refuses even a matching search: its arms may be those of an earlier agent, or the baseline's own.
+            foreach (string source in new[] { "cut", "baseline" })
+            {
+                (code, _, error) = await HostAsync(Stated, (string[])["gate", .. one, "--baseline", At("baseline"), "--resume",
+                    Path.Combine(At(source), "again", "explore.json"), "--out", At("refused")]);
+                Assert.Equal(2, code);
+                Assert.Contains("perturb-host: error: unrecognized arguments: --resume ", error);
+                Assert.False(Path.Exists(At("refused")));
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task TheHostRefusesInvalidParallelAndResume()
+    {
+        string folder = Folder();
+        try
+        {
+            string cut = Path.Combine(folder, "cut"), rejected = Path.Combine(folder, "rejected");
+            Assert.Equal(3, (await HostAsync(Stated, "explore", "--case", "again", "--variant", "fixed", "--budget",
+                "3", "--out", cut)).Code);
+            string saved = Path.Combine(cut, "again", "explore.json"), forged = Path.Combine(folder, "forged.json");
+            var record = JsonNode.Parse(File.ReadAllBytes(saved))!;
+            record["complete"] = true;
+            File.WriteAllText(forged, record.ToJsonString());
+            string[] again = ["--case", "again", "--variant", "fixed"];
+            foreach (var (args, message) in new (string[], string)[]
+            {
+                (["--parallel", "0"], "parallel must be from 1 to 64"),
+                (["--parallel", "65"], "parallel must be from 1 to 64"),
+                (["--parallel", "99999999999999999999"], "parallel must be from 1 to 64"),
+                (["--parallel", "two"], "argument --parallel: invalid integer: 'two'"),
+                (["--parallel", "2", "--parallel", "2"], "option --parallel specified more than once"),
+                (["--resume"], "argument --resume: expected one argument"),
+                (["--resume", saved, "--resume", saved], "option --resume specified more than once"),
+                (["--variant", "fixed", "--resume", saved], "Resume needs exactly one selected case"),
+                (["--case", "charge", .. again, "--resume", saved], "Resume needs exactly one selected case"),
+                (["--case", "charge", "--variant", "fixed", "--resume", saved], "entries differ: harness.prompt"),
+                (["--case", "again", "--variant", "naive", "--resume", saved], "entries differ: harness.workload"),
+                ([.. again, "--manifest", "model=other", "--resume", saved], "entries differ: model"),
+                ([.. again, "--manifest", "harness.workload=x", "--resume", saved], "harness.workload"),
+                ([.. again, "--depth", "1", "--resume", saved], "The resume depth differs"),
+                ([.. again, "--budget", "2", "--resume", saved], "The resume budget is below"),
+                ([.. again, "--resume", Path.Combine(folder, "missing.json")], "missing.json"),
+                ([.. again, "--resume", forged], "perturb-host: "),
+            })
+            {
+                var (code, output, error) = await HostAsync(Stated, (string[])["explore", .. args, "--out", rejected]);
+                Assert.True(code == 2, $"{string.Join(' ', args)}: {code}\n{output}\n{error}");
+                Assert.Contains(message, error);
+                Assert.False(Path.Exists(rejected));
+            }
+            var (refused, _, needed) = await HostAsync((string[])["explore", .. again, "--resume", saved, "--out", rejected]);
+            Assert.Equal(2, refused);
+            Assert.Contains("Resume needs the harness's workload", needed);
+            Assert.False(Path.Exists(rejected));
+            foreach (string option in new[] { "--parallel", "--resume" })
+            {
+                var (code, _, error) = await HostAsync("capabilities", option, "1");
+                Assert.Equal(2, code);
+                Assert.Contains($"unrecognized arguments: {option}", error);
+            }
         }
         finally
         {

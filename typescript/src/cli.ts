@@ -20,7 +20,14 @@ import {
   exploreSemantic,
   runSemantic,
 } from "./envelope.js";
-import { exact, explore, type Candidate, type Exploration } from "./exploration.js";
+import {
+  exact,
+  exploreVerified,
+  validateExplorationResume,
+  type Candidate,
+  type ExploreRunOptions,
+  type Exploration,
+} from "./exploration.js";
 import { migrate } from "./migration.js";
 import {
   Experiment,
@@ -95,7 +102,8 @@ after any command prints this text, and --version prints the version.
                          rules out that failure rate (10 to 9999 basis points,
                          at a confidence of 5000 to 9999, default 9500)
   explore PATH           search the faults a definition allows for minimal sets
-      [--variant {fixed,broken}] [--depth N] [--budget N] [--out DIR]
+      [--variant {fixed,broken}] [--depth N] [--budget N] [--parallel N]
+      [--resume PATH] [--out DIR]
       [--stop-file PATH] [--manifest KEY=VALUE] that violate it
       [--alone OP]       try faults on OP only by themselves
       [--sarif]
@@ -165,6 +173,8 @@ interface Options {
   readonly model: string;
   readonly depth: string | null;
   readonly budget: string | null;
+  readonly parallel: string | null;
+  readonly resume: string | null;
   readonly bound: string | null;
   readonly confidence: string | null;
   readonly out: string | null;
@@ -186,7 +196,7 @@ function value(arg: string | undefined): boolean {
 }
 
 /** The integer options, which take an optional minus sign and ASCII digits only. */
-const INTEGERS = ["--seed", "--trial", "--depth", "--budget", "--bound", "--confidence", "--replicates"];
+const INTEGERS = ["--seed", "--trial", "--depth", "--budget", "--parallel", "--bound", "--confidence", "--replicates"];
 
 /** Space, tab, line feed, vertical tab, form feed and carriage return: what a blank --stop-file holds. */
 const BLANK = /^[ \t\n\v\f\r]*$/;
@@ -212,7 +222,7 @@ function parse(command: string, args: readonly string[]): Options {
     "verify-campaign": ["--out"],
     pool: ["--before", "--out", "--bound", "--confidence"],
     run: ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out", "--sarif"],
-    explore: ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],
+    explore: ["--variant", "--depth", "--budget", "--parallel", "--resume", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],
     "semantic run": ["--variant", "--out", "--stop-file"],
     "semantic explore": ["--variant", "--out", "--stop-file", "--budget"],
     "semantic verify": [],
@@ -356,6 +366,8 @@ function parse(command: string, args: readonly string[]): Options {
     model: values.get("--model") ?? "model",
     depth: values.get("--depth") ?? null,
     budget: values.get("--budget") ?? null,
+    parallel: values.get("--parallel") ?? null,
+    resume: values.get("--resume") ?? null,
     bound: values.get("--bound") ?? null,
     confidence: values.get("--confidence") ?? null,
     out: values.get("--out") ?? null,
@@ -874,24 +886,43 @@ async function main(argv: readonly string[]): Promise<number> {
       return exitCode(summary.assurance ?? summary);
     }
     if (command === "explore") {
-      const manifest = manifestOf(args.manifest);
       const out = args.out ?? "perturb-explore";
       claim(out, "exploration");
+      const manifest = manifestOf(args.manifest);
+      const resume = args.resume === null ? undefined : readExploration(args.resume);
       const [plan, hosted] = definition(args.path);
       requireRunnable(plan);
       const [scenario, ops] = builtin(plan.target, args.variant);
+      const depth = args.depth === null ? 2 : Number(args.depth);
+      const budget = args.budget === null ? 256 : Number(args.budget);
+      const parallel = args.parallel === null ? 1 : Number(args.parallel);
+      if (!Number.isInteger(depth) || depth < 1 || depth > 16) {
+        throw new ValidationError("depth must be from 1 to 16");
+      }
+      if (!Number.isInteger(budget) || budget < 1 || budget > 10000) {
+        throw new ValidationError("budget must be from 1 to 10000");
+      }
+      if (!Number.isInteger(parallel) || parallel < 1 || parallel > 64) {
+        throw new ValidationError("parallel must be from 1 to 64");
+      }
+      const settings: Omit<ExploreRunOptions, "resume" | "stop" | "signal"> = {
+        target: plan.target,
+        operations: ops,
+        variant: args.variant,
+        depth,
+        budget,
+        parallel,
+        interventions: hosted,
+        alone: args.alone,
+        ...(args.manifest.length > 0 ? { manifest } : {}),
+      };
+      if (resume !== undefined) validateExplorationResume(plan, settings, resume);
       const found = await cooperatively(
         (stop) =>
-          explore(plan, scenario, {
-            target: plan.target,
-            operations: ops,
-            variant: args.variant,
-            depth: args.depth === null ? 2 : Number(args.depth),
-            budget: args.budget === null ? 256 : Number(args.budget),
+          exploreVerified(plan, scenario, {
+            ...settings,
             stop,
-            interventions: hosted,
-            manifest,
-            alone: args.alone,
+            ...(resume !== undefined ? { resume } : {}),
           }),
         args.stopFile,
       );

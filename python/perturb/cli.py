@@ -14,8 +14,16 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from ._campaign import compare_campaign, plan_campaign, verify_campaign
-from .engine import Intervention, _assurance, _assurance_text, _required, phase_of, run
-from .exploration import Exploration, _exact, explore
+from .api import explore
+from .engine import (
+    Intervention,
+    _assurance,
+    _assurance_text,
+    _required,
+    phase_of,
+    run,
+)
+from .exploration import Exploration, _exact
 from .migration import TARGET, migrate
 from .model import (
     LEGACY,
@@ -394,6 +402,21 @@ def main() -> int:
         help="run at most N candidates (1 to 10000)",
     )
     exploring.add_argument(
+        "--parallel",
+        action=_Once,
+        type=_strict_int,
+        default=1,
+        metavar="N",
+        help="run proposals concurrently (1 to 64), committing in proposal order",
+    )
+    exploring.add_argument(
+        "--resume",
+        action=_Once,
+        type=Path,
+        metavar="PATH",
+        help="continue a reader-verified, incomplete explore.json",
+    )
+    exploring.add_argument(
         "--out", action=_Once, type=Path, default=Path("perturb-explore")
     )
     exploring.add_argument(
@@ -544,8 +567,8 @@ def main() -> int:
         if args.command == "migrate":
             return _migrate(args.path, args.check, args.out)
         if args.command == "explore":
-            manifest = check_manifest(dict(_pair(item) for item in args.manifest))
             claim(args.out, "exploration")
+            manifest = check_manifest(dict(_pair(item) for item in args.manifest))
             plan, hosted = _definition(args.path)
             if plan.script is not None:
                 raise ValueError("Built-in scenarios cannot run a recorded script")
@@ -559,6 +582,8 @@ def main() -> int:
                     variant=args.variant,
                     depth=args.depth,
                     budget=args.budget,
+                    parallel=args.parallel,
+                    resume=args.resume,
                     stop=stop,
                     interventions=hosted,
                     manifest=manifest,

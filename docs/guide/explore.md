@@ -6,6 +6,38 @@ A definition tests the faults you planned. Exploration tests the faults at every
 perturb explore experiments\explore\refund.json --variant broken --depth 2 --budget 256 --out found
 ```
 
+For a longer v3 search, run independent candidates concurrently and continue a
+verified cut with a larger candidate budget:
+
+```powershell
+perturb explore experiments\budget\search-down.json --depth 3 --budget 20 --parallel 8 --out cut
+perturb explore experiments\budget\search-down.json --depth 3 --budget 256 --parallel 8 --resume cut\explore.json --out continued
+```
+
+`--parallel` accepts 1 through 64 and defaults to 1. Results commit in proposal
+order regardless of completion order. `--resume` verifies the earlier record and
+requires the same design, registrations, target, variant, depth and `alone`
+settings; it rejects v1 records and a budget below the recorded candidate count.
+Neither option is written to the record. At a cut, speculative results do not
+become candidates or findings; the remaining proposals are counted as in a
+serial search. A harness running in parallel needs a fresh environment and agent
+object for every arm; a factory that returns an earlier one ends the search with
+`HarnessError` (`HarnessException`) and no result.
+
+To resume a harness search, state a `workload` where you build the harness:
+
+```python
+harness = attach(build, environment=Shop, send=send, workload=f"refund-agent@{commit}/enforced")
+```
+
+In C# it is `HarnessOptions.Workload`. It must name everything that decides what
+an arm does: the agent's code and variant, model and settings, tools, starting
+data and measures. Perturb trusts it and only compares it, so change it whenever
+one of them changes. A resume is refused without a workload, or when the
+workload, prompt or a manifest entry differs from the saved search. The record
+holds fingerprints of the workload and prompt, not their text. `gate` does not
+accept `--resume`.
+
 ```python
 from pathlib import Path
 

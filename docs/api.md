@@ -32,6 +32,10 @@ Perturb rejects a fault that the operation cannot express before any trial runs.
 - [CI and the command line](guide/ci.md): exit codes, SARIF for code scanning, migrating definitions, command-line arguments, output folders and the gate action.
 - [Extend Perturb](guide/extend.md): write an adapter, add a custom fault or an evaluator, and validate an extension.
 
+Exploration accepts a worker count and a verified resume file as run settings.
+See [parallel and resumed searches](guide/explore.md) for the limits, identity
+requirement and command-line examples.
+
 ### Moved findings (unreleased)
 
 `compareSearches` / `perturb.reporting.compare_searches` / `SearchComparison.Compute` add a `moved` result for a later finding that corresponds to an earlier finding after control calls shift. An exact earlier finding takes priority; an earlier passed candidate alone does not prevent a move. A moved result does not change the verdict and carries the later finding plus the earlier finding and faults it claims ([ADR 0059](adr/0059-moved-findings.md), [#87](https://github.com/yoichiozaki/perturb/issues/87)).

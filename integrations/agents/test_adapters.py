@@ -4044,7 +4044,7 @@ def naive(turn: Turn) -> ToolCall | str:
     return "Your plan is changed."
 
 
-def plans(api, models=None, late=False):
+def plans(api, models=None, late=False, workload=None):
     def build(env, wiring):
         model = ScriptedModel(naive)
         if models is not None:
@@ -4083,6 +4083,7 @@ def plans(api, models=None, late=False):
         name="plans",
         reads=["get_plan"],
         commits={"change_plan": lambda env: len(env.changes)},
+        workload=workload,
     )
     harness.invariant(ONCE, lambda env: len(env.changes), at_most=1)
     harness.goal("The plan is changed", lambda env: len(env.changes) >= 1)
@@ -4103,6 +4104,29 @@ def test_harness_discovery_reads_the_agents_tools_without_reaching_the_model():
     assert not any("model" in gap for gap in found.gaps)
     (model,) = models
     assert model.requests == 0
+
+
+def test_harness_search_resumes_only_for_the_workload_the_adapter_was_given(tmp_path):
+    prompt = "Move c-1 to max"
+    cut = asyncio.run(plans("chat", workload="plans-1").explore(prompt, budget=2))
+    cut.write(tmp_path)
+    saved = tmp_path / "explore.json"
+    resumed = asyncio.run(
+        plans("chat", workload="plans-1").explore(prompt, resume=saved)
+    )
+    whole = asyncio.run(plans("chat", workload="plans-1").explore(prompt))
+    assert not cut.complete and resumed.complete
+    assert resumed.exploration.document() == whole.exploration.document()
+    for workload, message in [
+        ("plans-2", "entries differ: harness.workload"),
+        (None, "needs the harness's workload"),
+    ]:
+        models = []
+        with pytest.raises(ValueError, match=message):
+            asyncio.run(
+                plans("chat", models, workload=workload).explore(prompt, resume=saved)
+            )
+        assert sum(model.requests for model in models) == 0
 
 
 @pytest.mark.parametrize("api", ["chat", "responses"])

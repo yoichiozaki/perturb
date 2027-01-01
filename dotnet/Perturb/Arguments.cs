@@ -49,6 +49,9 @@ namespace Perturb.Cli
         /// <summary>The scaffold <c>init --agent</c> writes.</summary>
         public string? Agent { get; init; }
 
+        /// <summary>The cut exploration <c>--resume</c> continues, in <c>explore</c> or a host's <c>explore</c> or <c>accept</c>.</summary>
+        public string? Resume { get; init; }
+
         public IReadOnlyList<string> Tasks { get; init; } = [];
 
         public IReadOnlyDictionary<string, string> Values { get; init; } = new Dictionary<string, string>();
@@ -75,7 +78,7 @@ namespace Perturb.Cli
     {
         // What a host's explore, accept and gate read; declared before the table that uses it.
         private static readonly string[] Searching =
-            ["--variant", "--case", "--depth", "--budget", "--minutes", "--stop-file", "--manifest"];
+            ["--variant", "--case", "--depth", "--budget", "--parallel", "--minutes", "--stop-file", "--manifest"];
 
         private static readonly Dictionary<string, string[]> Allowed = new(StringComparer.Ordinal)
         {
@@ -92,7 +95,8 @@ namespace Perturb.Cli
             ["plan-campaign"] = ["--task", "--replicates", "--system", "--revision", "--dataset", "--version", "--out"],
             ["verify-campaign"] = ["--out"],
             ["run"] = ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out", "--sarif"],
-            ["explore"] = ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],
+            ["explore"] = ["--variant", "--depth", "--budget", "--parallel", "--resume", "--out", "--stop-file",
+                "--manifest", "--alone", "--sarif"],
             ["semantic run"] = ["--variant", "--out", "--stop-file"],
             ["semantic explore"] = ["--variant", "--out", "--stop-file", "--budget"],
             ["semantic verify"] = [],
@@ -100,8 +104,9 @@ namespace Perturb.Cli
             ["migrate"] = ["--check", "--out"],
             // The commands of a team's own host (ADR 0057).
             ["host capabilities"] = ["--variant"],
-            ["host explore"] = [.. Searching, "--out"],
-            ["host accept"] = [.. Searching, "--baseline"],
+            ["host explore"] = [.. Searching, "--resume", "--out"],
+            ["host accept"] = [.. Searching, "--resume", "--baseline"],
+            // A gate judges arms of the current agent, which a saved search cannot prove, so it takes no --resume.
             ["host gate"] = [.. Searching, "--baseline", "--out"],
             ["host reproduce"] = ["--variant", "--out"],
         };
@@ -109,8 +114,8 @@ namespace Perturb.Cli
         // The scaffolds the .NET command line writes.
         internal static readonly string[] Agents = ["plain", "extensions-ai"];
 
-        private static readonly string[] IntegerOptions = ["--seed", "--depth", "--budget", "--bound", "--confidence",
-            "--minutes", "--replicates", "--trial"];
+        private static readonly string[] IntegerOptions = ["--seed", "--depth", "--budget", "--parallel", "--bound",
+            "--confidence", "--minutes", "--replicates", "--trial"];
 
         // A negative number, which argparse reads as a value rather than an option (Python 3.11 to 3.13).
         [GeneratedRegex(@"\A(?:-[0-9]+|-[0-9]*\.[0-9]+)\z", RegexOptions.CultureInvariant)]
@@ -280,6 +285,7 @@ namespace Perturb.Cli
                 Values = values,
                 Baseline = values.GetValueOrDefault("--baseline"),
                 Agent = values.GetValueOrDefault("--agent"),
+                Resume = values.GetValueOrDefault("--resume"),
                 Model = values.GetValueOrDefault("--model"),
                 Sarif = values.ContainsKey("--sarif"),
                 Check = values.ContainsKey("--check"),

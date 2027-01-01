@@ -62,7 +62,7 @@ namespace Perturb.Cli
                                      rules out that failure rate (10 to 9999 basis points,
                                      at a confidence of 5000 to 9999, default 9500)
               explore PATH           search the faults a definition allows for minimal sets
-                  [--variant {fixed,broken}] [--depth N] [--budget N] [--out DIR]
+                  [--variant {fixed,broken}] [--depth N] [--budget N] [--parallel N] [--resume PATH] [--out DIR]
                   [--stop-file PATH] [--manifest KEY=VALUE] that violate it
                   [--alone OP]       try faults on OP only by themselves
                   [--sarif]
@@ -406,17 +406,22 @@ namespace Perturb.Cli
         private static async Task<int> ExploreAsync(Options options, CancellationToken token, Func<bool>? stopRequested)
         {
             string directory = options.Out ?? "perturb-explore", variant = options.Variant;
-            int depth = options.Integer("--depth") ?? 2, budget = options.Integer("--budget") ?? 256;
+            Reports.Claim(directory, "exploration");
+            int depth = options.Integer("--depth") ?? 2;
+            var resume = options.Resume is { } path
+                ? Exploration.Parse(Read(path, Exploration.ByteLimit))
+                : null;
+            int budget = options.Integer("--budget") ?? 256;
+            int parallel = options.Integer("--parallel") ?? 1;
             string? stopFile = options.StopFile is { } given ? Path.GetFullPath(given) : null;
             var manifest = Manifest(options);
             _ = Runner.Provenance(manifest);
-            Reports.Claim(directory, "exploration");
             var (experiment, hosted, _) = Definition(options.Path);
             var runner = new Runner(ScenarioRegistry.BuiltIns(), hosted,
                 stop: () => stopRequested?.Invoke() == true || (stopFile is not null && Path.Exists(stopFile)));
             runner.Validate(experiment);
             var exploration = await runner.ExploreAsync(experiment, variant, depth, budget, token, manifest,
-                options.Alone);
+              options.Alone, parallel: parallel, resume: resume);
             Reports.WriteExploration(exploration, directory, options.Sarif ? options.Path : null);
             foreach (var line in Findings(exploration)) Console.WriteLine(line);
             Console.WriteLine(Path.Combine(directory, "explore.html"));

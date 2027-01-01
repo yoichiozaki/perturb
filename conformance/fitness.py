@@ -567,7 +567,7 @@ def ts_problems(manifest: dict, lock: dict, sources: dict[str, str]) -> list[str
 
 def ts_exports(index: str) -> list[str]:
     """The names typescript/src/index.ts exports, types included."""
-    names = []
+    names = re.findall(r"^export\s+(?:async\s+)?function\s+(\w+)\b", index, re.M)
     for block in re.findall(r"export\s*\{([^}]*)\}", index):
         for item in block.split(","):
             item = item.strip()
@@ -622,6 +622,7 @@ def ts_surface(names: list[str]) -> dict[str, list[str]]:
         "report",
         "targets",
         "envelope",
+        "index",
     ):
         path = built / f"{stem}.d.ts"
         assert path.is_file(), f"Build the TypeScript engine first: {path} is missing"

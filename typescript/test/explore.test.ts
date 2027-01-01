@@ -11,6 +11,7 @@ import { test } from "node:test";
 
 import {
   Experiment,
+  ExperimentStopped,
   Exposure,
   Fault,
   Injected,
@@ -35,6 +36,7 @@ import {
 } from "../src/index.js";
 import type { JsonObject } from "../src/model.js";
 import { Exploration as ExplorationClass, SEARCH_LIMIT, type Candidate } from "../src/exploration.js";
+import { Boundary, Search, Site, effects, exploreVerified } from "../src/exploration.js";
 import { readExplorationDocument } from "../src/reader.js";
 import { compareSearches, pythonJson } from "../src/report.js";
 import { ROOT } from "./support.js";
@@ -45,6 +47,8 @@ const ORDERS = Experiment.load(join(ROOT, "experiments/explore/cart.json"));
 interface Settings {
   readonly depth?: number;
   readonly budget?: number;
+  readonly parallel?: number;
+  readonly resume?: string;
   readonly alone?: readonly string[];
   readonly trials?: number;
   readonly interventions?: Readonly<Record<string, Intervention>>;
@@ -58,6 +62,8 @@ function search(plan: Experiment, variant: string, settings: Settings = {}): Pro
     variant,
     ...(settings.depth !== undefined ? { depth: settings.depth } : {}),
     ...(settings.budget !== undefined ? { budget: settings.budget } : {}),
+    ...(settings.parallel !== undefined ? { parallel: settings.parallel } : {}),
+    ...(settings.resume !== undefined ? { resume: settings.resume } : {}),
     ...(settings.alone !== undefined ? { alone: settings.alone } : {}),
   });
 }
@@ -608,6 +614,583 @@ test("the budget bounds the runs and leaves the search incomplete", async () => 
   assert.deepStrictEqual([found.verdict, found.complete, exitCode(found)], ["violation", false, 1]);
 });
 
+test("parallel executions overlap, finish in reverse, and commit in proposal order", async () => {
+  const plan = definition([{ operation: "get", kind: "fail", invocation: 10 }], [
+    { kind: "max", metric: "lost", limit: 0 },
+  ]);
+  let active = 0;
+  let maximum = 0;
+  let finishSecond!: () => void;
+  const secondFinished = new Promise<void>((resolve) => {
+    finishSecond = resolve;
+  });
+  const finishes: string[] = [];
+  const scenario: Scenario = async (s) => {
+    let lost = 0;
+    try {
+      await s.call("get", value);
+    } catch (error) {
+      if (!(error instanceof Injected)) throw error;
+      lost = 1;
+      active += 1;
+      maximum = Math.max(maximum, active);
+      if (error.kind === "fail") {
+        await secondFinished;
+        await new Promise<void>((resolve) => setTimeout(resolve, 15));
+        finishes.push("fail");
+      } else if (error.kind === "timeout") {
+        finishes.push("timeout");
+        finishSecond();
+      } else {
+        finishes.push(error.kind);
+      }
+      active -= 1;
+    }
+    return { lost };
+  };
+  const found = await explore(plan, scenario, {
+    target: "probe",
+    operations: { get: "call" },
+    parallel: 2,
+  });
+  assert.ok(maximum > 1, `overlap was ${maximum}`);
+  assert.deepStrictEqual(finishes.slice(0, 2), ["timeout", "fail"]);
+  assert.deepStrictEqual(
+    found.candidates.slice(0, 2).map((candidate) => candidate.faults[0]?.kind),
+    ["fail", "timeout"],
+  );
+});
+
+test("parallel cancellation awaits every in-flight candidate", async () => {
+  const plan = definition([{ operation: "get", kind: "fail", invocation: 10 }], [
+    { kind: "max", metric: "lost", limit: 0 },
+  ]);
+  const controller = new AbortController();
+  let started = 0;
+  let signalStarted!: () => void;
+  const bothStarted = new Promise<void>((resolve) => {
+    signalStarted = resolve;
+  });
+  let finished = 0;
+  const scenario: Scenario = async (s) => {
+    try {
+      await s.call("get", value);
+      return { lost: 0 };
+    } catch (error) {
+      if (!(error instanceof Injected)) throw error;
+      started += 1;
+      if (started === 2) signalStarted();
+      await new Promise<void>((resolve) => {
+        controller.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      finished += 1;
+      return { lost: 1 };
+    }
+  };
+  const cancelled = explore(plan, scenario, {
+    target: "probe",
+    operations: { get: "call" },
+    parallel: 2,
+    signal: controller.signal,
+  });
+  await bothStarted;
+  const reason = new Error("operator stopped");
+  controller.abort(reason);
+  await assert.rejects(cancelled, (error: unknown) => error === reason);
+  assert.equal(finished, 2);
+});
+
+test("cancellation at commit prevents recording buffered results", async () => {
+  const plan = Experiment.load(join(ROOT, "experiments/budget/search-down.json"));
+  const [scenario, operations] = builtin(plan.target, "fixed");
+  const controller = new AbortController();
+  const recorded: number[] = [];
+  await assert.rejects(
+    explore(plan, scenario, {
+      target: plan.target,
+      operations,
+      parallel: 8,
+      budget: 2,
+      signal: controller.signal,
+      progress: (count) => {
+        recorded.push(count);
+        controller.abort();
+      },
+    }),
+    (error: unknown) => error === controller.signal.reason,
+  );
+  assert.deepStrictEqual(recorded, [1]);
+});
+
+test("parallel cuts count only supersets of committed findings", async () => {
+  const plan = Experiment.load(join(ROOT, "experiments/budget/search-down.json"));
+  const [scenario, operations] = builtin(plan.target, "broken");
+  const settings = { target: plan.target, operations, variant: "broken", depth: 3 };
+  const limit = SEARCH_LIMIT.bytes;
+  try {
+    const prefix = await explore(plan, scenario, { ...settings, budget: 10 });
+    for (const cut of ["budget", "stop", "size", "none"]) {
+      // Leave room for the boundary counts but not another candidate.
+      SEARCH_LIMIT.bytes = cut === "size" ? pythonJson(prefix.document(), "compact").length + 200 : limit;
+      const run = async (parallel: number): Promise<Exploration> => {
+        let recorded = 0;
+        return explore(plan, scenario, {
+          ...settings,
+          parallel,
+          budget: cut === "budget" ? 10 : 256,
+          stop: () => cut === "stop" && recorded >= 10,
+          progress: (count) => { recorded = count; },
+        });
+      };
+      const serial = await run(1);
+      const workers = await run(8);
+      assert.ok(workers.boundary !== null);
+      assert.equal(workers.complete, cut === "none");
+      if (cut !== "none") {
+        const omitted = workers.boundary[cut === "stop" ? "stopped" : (cut as "size" | "budget")];
+        assert.deepStrictEqual([workers.candidates.length, omitted, workers.boundary.superset], [10, 10, 1], cut);
+      }
+      const bytes = pythonJson(workers.document(), "compact");
+      assert.equal(bytes, pythonJson(serial.document(), "compact"), cut);
+      assert.equal(pythonJson(readExplorationDocument(JSON.parse(bytes) as JsonObject).document(), "compact"), bytes);
+    }
+  } finally {
+    SEARCH_LIMIT.bytes = limit;
+  }
+});
+
+test("a frontier added after the proposal cursor reaches an empty queue is searched", async () => {
+  const plan = definition([{ operation: "first", kind: "fail", invocation: 10 }], [
+    { kind: "max", metric: "lost", limit: 0 },
+  ]);
+  const found = await explore(
+    plan,
+    async (s) => {
+      let failedFirst = false;
+      try {
+        await s.call("first", value);
+      } catch (error) {
+        if (!(error instanceof Injected)) throw error;
+        failedFirst = true;
+      }
+      if (failedFirst) await s.call("later", value);
+      return { lost: 0 };
+    },
+    { target: "probe", operations: { first: "call", later: "call" }, parallel: 4, depth: 2 },
+  );
+  assert.ok(found.candidates.some((candidate) => candidate.faults.length === 2));
+  assert.equal(found.complete, true);
+});
+
+test("a cut search resumes from verified frontiers without re-running saved candidates", async () => {
+  const fixture = JSON.parse(readFileSync(join(ROOT, "conformance/parallel-search.json"), "utf8")) as {
+    plan: string;
+    variant: string;
+    depth: number;
+    cutBudget: number;
+    budget: number;
+    serial: number;
+    parallel: number;
+    candidates: number;
+  };
+  const plan = Experiment.load(join(ROOT, fixture.plan));
+  const [base, operations] = builtin(plan.target, fixture.variant);
+  let calls = 0;
+  const scenario: Scenario = async (s) => {
+    calls += 1;
+    return base(s);
+  };
+  const settings = {
+    target: plan.target,
+    operations,
+    variant: fixture.variant,
+    depth: fixture.depth,
+  };
+  const serial = await explore(plan, scenario, {
+    ...settings,
+    budget: fixture.budget,
+    parallel: fixture.serial,
+  });
+  const cut = await explore(plan, scenario, {
+    ...settings,
+    budget: fixture.cutBudget,
+    parallel: fixture.serial,
+  });
+  assert.deepStrictEqual([cut.candidates.length, cut.complete], [fixture.cutBudget, false]);
+  const beforeResume = calls;
+  const directory = temporary();
+  try {
+    const path = join(directory, "cut.json");
+    writeFileSync(path, pythonJson(cut.document(), "compact"));
+    await assert.rejects(
+      explore(plan, scenario, { ...settings, variant: "broken", resume: path }),
+      /Resume variant differs/,
+    );
+    const resumed = await explore(plan, scenario, {
+      ...settings,
+      budget: fixture.budget,
+      parallel: fixture.parallel,
+      resume: path,
+      manifest: { source: "continued" },
+    });
+    assert.equal(calls - beforeResume, 2 * plan.trials * (fixture.candidates - fixture.cutBudget));
+    assert.equal(pythonJson(resumed.document(), "compact"), pythonJson(serial.document(), "compact"));
+    assert.equal(resumed.candidates.length, fixture.candidates);
+
+    const completePath = join(directory, "complete.json");
+    writeFileSync(completePath, pythonJson(serial.document(), "compact"));
+    const beforeCompleteResume = calls;
+    await assert.rejects(
+      explore(plan, scenario, { ...settings, resume: completePath, signal: AbortSignal.abort() }),
+      { name: "AbortError" },
+    );
+    const unchanged = await explore(plan, scenario, { ...settings, budget: fixture.budget, resume: completePath });
+    assert.equal(calls, beforeCompleteResume);
+    assert.equal(pythonJson(unchanged.document(), "compact"), pythonJson(serial.document(), "compact"));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+/** A v3alpha1 definition of three calls to get, each explored with fail and timeout. */
+function looks(): Experiment {
+  return Experiment.parse({
+    ...definition([{ operation: "get", kind: "fail", invocation: 10 }], [{ kind: "max", metric: "lost", limit: 0 }]).definition(),
+    apiVersion: "perturb.dev/v3alpha1",
+  });
+}
+
+/** Look three times; reached names the fault an arm met, which then may wait or stop the search. */
+function looking(reached: (fault: string, s: Session) => Promise<void>): Scenario {
+  return async (s) => {
+    for (let n = 1; n <= 3; n += 1) {
+      try {
+        await s.call("get", value);
+      } catch (error) {
+        if (!(error instanceof Injected)) throw error;
+        await reached(`${error.kind} ${n}`, s);
+      }
+    }
+    return { lost: 0 };
+  };
+}
+
+function gate(): [Promise<void>, () => void] {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return [opened, open];
+}
+
+const LOOKS = { target: "probe", operations: { get: "call" }, depth: 1 } as const;
+
+/** The search as a reader takes it from its explore.json. */
+function reread(found: Exploration): Exploration {
+  return readExplorationDocument(JSON.parse(pythonJson(found.document(), "compact")) as JsonObject);
+}
+
+/** Resuming cut must give the bytes of an uninterrupted search. */
+async function continues(cut: Exploration): Promise<void> {
+  const directory = temporary();
+  try {
+    const path = join(directory, "cut.json");
+    writeFileSync(path, pythonJson(cut.document(), "compact"));
+    const calm = looking(async () => {});
+    const resumed = await explore(looks(), calm, { ...LOOKS, resume: path });
+    const whole = await explore(looks(), calm, LOOKS);
+    assert.equal(whole.candidates.length, 6);
+    assert.equal(pythonJson(resumed.document(), "compact"), pythonJson(whole.document(), "compact"));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+test("a stop amid parallel work keeps the completed prefix and no aborted candidate", async () => {
+  // The third candidate waits for the first two to be recorded, so a search
+  // that waits for its whole batch first reaches the deadline instead.
+  const [recorded, record] = gate();
+  const [later, finishLater] = gate();
+  let halt = false;
+  let started = 0;
+  const cut = await explore(
+    looks(),
+    looking(async (fault, s) => {
+      started += 1;
+      if (fault === "timeout 2") {
+        // Completes after the interrupted candidate's place: never recorded.
+        void Promise.resolve().then(() => setTimeout(finishLater, 20));
+      }
+      if (fault === "fail 2") {
+        await recorded;
+        await later;
+        halt = true;
+        await s.call("get", value);
+      }
+    }),
+    {
+      ...LOOKS,
+      parallel: 3,
+      stop: () => halt,
+      progress: (count) => {
+        if (count === 2) record();
+      },
+    },
+  );
+  assert.deepStrictEqual(short(cut), [["passed", "fail get 1"], ["passed", "timeout get 1"]]);
+  assert.ok(started > 3, "a completed candidate's place was not filled");
+  assert.deepStrictEqual([cut.complete, cut.verdict, cut.boundary?.stopped], [false, "incomplete", 4]);
+  await continues(cut);
+});
+
+test("a stop at a commit drops the next candidate even if it had completed", async () => {
+  const [second, finishSecond] = gate();
+  let halt = false;
+  const reached: string[] = [];
+  const cut = await explore(
+    looks(),
+    looking(async (fault) => {
+      reached.push(fault);
+      if (fault === "timeout 1") setTimeout(finishSecond, 0);
+      if (fault === "fail 1") {
+        await second;
+        await new Promise<void>((resolve) => setTimeout(resolve, 20));
+      }
+    }),
+    {
+      ...LOOKS,
+      parallel: 2,
+      stop: () => halt,
+      progress: () => {
+        halt = true;
+      },
+    },
+  );
+  assert.deepStrictEqual(short(cut), [["passed", "fail get 1"]]);
+  assert.deepStrictEqual(reached, ["fail 1", "timeout 1"]);
+  assert.equal(cut.boundary?.stopped, 5);
+  await continues(cut);
+});
+
+test("a stop after any candidate gives the serial search's bytes", async () => {
+  const plan = Experiment.load(join(ROOT, "experiments/budget/search-down.json"));
+  const [scenario, operations] = builtin(plan.target, "broken");
+  const settings = { target: plan.target, operations, variant: "broken", depth: 3 };
+  const count = (await explore(plan, scenario, settings)).candidates.length;
+  for (let at = 1; at <= count; at += 1) {
+    const run = async (parallel: number): Promise<string> => {
+      let recorded = 0;
+      const found = await explore(plan, scenario, {
+        ...settings,
+        parallel,
+        stop: () => recorded >= at,
+        progress: (n) => { recorded = n; },
+      });
+      assert.deepStrictEqual([found.candidates.length, found.complete], [at, at === count]);
+      return pythonJson(found.document(), "compact");
+    };
+    assert.equal(await run(8), await run(1), `stop after ${at}`);
+  }
+});
+
+test("a stop seen once between candidates starts nothing more", async () => {
+  for (const parallel of [1, 4]) {
+    let arms = 0;
+    let ended = 0;
+    let polls = 0;
+    const found = await explore(
+      looks(),
+      async (s) => {
+        arms += 1;
+        const metrics = await looking(async () => {})(s);
+        ended += 1;
+        return metrics;
+      },
+      // True exactly once, at the first poll after the control's own last one.
+      { ...LOOKS, parallel, stop: () => ended === 1 && ++polls === 2 },
+    );
+    assert.deepStrictEqual([arms, found.control, found.candidates.length], [1, "passed", 0]);
+    assert.deepStrictEqual([found.complete, found.boundary?.stopped], [false, 6]);
+  }
+});
+
+test("resuming an interrupted baseline runs its controls again", async () => {
+  let arms = 0;
+  const calm = looking(async () => {});
+  const cut = await explore(looks(), calm, { ...LOOKS, stop: () => true });
+  assert.deepStrictEqual([cut.control, cut.candidates.length], ["incomplete", 0]);
+  await continues(cut);
+  // Negative control: a failing control decided the search, so nothing reruns.
+  const lost: Scenario = async (s) => {
+    arms += 1;
+    await calm(s);
+    return { lost: 1 };
+  };
+  const failing = reread(await explore(looks(), lost, LOOKS));
+  assert.deepStrictEqual([failing.control, arms], ["violation", 1]);
+  assert.equal(await exploreVerified(looks(), lost, { ...LOOKS, resume: failing }), failing);
+  assert.equal(arms, 1);
+  // Nor does a control left undecided by anything but an abort.
+  for (const [scenario, plan, issue] of [
+    [async () => { throw new Error("defect"); }, looks(), "infrastructure"],
+    [async () => ({}), looks(), "missing-1"],
+    [
+      async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 250));
+        return { lost: 0 };
+      },
+      Experiment.parse({ ...looks().definition(), deadline_ms: 100 }),
+      "deadline",
+    ],
+  ] as [Scenario, Experiment, string][]) {
+    const undecided = reread(await explore(plan, scenario, LOOKS));
+    assert.deepStrictEqual([undecided.control, undecided.boundary?.baseline[0]?.issues], ["incomplete", [issue]]);
+    assert.equal(await exploreVerified(plan, calm, { ...LOOKS, resume: undecided }), undecided);
+  }
+});
+
+test("a stop seen once by a running candidate stops the search", async () => {
+  for (const parallel of [1, 4]) {
+    let halt = false;
+    const found = await explore(
+      looks(),
+      looking(async (fault) => {
+        if (fault === "fail 1") halt = true;
+      }),
+      {
+        ...LOOKS,
+        parallel,
+        stop: () => {
+          const once = halt;
+          halt = false;
+          return once;
+        },
+      },
+    );
+    assert.ok(!found.candidates.some((c) => c.issues.includes("aborted")));
+    assert.equal(found.complete, false);
+    await continues(found);
+  }
+});
+
+test("a deadline or infrastructure error is recorded while a stop holds, and an abort is not", async () => {
+  const plan = Experiment.parse({
+    ...looks().definition(),
+    deadline_ms: 100,
+    checks: [{ kind: "evaluator", name: "sound" }],
+  });
+  delete process.env["PERTURB_STOP"];
+  for (const env of [false, true]) {
+    for (const parallel of [1, 4]) {
+      for (const issue of ["infrastructure", "deadline", "aborted"]) {
+        let halt = false;
+        const hold = (): void => {
+          if (env) process.env["PERTURB_STOP"] = "1";
+          else halt = true;
+        };
+        try {
+          let defect = false;
+          const found = await explore(
+            plan,
+            async (s) => {
+              let first = false;
+              await looking(async (fault) => {
+                if (fault !== "fail 1") return;
+                first = true;
+                if (issue === "infrastructure") return;
+                hold();
+                // The arm sees the stop before it ends in its own way.
+                await assert.rejects(s.call("get", value), ExperimentStopped);
+                if (issue === "deadline") await new Promise<void>((resolve) => setTimeout(resolve, 250));
+              })(s);
+              return { lost: first ? 1 : 0 };
+            },
+            {
+              ...LOOKS,
+              parallel,
+              stop: () => halt,
+              evaluators: {
+                // Judging follows the arm's last poll, so its error is no abort.
+                sound: (observation) => {
+                  if (observation.metrics.get("lost") !== 1) return true;
+                  defect = true;
+                  hold();
+                  throw new Error("defect");
+                },
+              },
+            },
+          );
+          const recorded = issue === "aborted" ? [] : [["incomplete", [issue]]];
+          const label = `${issue}, ${env ? "PERTURB_STOP" : "predicate"}, parallel ${parallel}`;
+          assert.equal(defect, issue === "infrastructure", label);
+          assert.deepStrictEqual(found.candidates.map((c) => [c.verdict, c.issues]), recorded, label);
+          assert.deepStrictEqual([found.complete, found.boundary?.stopped], [false, 6 - recorded.length], label);
+          assert.deepStrictEqual(reread(found).document()["candidates"], found.document()["candidates"]);
+        } finally {
+          delete process.env["PERTURB_STOP"];
+        }
+      }
+    }
+  }
+});
+
+test("a resumed search copies more calls than an argument list holds", async () => {
+  const calm = looking(async () => {});
+  const cut = reread(await explore(looks(), calm, { ...LOOKS, budget: 1 }));
+  const saved = cut.boundary as Boundary;
+  const varied = new Array<VariedCall>(200_000).fill(new VariedCall(0, "get", "agent", 9, 1));
+  const large = new ExplorationClass(
+    cut.design, cut.variant, cut.depth, cut.budget, cut.control, cut.candidates, cut.complete,
+    varied, saved, cut.baseline, cut.registered, cut.manifest,
+  );
+  const resumed = await exploreVerified(looks(), calm, { ...LOOKS, resume: large, stop: () => true });
+  assert.deepStrictEqual([resumed.varied.length, resumed.candidates.length], [200_000, 1]);
+});
+
+test("a resumed search ends at the uninterrupted search's size cut for its budget", async () => {
+  const calm = looking(async () => {});
+  const at = (budget: number, resume?: Exploration): Promise<Exploration> =>
+    exploreVerified(looks(), calm, { ...LOOKS, budget, ...(resume !== undefined ? { resume } : {}) });
+  const bytes = (found: Exploration): string => pythonJson(found.document(), "compact");
+  const limit = SEARCH_LIMIT.bytes;
+  try {
+    // The least limit that has room for three candidates under a one-digit budget.
+    SEARCH_LIMIT.bytes = bytes(await at(3)).length;
+    while ((await at(3)).candidates.length < 3) SEARCH_LIMIT.bytes += 1;
+    const saved = reread(await at(3));
+    assert.deepStrictEqual([saved.candidates.length, saved.boundary?.budget], [3, 3]);
+    for (const [budget, count] of [[4, 3], [10000, 2]] as const) {
+      const whole = await at(budget);
+      assert.deepStrictEqual([whole.candidates.length, whole.boundary?.size], [count, 6 - count]);
+      const resumed = await at(budget, saved);
+      assert.equal(bytes(resumed), bytes(whole));
+      assert.equal(bytes(reread(resumed)), bytes(resumed));
+    }
+  } finally {
+    SEARCH_LIMIT.bytes = limit;
+  }
+});
+
+test("Search discards an in-flight superset only when its earlier finding commits", () => {
+  const plan = definition([{ operation: "get", kind: "fail", invocation: 10 }], [
+    { kind: "max", metric: "lost", limit: 0 },
+  ]);
+  const search = new Search(effects(plan, [], null));
+  const site = new Site("get", "agent", 1, "call", false);
+  const prefix = new Fault("get", "timeout", "agent", null, 1);
+  search.add([], [site]);
+  search.add([prefix], [site]);
+  const first = search.next() as Fault[];
+  const finding = search.next() as Fault[];
+  assert.equal(finding[0]?.kind, "timeout");
+  const superset = search.next() as Fault[];
+  assert.deepStrictEqual(superset.map((fault) => fault.kind), ["timeout", "fail"]);
+  search.commit(first, "passed");
+  search.commit(finding, "violation");
+  assert.equal(search.discardIfSuperset(superset), true);
+  assert.equal(search.superset, 1);
+});
+
 test("a failing control ends the search before any fault", async () => {
   const found = await probe(async () => ({ count: 2 }), [{ operation: "get", kind: "fail" }], [
     { kind: "max", metric: "count", limit: 1 },
@@ -780,11 +1363,22 @@ test("a control that fails during the search is not a finding", async () => {
   assert.deepStrictEqual([found.verdict, found.findings], ["incomplete", []]);
 });
 
-for (const bad of [{ depth: 0 }, { depth: 17 }, { budget: 0 }, { budget: 10001 }, { depth: 1.5 }]) {
-  test(`depth and budget are bounded (${JSON.stringify(bad)})`, async () => {
+for (const bad of [
+  { depth: 0 },
+  { depth: 17 },
+  { budget: 0 },
+  { budget: 10001 },
+  { parallel: 0 },
+  { parallel: 65 },
+  { depth: 1.5 },
+]) {
+  test(`search settings are bounded (${JSON.stringify(bad)})`, async () => {
     await assert.rejects(search(SAFETY, "fixed", bad), (error: unknown) => {
       assert.ok(error instanceof ValidationError);
-      assert.match(error.message, /^(depth must be from 1 to 16|budget must be from 1 to 10000)$/);
+      assert.match(
+        error.message,
+        /^(depth must be from 1 to 16|budget must be from 1 to 10000|parallel must be from 1 to 64)$/,
+      );
       return true;
     });
   });

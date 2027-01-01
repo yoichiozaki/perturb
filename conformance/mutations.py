@@ -249,6 +249,13 @@ ORACLE = "|".join(
         "HostTests",
         "BudgetTests",
         "ReconciledTests",
+        # The parallel and resumed searches (ADR 0074), by name: the whole
+        # class takes about 10 s a mutant, and holds a test at a record's real
+        # size that runs only with PERTURB_LARGE_TESTS=1.
+        "ParallelCutsMatchSerialPruning",
+        "ResumeReplaysANonemptyCutWithoutRerunningSavedCandidates",
+        "AStopSeenOnceByARunningCandidateStopsTheSearch",
+        "ResumeMeasuresTheCompactFormOfACheckpoint",
         "ParallelTests",
         "UnchangedTests",
         "DistillTests",
@@ -549,6 +556,35 @@ def _tap_failures(stdout: bytes) -> bytes:
 
 
 def check():
+    # Parallel and resumed searches (ADR 0074). Keep the faults paired with
+    # their results when committing in actual completion order.
+    search_cases = [
+        (
+            "exploration.py",
+            "            faults, head = window[0]\n",
+            "            await asyncio.wait(\n"
+            "                [task for _, task in window], return_when=asyncio.FIRST_COMPLETED\n"
+            "            )\n"
+            "            first = next(n for n, (_, task) in enumerate(window) if task.done())\n"
+            "            window.appendleft(window[first])\n"
+            "            del window[first + 1]\n"
+            "            faults, head = window[0]\n",
+        ),
+        (
+            "exploration.py",
+            'parallel = _bounded("parallel", parallel, MAX_PARALLEL)',
+            'parallel = 65 if parallel == 65 else _bounded("parallel", parallel, MAX_PARALLEL)',
+        ),
+        ("exploration.py", "if resume.variant != variant:", "if False:"),
+        ("exploration.py", "if search.discard(faults):", "if False:"),
+        # A stop a running arm saw holds for the search (#85).
+        ("exploration.py", "stop=halted,", "stop=stop,"),
+        (
+            "harness.py",
+            "if any(r() is value for r in seen):",
+            'if what != "env" and any(r() is value for r in seen):',
+        ),
+    ]
     cases = [
         # Each arm of a synchronous scenario or send has a daemon thread of its own
         # (#90): not the loop's thread, and not one of the shared executor's.
@@ -968,7 +1004,11 @@ def check():
             "len(candidates) + search.superset + budget + stopped",
             "len(candidates) + search.superset + stopped",
         ),
-        ("exploration.py", "pending = {frozenset(proposal)}", "pending = set()"),
+        (
+            "exploration.py",
+            "return len(self._reserved)",
+            "return max(0, len(self._reserved) - 1)",
+        ),
         ("reporting.py", "if not extends(n):", "if n == 0 or not extends(n):"),
         # A record states what its host registered, and a reader holds every
         # row and listed call to it and fits its design through the runtime's
@@ -1479,8 +1519,8 @@ def check():
         ("harness.py", "alone=sorted(capabilities.seams),", "alone=(),"),
         (
             "harness.py",
-            "                manifest=labels,\n                alone=",
-            "                alone=",
+            "identity = self._identity(labels, request)",
+            "identity = self._identity({}, request)",
         ),
         (
             "harness.py",
@@ -1681,8 +1721,8 @@ def check():
         ),
         (
             "exploration.py",
-            'else "ineffective"\n            if _ineffective(rows, plan.trials)',
-            'else "incomplete"\n            if _ineffective(rows, plan.trials)',
+            'else "ineffective"\n                if _ineffective(rows, plan.trials)',
+            'else "incomplete"\n                if _ineffective(rows, plan.trials)',
         ),
         (
             "exploration.py",
@@ -2354,17 +2394,9 @@ def check():
         ),
         (
             "cli.py",
-            "                    budget=args.budget,\n"
-            "                    stop=stop,\n"
-            "                    interventions=hosted,\n"
-            "                    manifest=manifest,\n"
             "                    alone=args.alone,\n"
             "                ),\n"
             "                args.stop_file,\n",
-            "                    budget=args.budget,\n"
-            "                    stop=stop,\n"
-            "                    interventions=hosted,\n"
-            "                    manifest=manifest,\n"
             "                    alone=args.alone,\n"
             "                ),\n"
             "                None,\n",
@@ -2649,7 +2681,7 @@ def check():
         ),
         (
             "exploration.py",
-            "        if progress is not None:\n            progress(len(candidates))\n",
+            "            if progress is not None:\n                progress(len(candidates))\n",
             "",
         ),
         # A v3alpha1 record or explore.json may take 128 MiB, a v1 record 96
@@ -3317,6 +3349,7 @@ def check():
             '"replace": ("applied", "ineffective"),',
             '"replace": ("applied",),',
         ),
+        *search_cases,
         # Predeclared campaigns (#88): fixed, independent, no exclusions,
         # with a unique, ordered set of cells and aliases rather than payloads.
         ("_campaign.py", 'or plan["sampling"] != "independent"', ""),
@@ -3477,7 +3510,7 @@ def check():
             (Path(scratch) / "conformance").mkdir()
             shutil.copy(ROOT / "conformance/oracle.py", Path(scratch) / "conformance")
 
-            def verify(*options):
+            def verify(*options, selected=tests):
                 return subprocess.run(
                     [
                         sys.executable,
@@ -3487,7 +3520,7 @@ def check():
                         "-q",
                         *PYTEST,
                         *options,
-                        *tests,
+                        *selected,
                     ],
                     cwd=scratch,
                     env={**os.environ, "PYTHONPATH": scratch},
@@ -3498,7 +3531,20 @@ def check():
                     timeout=300,
                 )
 
+            def verify_search(*options):
+                return verify(
+                    *options,
+                    "-k",
+                    "parallel",
+                    selected=[
+                        str(ROOT / "python/tests/test_explore.py"),
+                        str(ROOT / "python/tests/test_harness.py"),
+                    ],
+                )
+
             baseline = verify()
+            assert baseline.returncode == 0, baseline.stdout
+            baseline = verify_search()
             assert baseline.returncode == 0, baseline.stdout
 
             def trial(case):
@@ -3507,7 +3553,8 @@ def check():
                 content = path.read_text(encoding="utf-8")
                 assert content.count(old) == 1, old
                 path.write_text(content.replace(old, new), encoding="utf-8")
-                result = _caught(verify, caught)
+                run = verify_search if case in search_cases else verify
+                result = _caught(run, caught)
                 assert caught(result), (old, result.stdout)
                 path.write_text(content, encoding="utf-8")
                 return old
@@ -3833,9 +3880,9 @@ MCP = [
     # An MCP session that a fault lost stays lost (#39), caught by the MCP wire
     # cases and the focused lost-session tests.
     (
-        "if named is not None and named in self._lost:\n"
+        "        if named is not None and named in self._lost:\n"
         "            # A session that a fault ended stays lost",
-        "if False:\n            # A session that a fault ended stays lost",
+        "        if False:\n            # A session that a fault ended stays lost",
     ),
     ("                self._lost.add(named)", "                pass"),
     (
@@ -5658,6 +5705,50 @@ DISTILL_DOTNET = [
 
 def check_dotnet():
     cases = [
+        # Parallel and resumed searches (ADR 0074). Reorder whole candidate
+        # tasks, not just their results, as each worker finishes.
+        (
+            "Exploration.cs",
+            "                var (faults, work) = flight.Peek();\n",
+            "                if (flight.Count > 1)\n"
+            "                {\n"
+            "                    var done = await Task.WhenAny(flight.Select(f => f.Work)).ConfigureAwait(false);\n"
+            "                    var order = flight.OrderBy(f => f.Work == done ? 0 : 1).ToArray();\n"
+            "                    flight.Clear();\n"
+            "                    foreach (var item in order) flight.Enqueue(item);\n"
+            "                }\n"
+            "                var (faults, work) = flight.Peek();\n",
+        ),
+        (
+            "Exploration.cs",
+            "if (parallel is < 1 or > 64)",
+            "if (parallel is < 1 or > 65)",
+        ),
+        (
+            "Exploration.cs",
+            "if (resume.Variant != variant)\n"
+            '                throw new ArgumentException("The resume variant differs from the requested variant.", nameof(resume));',
+            "",
+        ),
+        ("Exploration.cs", "if (search.BecameSuperset(faults)) continue;", ""),
+        # A stop a running arm saw holds for the search, and a resume measures
+        # the compact form its search bounded (#85).
+        (
+            "Runner.cs",
+            "handlers, halted ?? stop, cancellationToken",
+            "handlers, stop, cancellationToken",
+        ),
+        (
+            "Exploration.cs",
+            "resume.ToJson(indented: false)",
+            "resume.ToJson(indented: true)",
+        ),
+        (
+            "Harness.cs",
+            "if (seen.TryGetValue(value, out _))",
+            'if (what == "environment" && seen.TryGetValue(value, out _)) return;\n'
+            "        if (seen.TryGetValue(value, out _))",
+        ),
         # Moved findings must satisfy alignment, precedence, subset and claiming.
         (
             "SearchComparison.cs",
@@ -6094,8 +6185,8 @@ def check_dotnet():
         ),
         (
             "Exploration.cs",
-            "                            if (effect.Lasts)\n",
-            "                            if (effect.Lasts && effect.Limit < 0)\n",
+            "                        if (effect.Lasts)\n",
+            "                        if (effect.Lasts && effect.Limit < 0)\n",
         ),
         (
             "Exploration.cs",
@@ -6217,8 +6308,8 @@ def check_dotnet():
         # operations, which must be registered ones, each once, in ordinal order (ADR 0054, #72).
         (
             "Exploration.cs",
-            "&& !faults.Any(f => Lone(f, experiment, single));",
-            "&& !faults.Any(f => Lone(f, experiment, single) && f.Chance < 0);",
+            "&& !candidate.Faults.Any(f => Lone(f, experiment, single));",
+            "&& !candidate.Faults.Any(f => Lone(f, experiment, single) && f.Chance < 0);",
         ),
         (
             "Exploration.cs",
@@ -7209,8 +7300,8 @@ def check_dotnet():
         ),
         (
             "Harness.cs",
-            "cancellationToken, labels, alone,",
-            "cancellationToken, null, alone,",
+            "var identity = Identity(labels, request);",
+            "var identity = Identity(new Dictionary<string, string>(), request);",
         ),
         (
             "Harness.cs",
@@ -7814,8 +7905,8 @@ def check_dotnet():
         ),
         (
             "Arguments.cs",
-            '"--budget", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],',
-            '"--budget", "--out", "--manifest", "--alone", "--sarif"],',
+            '"--resume", "--out", "--stop-file",\n                "--manifest", "--alone", "--sarif"],',
+            '"--resume", "--out",\n                "--manifest", "--alone", "--sarif"],',
         ),
         (
             "../Perturb.Cli/Program.cs",
@@ -7835,8 +7926,8 @@ def check_dotnet():
         ),
         (
             "../Perturb.Cli/Program.cs",
-            "?? 256;\n            string? stopFile = options.StopFile is { } given ? Path.GetFullPath(given) : null;",
-            "?? 256;\n            string? stopFile = null;",
+            "?? 1;\n            string? stopFile = options.StopFile is { } given ? Path.GetFullPath(given) : null;",
+            "?? 1;\n            string? stopFile = null;",
         ),
         (
             "../Perturb.Cli/Program.cs",
@@ -7951,7 +8042,8 @@ def check_dotnet():
         (
             "Harness.cs",
             "        if (value is null)\n"
-            '            throw new HarnessException($"The {what} factory returned null; return a new {what} for each arm");\n'
+            '            throw new HarnessException($"The {what} factory returned null; return a new {what} for each arm")\n'
+            "            { Isolation = true };\n"
             "        if (value.GetType().IsValueType)",
             "        if (value!.GetType().IsValueType)",
         ),
@@ -9540,8 +9632,8 @@ TYPESCRIPT = [
     ),
     (
         "exploration.ts",
-        '          : ineffective(rows, plan.trials)\n            ? "ineffective"\n',
-        '          : ineffective(rows, plan.trials)\n            ? "incomplete"\n',
+        '            : ineffective(rows, plan.trials)\n              ? "ineffective"\n',
+        '            : ineffective(rows, plan.trials)\n              ? "incomplete"\n',
     ),
     ("exploration.ts", '    count("ineffective"),\n', '    count("incomplete"),\n'),
     (
@@ -10237,8 +10329,8 @@ TYPESCRIPT = [
     ),
     (
         "exploration.ts",
-        "const pending = new Set([setKey(proposal)]);",
-        "const pending = new Set([setKey(proposal)].slice(1));",
+        "this.queued.set(setKey(proposal), proposal);",
+        "this.queued.delete(setKey(proposal));",
     ),
     # Call budgets (#77): a calls check counts the calls of its operation (and
     # agent), needs v3alpha1, max 0..256 and a registered operation; the call
@@ -13102,8 +13194,8 @@ TYPESCRIPT = [
     ("cli.ts", "const BLANK = /^[ \\t\\n\\v\\f\\r]*$/;", "const BLANK = /^$/;"),
     (
         "cli.ts",
-        'explore: ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],',
-        'explore: ["--variant", "--depth", "--budget", "--out", "--manifest", "--alone", "--sarif"],',
+        'explore: ["--variant", "--depth", "--budget", "--parallel", "--resume", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],',
+        'explore: ["--variant", "--depth", "--budget", "--parallel", "--resume", "--out", "--manifest", "--alone", "--sarif"],',
     ),
     (
         "cli.ts",
@@ -13219,8 +13311,8 @@ TYPESCRIPT = [
     ),
     (
         "exploration.ts",
-        "      if (used + added > SEARCH_LIMIT.bytes) {",
-        "      if (used < 0) {",
+        "        if (used + size > SEARCH_LIMIT.bytes) {",
+        "        if (used < 0) {",
     ),
     (
         "exploration.ts",
@@ -13935,6 +14027,41 @@ TYPESCRIPT = [
         "targets.ts",
         '    if (result.status === "rejected") throw result.reason;\n  }\n  return done.map(',
         "    void result;\n  }\n  return done.map(",
+    ),
+    # Parallel and resumed searches (#85 Part A): commit order stays tied to
+    # proposal order, limits and resume identity are enforced, and a superset
+    # is discarded only after its earlier candidate commits.
+    (
+        "exploration.ts",
+        "      const flight = flights[0];\n",
+        "      if (flights.length > 1) {\n"
+        "        const done = await Promise.race(\n"
+        "          flights.map((item, n) => item.result.then(() => n)),\n"
+        "        );\n"
+        "        flights.unshift(...flights.splice(done, 1));\n"
+        "      }\n"
+        "      const flight = flights[0];\n",
+    ),
+    (
+        "exploration.ts",
+        'const parallel = bounded("parallel", options.parallel ?? 1, MAX_PARALLEL);',
+        'const parallel = bounded("parallel", options.parallel ?? 1, MAX_PARALLEL + 1);',
+    ),
+    (
+        "exploration.ts",
+        "if (variant !== resume.variant) {",
+        "if (variant !== resume.variant && false) {",
+    ),
+    (
+        "exploration.ts",
+        "if (search.discardIfSuperset(faults)) continue;",
+        "if (false) continue;",
+    ),
+    # A stop a running arm saw holds for the search.
+    (
+        "exploration.ts",
+        "{ ...settings, stop, ...(signal !== undefined",
+        "{ ...settings, stop: requested, ...(signal !== undefined",
     ),
     # Predeclared campaigns (#88), as in Python and C#.
     ("reader.ts", 'obj["sampling"] !== "independent" || ', ""),

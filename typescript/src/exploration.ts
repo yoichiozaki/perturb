@@ -47,6 +47,7 @@ import {
 
 export const MAX_DEPTH = 16;
 export const MAX_BUDGET = 10000;
+export const MAX_PARALLEL = 64;
 /**
  * The most a reader reads of a record (RECORD_LIMIT). A v3alpha1 search stops
  * before a candidate would take its compact explore.json past it (#62); only
@@ -933,8 +934,9 @@ export function sameFaults(a: readonly Fault[], b: readonly Fault[]): boolean {
  */
 export class Search {
   private readonly frontiers: [readonly Fault[], readonly Site[]][] = [];
-  private readonly proposals: Generator<[Fault[], ReadonlySet<string>], void, undefined>;
+  private current: Generator<[Fault[], ReadonlySet<string>], void, undefined> | null = null;
   private readonly seen = new Set<string>();
+  private readonly queued = new Map<string, readonly Fault[]>();
   private readonly found: string[][] = [];
   private readonly fitting = new Set<string>();
   private readonly unfit = new Set<string>();
@@ -948,34 +950,30 @@ export class Search {
     private readonly effects: readonly Effect[],
     private readonly alone: ReadonlySet<string> = new Set(),
   ) {
-    this.proposals = this.propose();
   }
 
   add(prefix: readonly Fault[], sites: readonly Site[]): void {
     this.frontiers.push([prefix, sites]);
   }
 
-  private *propose(): Generator<[Fault[], ReadonlySet<string>], void, undefined> {
-    for (let frontier = this.frontiers.shift(); frontier !== undefined; frontier = this.frontiers.shift()) {
-      const [prefix, sites] = frontier;
-      const covered = this.covers.get(setKey(prefix)) ?? new Set(prefix.map(faultKey));
-      for (const site of sites) {
-        for (const e of this.effects) {
-          if (
-            !e.matches(site) ||
-            (site.phase !== null && PHASES.indexOf(e.phase) <= PHASES.indexOf(site.phase))
-          ) {
-            continue;
-          }
-          const fault = e.fault(site);
-          const proposal = [...prefix, fault];
-          if (!e.fits(site)) this.unfit.add(setKey(proposal));
-          else if (prefix.length > 0 && e.lone(site, this.alone)) this.combinations.add(setKey(proposal));
-          else {
-            const holds = new Set([...covered, faultKey(fault)]);
-            if (e.lasts) holds.add(faultKey(new Fault(site.operation, e.kind, site.agent, null, site.invocation)));
-            yield [proposal, holds];
-          }
+  private *propose(prefix: readonly Fault[], sites: readonly Site[]): Generator<[Fault[], ReadonlySet<string>], void, undefined> {
+    const covered = this.covers.get(setKey(prefix)) ?? new Set(prefix.map(faultKey));
+    for (const site of sites) {
+      for (const e of this.effects) {
+        if (
+          !e.matches(site) ||
+          (site.phase !== null && PHASES.indexOf(e.phase) <= PHASES.indexOf(site.phase))
+        ) {
+          continue;
+        }
+        const fault = e.fault(site);
+        const proposal = [...prefix, fault];
+        if (!e.fits(site)) this.unfit.add(setKey(proposal));
+        else if (prefix.length > 0 && e.lone(site, this.alone)) this.combinations.add(setKey(proposal));
+        else {
+          const holds = new Set([...covered, faultKey(fault)]);
+          if (e.lasts) holds.add(faultKey(new Fault(site.operation, e.kind, site.agent, null, site.invocation)));
+          yield [proposal, holds];
         }
       }
     }
@@ -983,25 +981,57 @@ export class Search {
 
   /** The next fault set to run, or null when no frontier has one. */
   next(): Fault[] | null {
-    // Step the generator by hand: leaving a for...of loop would close it.
-    for (let step = this.proposals.next(); !step.done; step = this.proposals.next()) {
+    while (true) {
+      if (this.current === null) {
+        const frontier = this.frontiers.shift();
+        if (frontier === undefined) return null;
+        this.current = this.propose(frontier[0], frontier[1]);
+      }
+      const step = this.current.next();
+      if (step.done) {
+        this.current = null;
+        continue;
+      }
       const [proposal, covered] = step.value;
       const key = setKey(proposal);
       this.fitting.add(key);
-      if (this.seen.has(key)) continue;
+      if (this.seen.has(key) || this.queued.has(key)) continue;
+      if (!this.covers.has(key)) this.covers.set(key, covered);
       if (this.found.some((f) => f.every((k) => covered.has(k)))) {
         this.supersets.add(key);
         continue;
       }
-      if (!this.covers.has(key)) this.covers.set(key, covered);
+      this.queued.set(key, proposal);
       return proposal;
     }
-    return null;
   }
 
-  ran(faults: readonly Fault[], verdict: CandidateVerdict): void {
-    this.seen.add(setKey(faults));
+  /** Commit one completed proposal, discarding it if an earlier result found its subset. */
+  commit(faults: readonly Fault[], verdict: CandidateVerdict): boolean {
+    const key = setKey(faults);
+    this.queued.delete(key);
+    const covered = this.covers.get(key) ?? new Set(faults.map(faultKey));
+    if (this.found.some((f) => f.every((k) => covered.has(k)))) {
+      this.supersets.add(key);
+      return false;
+    }
+    this.seen.add(key);
     if (verdict === "violation") this.found.push([...new Set(faults.map(faultKey))]);
+    return true;
+  }
+
+  /** The reader's sequential replay uses the same ordered commit. */
+  ran(faults: readonly Fault[], verdict: CandidateVerdict): void {
+    this.commit(faults, verdict);
+  }
+
+  discardIfSuperset(faults: readonly Fault[]): boolean {
+    const key = setKey(faults);
+    const covered = this.covers.get(key) ?? new Set(faults.map(faultKey));
+    if (!this.found.some((f) => f.every((k) => covered.has(k)))) return false;
+    this.queued.delete(key);
+    this.supersets.add(key);
+    return true;
   }
 
   /**
@@ -1009,9 +1039,14 @@ export class Search {
    * in hand: it and every later proposal the discovered frontiers make.
    */
   drain(proposal: readonly Fault[]): number {
-    const pending = new Set([setKey(proposal)]);
-    for (let later = this.next(); later !== null; later = this.next()) pending.add(setKey(later));
-    return pending.size;
+    // Lookahead predates some committed findings. Recheck those proposals
+    // without using their results, then enumerate the remaining frontiers.
+    this.queued.set(setKey(proposal), proposal);
+    for (const faults of this.queued.values()) this.discardIfSuperset(faults);
+    while (this.next() !== null) {
+      // next queues each distinct eligible set.
+    }
+    return this.queued.size;
   }
 
   get superset(): number {
@@ -1079,7 +1114,15 @@ export interface ExploreOptions {
   readonly depth?: number;
   /** Run at most this many candidates, 1 to 10000 (default 256). */
   readonly budget?: number;
-  /** Polled before each step and each candidate; true stops the search, which is then incomplete. */
+  /** Run this many proposals concurrently, 1 to 64 (default 1). */
+  readonly parallel?: number;
+  /** Path to a reader-verified v3 exploration to continue without re-running its candidates. */
+  readonly resume?: string;
+  /**
+   * Polled before each step and each candidate's turn. Once true, no candidate
+   * starts and the search is incomplete; what ran ahead of its turn is not
+   * recorded, even if it had completed.
+   */
   readonly stop?: () => boolean;
   readonly evaluators?: ReadonlyMap<string, Evaluator> | Readonly<Record<string, Evaluator>>;
   readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>;
@@ -1095,6 +1138,81 @@ export interface ExploreOptions {
   readonly progress?: (recorded: number) => void;
   /** Cancels the search: the current arm stops and explore rejects with the signal's reason. */
   readonly signal?: AbortSignal;
+}
+
+export interface ExploreRunOptions extends Omit<ExploreOptions, "resume"> {
+  readonly resume?: Exploration;
+}
+
+/** Check a resumed search before a caller creates output or starts any arms. */
+export function validateExplorationResume(
+  plan: Experiment,
+  options: Omit<ExploreOptions, "resume">,
+  resume: Exploration,
+): void {
+  const budget = bounded("budget", options.budget ?? 256, MAX_BUDGET);
+  bounded("parallel", options.parallel ?? 1, MAX_PARALLEL);
+  const depth = bounded("depth", options.depth ?? 2, MAX_DEPTH);
+  const variant = options.variant ?? "custom";
+  const lone = [...new Set((options.alone ?? []).map(label))].sort(ordinal);
+  if (resume.design.apiVersion !== V3 || resume.boundary === null || resume.registered === null) {
+    throw new ValidationError(`Only a verified ${V3} exploration can be resumed`);
+  }
+  if (
+    pythonJson(orderedDefinition(resume.design.definition()), "compact") !==
+    pythonJson(orderedDefinition(plan.withHypothesis("redacted").definition()), "compact")
+  ) {
+    throw new ValidationError("Resume design differs from the current design");
+  }
+  if (options.target !== resume.design.target) {
+    throw new ValidationError("Resume target differs from the current target");
+  }
+  if (variant !== resume.variant) {
+    throw new ValidationError("Resume variant differs from the current variant");
+  }
+  if (depth !== resume.depth) {
+    throw new ValidationError("Resume depth differs from the current depth");
+  }
+  if (pythonJson(lone) !== pythonJson(resume.boundary.alone)) {
+    throw new ValidationError("Resume alone set differs from the current alone set");
+  }
+  const operations: ReadonlyMap<string, Capability> =
+    options.operations instanceof Map
+      ? options.operations
+      : new Map(Object.entries(isObject(options.operations) ? options.operations : {}));
+  const interventions: ReadonlyMap<string, Intervention> =
+    options.interventions instanceof Map
+      ? options.interventions
+      : new Map(Object.entries(isObject(options.interventions) ? options.interventions : {}));
+  const registered = registrations(operations, interventions);
+  if (pythonJson(registered.document(), "compact") !== pythonJson(resume.registered.document(), "compact")) {
+    throw new ValidationError("Resume registrations differ from the current registrations");
+  }
+  if (budget < resume.candidates.length) {
+    throw new ValidationError(`Resume budget ${budget} is below its ${resume.candidates.length} candidates`);
+  }
+}
+
+/**
+ * Whether an abort left the control undecided. A record does not say who
+ * aborted an arm, so the call cap and a scenario's own stop count too.
+ */
+function interrupted(found: Exploration): boolean {
+  return (
+    found.control === "incomplete" &&
+    (found.boundary?.baseline ?? []).some((row) => row.issues.length === 1 && row.issues[0] === "aborted")
+  );
+}
+
+/** Items by the candidate that showed them, in order. */
+function grouped<T extends { readonly after: number }>(items: readonly T[]): Map<number, T[]> {
+  const groups = new Map<number, T[]>();
+  for (const item of items) {
+    const group = groups.get(item.after);
+    if (group === undefined) groups.set(item.after, [item]);
+    else group.push(item);
+  }
+  return groups;
 }
 
 function keys(value: unknown): string[] {
@@ -1121,8 +1239,15 @@ function keys(value: unknown): string[] {
  * itself, so one search tries the model's faults alone and combines the
  * tools'.
  */
-export async function explore(plan: Experiment, scenario: Scenario, options: ExploreOptions): Promise<Exploration> {
-  const provenance = { ...environment(), ...checkManifest(options.manifest ?? {}) };
+export async function exploreVerified(
+  plan: Experiment,
+  scenario: Scenario,
+  options: ExploreRunOptions,
+): Promise<Exploration> {
+  const manifest = checkManifest(options.manifest ?? {});
+  // An interrupted baseline has nothing to continue: the search starts again.
+  const resume = options.resume !== undefined && interrupted(options.resume) ? undefined : options.resume;
+  const provenance = resume !== undefined ? { ...resume.manifest } : { ...environment(), ...manifest };
   if (Object.keys(options.manifest ?? {}).length > 0 && plan.apiVersion !== V3) {
     throw new ValidationError(`Only a ${V3} exploration records a manifest`);
   }
@@ -1132,13 +1257,17 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
   }
   const depth = bounded("depth", options.depth ?? 2, MAX_DEPTH);
   const budget = bounded("budget", options.budget ?? 256, MAX_BUDGET);
+  const parallel = bounded("parallel", options.parallel ?? 1, MAX_PARALLEL);
   if (plan.sampling === "independent") throw new ValidationError(SAMPLED);
   if (plan.profile !== null) throw new ValidationError(PROFILED);
   if (keys(options.interventions).length > MAX_KINDS) {
     throw new ValidationError(`A search registers at most ${MAX_KINDS} custom kinds, the most its record lists`);
   }
   const variant = options.variant ?? "custom";
-  const stop = options.stop ?? ((): boolean => false);
+  const requested = options.stop ?? ((): boolean => false);
+  // A stop latches, so arms in flight and the search agree on it.
+  let halted = false;
+  const stop = (): boolean => (halted ||= killed() || requested());
   const operations: ReadonlyMap<string, Capability> =
     options.operations instanceof Map
       ? options.operations
@@ -1156,23 +1285,38 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
     ...(options.signal !== undefined ? { signal: options.signal } : {}),
   };
   const v3 = plan.apiVersion === V3;
+  if (options.resume !== undefined) validateExplorationResume(plan, options, options.resume);
+  settings.signal?.throwIfAborted();
+  if (resume !== undefined && (resume.complete || resume.control !== "passed")) return resume;
 
-  const execute = async (design: Experiment, controls = false): Promise<[Verdict, readonly Trial[], ArmFacts[]]> => {
+  const execute = async (
+    design: Experiment,
+    controls = false,
+    signal = settings.signal,
+  ): Promise<[Verdict, readonly Trial[], ArmFacts[]]> => {
     const facts: ReadonlyMap<number, Facts>[] = [];
-    const result = await runArms(design, scenario, settings, facts, controls);
+    const result = await runArms(design, scenario, { ...settings, stop, ...(signal !== undefined ? { signal } : {}) }, facts, controls);
     if (facts.length !== result.results.length) throw new Error("Every row keeps the facts of its calls");
     return [result.verdict, result.results, result.results.map((row, n) => [row, facts[n] as ReadonlyMap<number, Facts>])];
   };
 
-  // The definition's own treatments are not candidates, and one that ended its
-  // run would keep the later controls from running (#54).
-  const [, baseline, controls] = await execute(plan, true);
-  const outcomes = new Set(controls.map(([row]) => row.outcome));
-  const control: Verdict = outcomes.has("Failed")
-    ? "violation"
-    : controls.length === plan.trials && outcomes.size === 1 && outcomes.has("Passed")
-      ? "passed"
-      : "incomplete";
+  let baseline: readonly Trial[];
+  let controls: readonly ArmFacts[] = [];
+  let control: Verdict;
+  if (resume === undefined) {
+    // The definition's own treatments are not candidates, and one that ended
+    // its run would keep the later controls from running (#54).
+    [, baseline, controls] = await execute(plan, true);
+    const outcomes = new Set(controls.map(([row]) => row.outcome));
+    control = outcomes.has("Failed")
+      ? "violation"
+      : controls.length === plan.trials && outcomes.size === 1 && outcomes.has("Passed")
+        ? "passed"
+        : "incomplete";
+  } else {
+    baseline = resume.boundary?.baseline ?? [];
+    control = resume.control;
+  }
   const kinds = keys(options.interventions).sort(ordinal);
   const stated = v3
     ? registrations(
@@ -1201,9 +1345,14 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
   const parts = (found: readonly SearchedCall[], others: readonly VariedCall[]): number =>
     found.reduce((total, c) => total + sizeOf(c.document()), 0) +
     others.reduce((total, v) => total + sizeOf(v.document()), 0);
-  const extend = (prefix: readonly Fault[], every: Site[], found: SearchedCall[], others: VariedCall[]): void => {
-    varied.push(...others);
-    calls.push(...found);
+  const extend = (
+    prefix: readonly Fault[],
+    every: readonly Site[],
+    found: readonly SearchedCall[],
+    others: readonly VariedCall[],
+  ): void => {
+    for (const other of others) varied.push(other);
+    for (const call of found) calls.push(call);
     if (every.length > 0) search.add(prefix, every);
   };
 
@@ -1233,78 +1382,199 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
     );
     used = sizeOf(skeleton.document()) - 1 + DIGITS;
   }
-  if (complete) {
+  const grown = (faults: readonly Fault[], verdict: CandidateVerdict): boolean =>
+    verdict === "passed" && faults.length < depth && !faults.some((f) => triedAlone(f, plan, single));
+  const added = (
+    candidate: Candidate,
+    number: number,
+    found: readonly SearchedCall[],
+    others: readonly VariedCall[],
+    later: Extension | null,
+  ): number =>
+    sizeOf(candidateDocument(candidate, true, facts)) +
+    (candidate.verdict === "violation" ? sizeOf(number) : 0) +
+    parts(found, others) +
+    (later !== null ? sizeOf(extensionDocument(later, facts)) : 0);
+  let pending = 0;
+  let sized = false;
+  if (resume === undefined && complete) {
     const [every, found, others] = frontier(0, controls);
     used += parts(found, others);
     extend([], every, found, others);
-  }
-  let pending = 0;
-  let sized = false;
-  for (let faults = search.next(); faults !== null; faults = search.next()) {
-    if (candidates.length >= budget || killed() || stop()) {
-      complete = false;
-      pending = search.drain(faults);
-      break;
-    }
-    const [outcome, rows, ran] = await execute(plan.derive({ faults }));
-    const treatments = treatmentsOf(rows, faults.length, blocked);
-    const verdict: CandidateVerdict =
-      treatments.failed > 0
-        ? "violation"
-        : outcome === "passed"
-          ? "passed"
-          : ineffective(rows, plan.trials)
-            ? "ineffective"
-            : "incomplete";
-    const issues = [...new Set(rows.filter((row) => row.outcome !== "Passed").flatMap((row) => row.issues))];
-    const candidate = new Candidate(
-      faults,
-      verdict,
-      issues,
-      evidenceOf(verdict, rows, faults.length, blocked),
-      treatments,
-      v3 ? exposures(rows, faults.length) : [],
-      v3 ? exposedCount(rows, faults.length) : 0,
-    );
-    const number = candidates.length + 1;
-    const grows = verdict === "passed" && faults.length < depth && !faults.some((f) => triedAlone(f, plan, single));
-    const [every, found, others] = grows
-      ? frontier(
-          number,
-          ran.filter(([row]) => row.arm === "treatment"),
-        )
-      : [[], [], []];
-    const later =
-      grows && v3 && plan.trials > 1
-        ? new Extension(
-            number,
-            rows.filter((row) => row.trial > 1),
-          )
-        : null;
-    if (v3) {
-      const added =
-        sizeOf(candidateDocument(candidate, true, facts)) +
-        (verdict === "violation" ? sizeOf(number) : 0) +
-        parts(found, others) +
-        (later !== null ? sizeOf(extensionDocument(later, facts)) : 0);
-      if (used + added > SEARCH_LIMIT.bytes) {
-        // The candidate ran but is not recorded: it is the first of the sets
-        // the search leaves pending.
+  } else if (resume !== undefined) {
+    const boundary = resume.boundary as Boundary;
+    const listed = grouped(boundary.calls);
+    const some = grouped(resume.varied);
+    const rows = new Map(boundary.extended.map((item) => [item.after, item]));
+    const replay = (after: number, prefix: readonly Fault[]): void => {
+      const found = listed.get(after) ?? [];
+      const every = found.map(
+        (call) =>
+          new Site(
+            call.operation,
+            call.agent,
+            call.invocation,
+            call.capability,
+            call.committed,
+            call.concurrent,
+            new Set(call.offers),
+            call.ordinal,
+            call.phase,
+          ),
+      );
+      extend(prefix, every, found, some.get(after) ?? []);
+    };
+    used += parts(listed.get(0) ?? [], some.get(0) ?? []);
+    replay(0, []);
+    for (const [index, candidate] of resume.candidates.entries()) {
+      const number = index + 1;
+      const proposal = search.next();
+      if (proposal === null || !sameFaults(candidate.faults, proposal)) {
+        throw new ValidationError(`Resume candidate ${number} is not the next proposed fault set`);
+      }
+      const later = rows.get(number) ?? null;
+      const size = added(candidate, number, listed.get(number) ?? [], some.get(number) ?? [], later);
+      // The budget is part of the record: with more digits, the uninterrupted
+      // search can end before a candidate that the saved one had room for.
+      if (used + size > SEARCH_LIMIT.bytes) {
         complete = false;
         sized = true;
+        pending = search.drain(proposal);
+        break;
+      }
+      used += size;
+      if (!search.commit(candidate.faults, candidate.verdict)) {
+        throw new ValidationError(`Resume candidate ${number} is a superset of an earlier finding`);
+      }
+      candidates.push(candidate);
+      if (grown(candidate.faults, candidate.verdict)) replay(number, candidate.faults);
+      if (later !== null) extended.push(later);
+    }
+  }
+
+  type Ran = Awaited<ReturnType<typeof execute>>;
+  interface Flight {
+    readonly faults: Fault[];
+    /** The result, null when the stop interrupted it, or undefined when it threw. */
+    readonly result: Promise<Ran | null | undefined>;
+  }
+  const cancelled = new AbortController();
+  const signal =
+    settings.signal === undefined ? cancelled.signal : AbortSignal.any([settings.signal, cancelled.signal]);
+  let failure: { readonly error: unknown } | null = null;
+  const start = async (faults: readonly Fault[]): Promise<Ran | null | undefined> => {
+    try {
+      const ran = await execute(plan.derive({ faults }), false, signal);
+      // An arm the stop ended says nothing about its faults. A deadline or an
+      // infrastructure error is a result even while a stop holds, and so is an
+      // abort when none does.
+      return ran[1].some((row) => row.issues.length === 1 && row.issues[0] === "aborted") && stop() ? null : ran;
+    } catch (error) {
+      failure ??= { error };
+      cancelled.abort(error);
+      return undefined;
+    }
+  };
+  // Proposals in flight, in proposal order. The first commits as soon as it
+  // completes, and its place is filled without waiting for the others.
+  const flights: Flight[] = [];
+  try {
+    while (complete) {
+      settings.signal?.throwIfAborted();
+      // The next candidate's turn, which a serial search would start now. What
+      // already ran ahead of it is speculative, so a stop drops it.
+      const ahead = flights[0];
+      if (ahead !== undefined && stop()) {
+        pending = search.drain(ahead.faults);
+        complete = pending === 0;
+        break;
+      }
+      while (flights.length < Math.min(parallel, budget - candidates.length) && !stop()) {
+        const proposal = search.next();
+        if (proposal === null) break;
+        flights.push({ faults: proposal, result: start(proposal) });
+      }
+      const flight = flights[0];
+      if (flight === undefined) {
+        const proposal = search.next();
+        if (proposal !== null) {
+          complete = false;
+          pending = search.drain(proposal);
+        }
+        break;
+      }
+      const result = await flight.result;
+      settings.signal?.throwIfAborted();
+      if (failure !== null) throw (failure as { readonly error: unknown }).error;
+      flights.shift();
+      const faults = flight.faults;
+      if (search.discardIfSuperset(faults)) continue;
+      if (result === null || result === undefined) {
+        complete = false;
         pending = search.drain(faults);
         break;
       }
-      used += added;
+      const [outcome, rows, ran] = result;
+      const treatments = treatmentsOf(rows, faults.length, blocked);
+      const verdict: CandidateVerdict =
+        treatments.failed > 0
+          ? "violation"
+          : outcome === "passed"
+            ? "passed"
+            : ineffective(rows, plan.trials)
+              ? "ineffective"
+              : "incomplete";
+      const issues = [...new Set(rows.filter((row) => row.outcome !== "Passed").flatMap((row) => row.issues))];
+      const candidate = new Candidate(
+        faults,
+        verdict,
+        issues,
+        evidenceOf(verdict, rows, faults.length, blocked),
+        treatments,
+        v3 ? exposures(rows, faults.length) : [],
+        v3 ? exposedCount(rows, faults.length) : 0,
+      );
+      const number = candidates.length + 1;
+      const grows = grown(faults, verdict);
+      const [every, found, others] = grows
+        ? frontier(
+            number,
+            ran.filter(([row]) => row.arm === "treatment"),
+          )
+        : [[], [], []];
+      const later =
+        grows && v3 && plan.trials > 1
+          ? new Extension(
+              number,
+              rows.filter((row) => row.trial > 1),
+            )
+          : null;
+      if (v3) {
+        const size = added(candidate, number, found, others, later);
+        if (used + size > SEARCH_LIMIT.bytes) {
+          complete = false;
+          sized = true;
+          pending = search.drain(faults);
+          break;
+        }
+        used += size;
+      }
+      if (!search.commit(faults, verdict)) {
+        throw new Error("A proposal changed from eligible to a superset during its ordered commit");
+      }
+      candidates.push(candidate);
+      if (grows) {
+        extend(faults, every, found, others);
+        if (later !== null) extended.push(later);
+      }
+      options.progress?.(candidates.length);
     }
-    candidates.push(candidate);
-    search.ran(faults, verdict);
-    if (grows) {
-      extend(faults, every, found, others);
-      if (later !== null) extended.push(later);
-    }
-    options.progress?.(candidates.length);
+  } finally {
+    // Work past the cut has no effect on the record; it is cancelled and joined.
+    if (flights.length > 0) cancelled.abort();
+    await Promise.all(flights.map((flight) => flight.result));
   }
+  settings.signal?.throwIfAborted();
   const over = candidates.length >= budget;
   const boundary = v3
     ? boundaryOf(

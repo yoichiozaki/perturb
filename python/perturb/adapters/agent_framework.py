@@ -43,6 +43,7 @@ def attach(
     max_calls: int = 64,
     deadline_ms: int = 300_000,
     answers: bool = True,
+    workload: str | None = None,
 ) -> Harness[EnvT, AgentT]:
     """Attach Perturb to an Agent Framework agent that production code builds.
 
@@ -71,6 +72,7 @@ def attach(
         max_calls=max_calls,
         deadline_ms=deadline_ms,
         answers=answers,
+        workload=workload,
     )
 
 

@@ -103,6 +103,86 @@
       "error": "perturb-host: --minutes must be from 1 to 1440"
     },
     {
+      "name": "parallelism is an integer",
+      "args": ["explore", "--parallel", "2.5"],
+      "exit": 2,
+      "parser": "perturb-host explore",
+      "error": "argument --parallel: invalid integer: '2.5'"
+    },
+    {
+      "name": "parallelism is given once",
+      "args": ["accept", "--baseline", "unused", "--parallel", "2", "--parallel=3"],
+      "exit": 2,
+      "parser": "perturb-host accept",
+      "error": "option --parallel specified more than once"
+    },
+    {
+      "name": "parallelism needs a value",
+      "args": ["gate", "--baseline", "unused", "--parallel"],
+      "exit": 2,
+      "parser": "perturb-host gate",
+      "error": "argument --parallel: expected one argument"
+    },
+    {
+      "name": "parallelism is at least one",
+      "args": ["explore", "--parallel", "0"],
+      "exit": 2,
+      "error": "parallel must be from 1 to 64"
+    },
+    {
+      "name": "parallelism is at most 64",
+      "args": ["accept", "--baseline", "unused", "--parallel", "65"],
+      "exit": 2,
+      "error": "parallel must be from 1 to 64"
+    },
+    {
+      "name": "a resume file is given once",
+      "args": ["explore", "--resume", "a.json", "--resume=b.json"],
+      "exit": 2,
+      "parser": "perturb-host explore",
+      "error": "option --resume specified more than once"
+    },
+    {
+      "name": "a resume file needs a value",
+      "args": ["accept", "--baseline", "unused", "--resume"],
+      "exit": 2,
+      "parser": "perturb-host accept",
+      "error": "argument --resume: expected one argument"
+    },
+    {
+      "name": "a resume needs one case, not every case",
+      "args": ["explore", "--resume", "missing-search.json"],
+      "exit": 2,
+      "error": "perturb-host: Resume needs exactly one selected case"
+    },
+    {
+      "name": "a resume needs one case, not two",
+      "args": ["accept", "--baseline", "unused", "--case", "charge", "--case", "again", "--resume", "missing-search.json"],
+      "exit": 2,
+      "error": "perturb-host: Resume needs exactly one selected case"
+    },
+    {
+      "name": "a gate takes no resume file",
+      "args": ["gate", "--baseline", "unused", "--case", "charge", "--resume", "missing-search.json"],
+      "exit": 2,
+      "parser": "perturb-host",
+      "error": "unrecognized arguments: --resume missing-search.json"
+    },
+    {
+      "name": "capabilities takes no parallelism",
+      "args": ["capabilities", "--parallel", "2"],
+      "exit": 2,
+      "parser": "perturb-host",
+      "error": "unrecognized arguments: --parallel 2"
+    },
+    {
+      "name": "reproduce takes no resume file",
+      "args": ["reproduce", "missing-finding.json", "--resume", "missing-search.json"],
+      "exit": 2,
+      "parser": "perturb-host",
+      "error": "unrecognized arguments: --resume missing-search.json"
+    },
+    {
       "name": "a case the harness states",
       "args": ["explore", "--case", "charge", "--case", "refund"],
       "exit": 2,
