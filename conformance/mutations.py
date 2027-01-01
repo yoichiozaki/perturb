@@ -5364,6 +5364,9 @@ def _check_extensions(
                 (root / folder).mkdir(parents=True)
                 for path in sorted((ROOT / folder).glob(pattern)):
                     shutil.copyfile(path, root / folder / path.name)
+            # The frozen v2 records that AdapterTests.ProposalSdk compares
+            # the proposal swap with (ADR 0092).
+            shutil.copytree(ROOT / "conformance/corpus", root / "conformance/corpus")
             project = root / tests
             subprocess.run(["dotnet", "restore", project, "--locked-mode"], check=True)
 

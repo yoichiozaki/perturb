@@ -71,7 +71,10 @@ WHEEL = [PY, "-m", "build", "--wheel", "--no-isolation", "--outdir", "dist", "py
 # The CI matrix takes its jobs from scripts/scope.py, whose full set
 # scripts/workflows.py requires to be exactly these jobs. They are
 # in the order of their Windows durations, longest first: when the account's
-# concurrent jobs run out, the runners take the waiting jobs in this order.
+# concurrent jobs run out, the runners take the waiting jobs in this order. With
+# ten C# shards, checks (25 minutes on Windows) and compare (23) are as long as a
+# mutation shard, and in push run 53176843220, where they came last, they waited
+# in the queue for more than 90 minutes.
 # The agent hosts run in HOST_SHARDS jobs; after every job, ci.yml's hosts job
 # checks their records together on each system (--gather).
 HOST_SHARDS = 2
@@ -97,6 +100,8 @@ PYTHON_SHARDS = 8
 # shards take more than six tenths as long each.
 DOTNET_SHARDS = 10
 JOBS = {
+    "checks": ("checks", None),
+    "compare": ("compare", None),
     **{
         f"mutations-typescript-{k}": (
             "mutations-typescript",
@@ -112,14 +117,12 @@ JOBS = {
         f"mutations-python-{k}": ("mutations-python", f"{k}/{PYTHON_SHARDS}")
         for k in range(1, PYTHON_SHARDS + 1)
     },
+    "adapter-mutations": ("adapter-mutations", None),
+    "adapter-tests": ("adapter-tests", None),
     **{
         f"adapter-hosts-{k}": ("adapter-hosts", f"{k}/{HOST_SHARDS}")
         for k in range(1, HOST_SHARDS + 1)
     },
-    "adapter-mutations": ("adapter-mutations", None),
-    "compare": ("compare", None),
-    "checks": ("checks", None),
-    "adapter-tests": ("adapter-tests", None),
 }
 # On macOS, CI runs the jobs as these five groups, each on one runner, one job after
 # another. An account runs at most five macOS jobs at once, shared with its other
