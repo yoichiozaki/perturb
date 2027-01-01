@@ -409,6 +409,25 @@ answer. The model does not stream. The three runtimes answer the shared
 vectors of [`conformance/scripted-model.json`](../conformance/scripted-model.json)
 alike.
 
+### An agent host
+
+[`hosts/refund_openai_agents.ts`](hosts/refund_openai_agents.ts) puts the
+reference refund agent under test on the OpenAI Agents SDK for JavaScript
+([ADR 0085](../docs/adr/0085-a-nodejs-agent-host.md)). It instruments the tool
+options before `tool(...)` and wraps the scripted model's `fetch` in
+`faultFetch` under `new OpenAI({ fetch })`. `npm run build` compiles it to
+`dist/hosts`, which the package does not ship:
+
+```powershell
+node typescript\dist\hosts\refund_openai_agents.js integrations\agents\ack-loss.json --variant broken --api chat --out out\js-broken
+```
+
+It reads the experiment files of the Python and .NET hosts, and
+`conformance/adapters.py` requires their records from it. A Node.js host
+must treat a `TypeError` from the agent's run as a failed request, as it
+treats the SDK's `APIError`: `fetch` rejects a lost connection with it, and
+the SDK does not retry a body cut while it reads it whole.
+
 ## Model faults over fetch
 
 `perturb-agents/fetch` is the port of Python's `FaultTransport` and .NET's
@@ -793,8 +812,10 @@ The tests run the shared conformance vectors:
 - `a2a-wire.json` for the A2A adapter, through the A2A JavaScript SDK's client
   and server.
 
-These three SDKs are the package's only other development dependencies; no
-source imports them.
+These three SDKs, the OpenAI Agents SDK, the Vercel AI SDK and
+`@langchain/core` are the package's only other development dependencies. No
+module of the package imports them; the tests and the agent host in `hosts`
+do.
 
 `python scripts/qualify.py --quick` runs them with the other SDKs' tests, and
 `python conformance/generate.py --sweep N` runs all three engines on N sampled

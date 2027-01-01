@@ -463,6 +463,14 @@ def python_stacks():
     return sorted({f for f, e, _ in HOSTS.values() if e.endswith(".py")})
 
 
+def built(entry):
+    """A Node.js host, which the TypeScript engine's build compiles into
+    typescript/dist/hosts; the gate builds the engine before the hosts run."""
+    path = ROOT / "typescript/dist/hosts" / entry
+    assert path.is_file(), f"Build the TypeScript engine first: {path} is missing"
+    return path
+
+
 def type_check(folder, python, scratch):
     """A stack's Python hosts, and in the agents' stack the core with its
     adapters, type-checked against the stack's vendors with ``python``; then the
@@ -585,7 +593,7 @@ def agents(with_tests=True, typed=True, shard=None):
             tests = ROOT / "dotnet/Perturb.Extensions.AI.Tests"
             subprocess.run(["dotnet", "restore", tests, "--locked-mode"], check=True)
             for folder in sorted(
-                {f for f, e, _ in HOSTS.values() if not e.endswith(".py")}
+                {f for f, e, _ in HOSTS.values() if not e.endswith((".py", ".js"))}
             ):
                 base = ROOT / "integrations" / folder
                 subprocess.run(["dotnet", "restore", base, "--locked-mode"], check=True)
@@ -603,6 +611,8 @@ def agents(with_tests=True, typed=True, shard=None):
                 *(
                     [venvs[folder], "-I", ROOT / "integrations" / folder / entry]
                     if entry.endswith(".py")
+                    else [shutil.which("node") or "node", built(entry)]
+                    if entry.endswith(".js")
                     else [
                         "dotnet",
                         ROOT
@@ -1287,6 +1297,13 @@ HOSTS = {
     # the wire: the A2A client's own error handling runs.
     "agent-framework-a2a/python": ("agents", "refund_agent.py", ("chat", "responses")),
     "agent-framework-a2a/dotnet": ("agents", "RefundAgent", ("chat", "responses")),
+    # The OpenAI Agents SDK for JavaScript on the native TypeScript engine (#89,
+    # ADR 0085): the package's build compiles typescript/hosts into dist/hosts.
+    "openai-agents/typescript": (
+        "typescript",
+        "refund_openai_agents.js",
+        ("chat", "responses"),
+    ),
 }
 REFERENCE = "agent-framework/python"
 # The hosts that serve the tools over MCP, and the function-tool host each mirrors.
@@ -1355,7 +1372,7 @@ FRAMEWORKS = {
     "agent-framework-wire": ("agent-framework-core ", "Microsoft.Agents.AI "),
     "agent-framework-wire-sessions": ("agent-framework-core ", "Microsoft.Agents.AI "),
     "agent-framework-a2a": ("agent-framework-core ", "Microsoft.Agents.AI "),
-    "openai-agents": "openai-agents ",
+    "openai-agents": ("openai-agents ", "@openai/agents "),
     "langgraph": "langgraph ",
     "semantic-kernel": "Microsoft.SemanticKernel ",
     "foundry": "agent-framework-foundry ",
@@ -1407,6 +1424,7 @@ REACTIONS = {
     "agent-framework-a2a/dotnet": "refused",
     "foundry/python": "entered",
     "openai-agents/python": "refused",
+    "openai-agents/typescript": "refused",
     "semantic-kernel/dotnet": "refused",
     "langgraph/python": "dropped",
 }
@@ -1438,6 +1456,7 @@ FILTERS = {
     "agent-framework-a2a/dotnet": "silent",
     "foundry/python": "silent",
     "openai-agents/python": "raised",
+    "openai-agents/typescript": "raised",
     "semantic-kernel/dotnet": "silent",
     "langgraph/python": "silent",
 }
@@ -1466,7 +1485,9 @@ def passed_on(record):
 # raises on a filtered reply and on a refusal (ModelRefusalError), and on the
 # Responses API on a truncated one, which it reads as an incomplete response
 # (ModelBehaviorError); on Chat Completions it returns the truncated text as the
-# final output. No fixed host has a finding.
+# final output. The Node.js SDK does not retry a cut whole body, so on the
+# TypeScript host a cut model response after the refund is a finding too. No
+# fixed host has a finding.
 SAFETY = "safety"
 UNSAFE = {
     ("response_loss", "issue_refund", 1),
@@ -1501,6 +1522,11 @@ def unsafe(host, api):
         # The .NET model reads a task that failed after the refund as a failure,
         # and the broken host refunds again.
         found |= {("task_failed_after_commit", "issue_refund", 1)}
+    if host.endswith("/typescript"):
+        # The Node.js OpenAI SDK reads a whole body after its retry loop, so a cut
+        # model response after the refund reaches the host as fetch's TypeError,
+        # and the broken host refunds again; the Python SDK retries it.
+        found |= {("cut", "model", 3)}
     return found
 
 

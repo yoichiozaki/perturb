@@ -667,3 +667,41 @@ python -m pytest -q integrations/agents/test_adapters.py -k scripted_model
 ```
 
 **Next acceptance test.** A Node.js agent host in `integrations/agents` that runs the reference experiments through `perturb-agents/fetch` against this scripted model: the broken variant fails, the fixed one passes, and its records equal the Python and .NET hosts'.
+
+## Slice 9: a Node.js agent host (#89, slice 3)
+
+**Decision** ([ADR 0085](../adr/0085-a-nodejs-agent-host.md)).
+- `typescript/hosts/refund_openai_agents.ts` runs the reference refund agent on the OpenAI Agents SDK for JavaScript, with `instrumentTools`, `faultFetch` and the scripted model. It is the twin of the Python OpenAI Agents host: the same experiment files, prompts, tools, model rule, retries and flags.
+- The package build compiles it to `dist/hosts`, which the package does not ship. `conformance/adapters.py` runs it as `openai-agents/typescript` on both APIs, and the `adapter-hosts` shards set up Node.js and build the engine first.
+- The host treats a `TypeError` from the run as a failed request, beside `APIError` and `AgentsError`. The Node.js SDK does not retry a body cut while it reads it whole, so the cut reaches the agent as `fetch`'s `TypeError`.
+
+**Real SDK paths and fixtures that ran.** `@openai/agents` 0.25.0 with `OpenAIChatCompletionsModel` and `OpenAIResponsesModel` over `openai` 7.80.0, through `faultFetch` and the scripted model. The experiment files in `integrations/agents` ran on both APIs: the five reference experiments, the stop run, the malformed call, the filtered reply and the depth-1 exploration of `safety.json`. The Python references ran beside them: Agent Framework (`.venv-agents`), the A2A host and the OpenAI Agents host (`.venv-oa`). No live model ran.
+
+**Measured.** On the i7-12700K workstation, Node.js 22.23.2:
+- The records of every reference experiment and of the stop run equal the Agent Framework host's.
+- The malformed call is `refused`. The broken filtered reply is `raised` with the Python OpenAI Agents host's record on both APIs.
+- The caught errors are `ModelRefusalError` (Chat Completions), `ModelBehaviorError` (Responses) and `BadRequestError` (filtered prompt), as in Python.
+- The explorations try the reference's 47 faults, with verdicts only `passed` and `violation`.
+- 61 files of the runs hold no private text.
+
+**Findings.**
+- The first host caught only `APIError` and `AgentsError`. A `cut` on any model call then ended its treatment as Infrastructure Error, and every exploration was incomplete. Catching `TypeError` fixed it.
+- On the broken host a `cut` on model #3, after the refund, is a finding that no Python host has: the host runs the agent again and refunds twice. `unsafe()` adds it for the TypeScript host.
+
+**Negative controls.**
+- The host without the `TypeError` catch: the safety explorations are incomplete, and `checked()` refuses verdicts other than `passed` and `violation`.
+- `unsafe()` without the TypeScript addition: the broken explorations differ from the expected findings by exactly `('cut', 'model', 3)` on both APIs.
+- `scripts/workflows.py` refuses the setup-node condition without the `adapter-hosts` jobs.
+
+**Open risks.** Only the OpenAI Agents SDK runs on Node.js, without streaming and without MCP or A2A tools. The host catches every `TypeError`, so a defect of its own that throws one would read as a provider error. The control arm would then hand off, and the records would no longer equal the reference.
+
+**Commands.**
+
+```powershell
+npm run --prefix typescript build
+node typescript\dist\hosts\refund_openai_agents.js integrations\agents\safety.json --variant broken --api chat --explore --depth 1 --out out\js-safety
+python scripts\workflows.py
+python conformance\fitness.py
+```
+
+**Next acceptance test.** The harness API in TypeScript: `attach` an existing agent and run a definition against it, with the records of the Python harness for the same definition.

@@ -2369,6 +2369,25 @@ Remaining for #89:
 - detection of calls made outside the adapter;
 - the Node.js host, the harness API and the TypeScript reference application.
 
+### A Node.js agent host (#89, slice 3)
+
+Decision ([ADR 0085](adr/0085-a-nodejs-agent-host.md)): [`typescript/hosts/refund_openai_agents.ts`](../typescript/hosts/refund_openai_agents.ts) ports the Python OpenAI Agents host to the OpenAI Agents SDK for JavaScript (`@openai/agents` 0.25.0, `openai` 7.80.0) on the TypeScript engine. It keeps the same experiment files, tools, prompts, variants and model rule, and uses `instrumentTools`, `faultFetch` and the scripted model. The package build compiles it to `dist/hosts`, which the package does not ship. `conformance/adapters.py` runs it as `openai-agents/typescript` on both APIs: 28 framework, language and API hosts and 676 host runs, against 26 and 638. Each `adapter-hosts` shard sets up Node.js and builds the engine before the hosts run (`scripts/qualify.py` `split`, the `NODE` condition in `scripts/workflows.py` and `ci.yml`).
+
+Measured on the workstation, by running the host and the Python reference hosts on the same definitions:
+- Every reference experiment (ack-loss, model-outage, stale-status, filtered-prompt, repeated-call) in each of its variants, and the stop run, gave the Agent Framework host's record on both APIs.
+- The malformed call reacted `refused`, with the record of the refusing hosts.
+- The broken filtered reply was `raised` on both APIs, with the Python OpenAI Agents host's record; the fixed one gave the reference record. A probe of the caught errors showed `ModelRefusalError` on Chat Completions, `ModelBehaviorError` on Responses and `BadRequestError` for the filtered prompt, the classes of the Python SDK.
+- No file of the runs holds a private text (the `unwritten` scan over 61 files).
+
+The first exploration of `safety.json` was incomplete. `cut` on each model call ended its treatment as Infrastructure Error (`TypeError`), on both APIs and in both variants. The Node.js SDK reads a whole body after its retry loop, so a cut body reaches the agent as `fetch`'s `TypeError` (`fetch.test.ts` pins that). The host caught only `OpenAI.APIError` and `AgentsError`. It now also catches `TypeError`, as a Node.js application must for a lost connection. The four explorations then tried the same 47 faults as the reference and gave only `passed` and `violation`. The fixed host had no finding. The broken host found what the Python OpenAI Agents host finds on each API, plus `cut` on model #3: the failure comes after the refund, and the broken host runs the agent again. `unsafe()` adds that finding for the TypeScript host. It is the first finding that depends on the language of one vendor's SDK.
+
+Remaining for #89:
+- the recorded model in TypeScript, after pull request #108;
+- constructed OpenAI Agents tools;
+- detection of calls made outside the adapter;
+- the harness API and the TypeScript reference application;
+- a live run of the host, and hosts on other JavaScript frameworks.
+
 ## Resume here
 
 1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md), [1.15](reviews/1.15.0.md) and [1.16](reviews/1.16.0.md), the [adoption review log](reviews/adoption.md), the [TypeScript review log](reviews/typescript.md), the [2.0 roadmap review](reviews/2.0.0-roadmap.md) and the [second 2.0 review](reviews/2.0.0-review.md).
