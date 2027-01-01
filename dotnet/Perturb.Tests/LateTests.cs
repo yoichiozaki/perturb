@@ -86,12 +86,15 @@ public sealed class LateTests
     public static TheoryData<string> RunCases() => Names("runs");
     public static TheoryData<string> ForgeryCases() => Names("forgeries");
 
-    // The base definition with the changes applied.
+    // The base definition with the changes applied; a null value removes the field.
     private static string Definition(JsonNode? changes)
     {
         var definition = Vectors["base"]!.DeepClone().AsObject();
         foreach (var (key, value) in changes?.AsObject() ?? [])
-            definition[key] = value?.DeepClone();
+        {
+            if (value is null) definition.Remove(key);
+            else definition[key] = value.DeepClone();
+        }
         return definition.ToJsonString();
     }
 

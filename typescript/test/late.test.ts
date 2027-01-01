@@ -38,8 +38,11 @@ function plain(value: unknown): Json {
   return JSON.parse(JSON.stringify(value)) as Json;
 }
 
+/** The base definition with the changes applied; a null value removes the field. */
 function definition(changes: Json): Json {
-  return plain({ ...(VECTORS["base"] as Json), ...changes });
+  const document: Json = plain({ ...(VECTORS["base"] as Json), ...changes });
+  for (const [key, value] of Object.entries(changes)) if (value === null) delete document[key];
+  return document;
 }
 
 /**

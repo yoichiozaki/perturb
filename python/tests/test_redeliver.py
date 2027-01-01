@@ -79,7 +79,12 @@ def workload(steps):
 
 
 def definition(changes):
-    return {**VECTORS["base"], **changes}
+    """The base definition with the changes applied; a null value removes the field."""
+    document = {**VECTORS["base"], **changes}
+    for key, value in changes.items():
+        if value is None:
+            del document[key]
+    return document
 
 
 def record(case):

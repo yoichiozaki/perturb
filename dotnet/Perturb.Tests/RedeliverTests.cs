@@ -97,12 +97,15 @@ public sealed class RedeliverTests
     public static TheoryData<string> UnrunnableCases() => Names(Vectors, "unrunnable");
     public static TheoryData<string> SiteCases() => Names(Sites, "cases");
 
-    // The base definition with the changes applied.
+    // The base definition with the changes applied; a null value removes the field.
     private static string Definition(JsonNode? changes)
     {
         var definition = Vectors["base"]!.DeepClone().AsObject();
         foreach (var (key, value) in changes?.AsObject() ?? [])
-            definition[key] = value?.DeepClone();
+        {
+            if (value is null) definition.Remove(key);
+            else definition[key] = value.DeepClone();
+        }
         return definition.ToJsonString();
     }
 
