@@ -17,6 +17,7 @@ Perturb rejects a fault that the operation cannot express before any trial runs.
 - [Attach an existing agent](guide/attach.md): let the harness write the scenario from your production factory, then explore and reproduce findings, from code or from a command line of your own.
 - [Run and write scenarios](guide/scenarios.md): run an experiment and write a scenario in Python, C# and TypeScript; concurrent calls, deadlines and provenance.
 - [Tool adapters](guide/tools.md): put an agent's tools under the experiment with Agent Framework, Microsoft.Extensions.AI and plain functions.
+- TypeScript's `perturb-agents/tools` exports `instrumentTools` and `InstrumentedTools` for definitions with `execute` and the tested LangChain `_call` path. `assertWiredTools` refuses unwired definitions in a host-supplied map; callers must use its returned snapshot. Async generators and async iterable results are refused. Constructed OpenAI Agents SDK tools are refused until their execution can be observed faithfully.
 - [Model HTTP faults](guide/model-http.md): inject the model provider's own failures into its HTTP traffic.
 - [MCP tools](guide/mcp.md): operations from an MCP server's tools, and faults on its Streamable HTTP traffic.
 - [Agents that call agents (A2A)](guide/a2a.md): faults on the messages an agent sends to other agents.
@@ -78,3 +79,9 @@ Both treatments see an empty replica and try twice. Without a key the second pos
 - The [facts](guide/facts.md#obligations-over-facts) use `post_role="post"`, `reversal_role="reversal"` and `seal_role="ledger"` (`postRole`, `reversalRole`, `sealRole` in C# and TypeScript). Pass `None`/`null` to disable any one. Declare the enabled roles you use: posts and reversals report `subject`, `value` (amount), `actor` and the **new ledger revision**; `seal()` reports a complete seal without slots. Keys never enter these facts. Use synthetic data: the fact slots are recorded. Subject, actor and revision are integers from 0 to 255, amount from 0 to 1,000,000. Invalid slots and writes that would exceed revision 255 are refused before dispatch; the engine's separate 64-fact limit still applies.
 
 The definition can declare narrower ranges. The engine checks them when the ledger reports a fact, **after** the local change, not as a transaction that rolls it back. A rejected fact or a second seal ends the arm as Infrastructure Error even if the scenario catches the exception.
+
+## Comparing record bytes
+
+The Python, C# and TypeScript writers give a `perturb.dev/v3alpha1` run record or exploration the same bytes for the same evidence ([canonical evidence bytes](../spec/contract.md#canonical-evidence-bytes)). To compare two files, compare the bytes before the top-level `manifest`, which is always the last field, and then the manifest entries that do not start with `perturb.`. Those four entries name the SDK and the system and differ between runtimes; every other entry is yours and describes the system under test.
+
+Write records with `report` or `report_exploration` (C# `Reports`, TypeScript `report`), not with a JSON library of your own: another serializer may order fields, escape text or write numbers differently. Readers accept such a file, but its bytes are not canonical. `v1` records keep their earlier form ([compatibility](compatibility.md#canonical-evidence-bytes-1210)).

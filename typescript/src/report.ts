@@ -36,10 +36,10 @@ import {
 import { exact, orderedDefinition, type Candidate, type Exploration } from "./exploration.js";
 import {
   Float,
+  evidenceJson,
   pythonFloat,
   pythonJson,
   Registered,
-  V3,
   ValidationError,
   type Check,
   type Experiment,
@@ -603,8 +603,9 @@ export function comparisonJson(change: Comparison, layout: Layout = "spaced"): s
   return pythonJson(comparisonValue(change), layout);
 }
 
-function poolJson(summary: Pool): string {
-  return pythonJson(
+function poolJson(summary: Pool, version: string): string {
+  return evidenceJson(
+    version,
     {
       runs: summary.runs,
       seeds: summary.seeds,
@@ -995,7 +996,8 @@ export function report(
   mkdirSync(directory, { recursive: true });
   const page = template("report.html");
   const document = after.document();
-  const embedded = pythonJson(
+  const embedded = evidenceJson(
+    after.apiVersion,
     {
       before: before === null ? null : before.document(),
       after: document,
@@ -1006,12 +1008,14 @@ export function report(
   const outputs = new Map([
     ["report.html", page.replace(PLACEHOLDER, () => embedded)],
     ["junit.xml", junit(after)],
-    ["stats.json", statisticsJson(statistics(after), "indented")],
+    ["stats.json", evidenceJson(after.apiVersion, statisticsValue(statistics(after)), "indented")],
   ]);
-  if (change !== null) outputs.set("comparison.json", comparisonJson(change, "indented"));
+  if (change !== null) {
+    outputs.set("comparison.json", evidenceJson(after.apiVersion, comparisonValue(change), "indented"));
+  }
   if (options.sarif !== undefined) outputs.set("report.sarif", sarif(runSarif(after), options.sarif));
   // The record goes last: it is the evidence the other files are derived from.
-  outputs.set("run.json", pythonJson(document, "compact"));
+  outputs.set("run.json", evidenceJson(after.apiVersion, document, "compact"));
   publish(directory, outputs);
 }
 
@@ -1030,22 +1034,24 @@ export function reportPool(
   const change = before === null ? null : comparison(before, after);
   claim(directory, "pool");
   mkdirSync(directory, { recursive: true });
-  const outputs = new Map([["pool.json", poolJson(summary)]]);
-  if (change !== null) outputs.set("comparison.json", comparisonJson(change, "indented"));
+  const version = (after[0] as Run).apiVersion;
+  const outputs = new Map([["pool.json", poolJson(summary, version)]]);
+  if (change !== null) outputs.set("comparison.json", evidenceJson(version, comparisonValue(change), "indented"));
   publish(directory, outputs);
   return summary;
 }
 
 /**
- * finding-N.json as run reads it: indented when the file, with the platform's
- * line ends, holds at most the 64 KiB a definition may take, else compact. A
- * finding that does not fit even compact is refused (#62).
+ * finding-N.json as run reads it: canonical for perturb.dev/v3alpha1; else
+ * indented when the file, with the platform's line ends, holds at most the
+ * 64 KiB a definition may take, else compact. A finding that does not fit even
+ * compact is refused (#62).
  */
 function findingJson(plan: Experiment, number: number): string {
   const definition = orderedDefinition(plan.definition());
-  const indented = pythonJson(definition, "indented");
+  const indented = evidenceJson(plan.apiVersion, definition, "indented");
   if (indented.length + (indented.split("\n").length - 1) * (EOL.length - 1) <= 65536) return indented;
-  const compact = pythonJson(definition, "compact");
+  const compact = evidenceJson(plan.apiVersion, definition, "compact");
   if (compact.length > 65536) {
     throw new ValidationError(
       `Finding ${number} takes ${compact.length} bytes even compact, and run reads a definition of at most 65,536; ` +
@@ -1061,9 +1067,9 @@ function findingJson(plan: Experiment, number: number): string {
  * reproduces each finding. Each file is replaced whole and finding files of an
  * earlier exploration are removed. A folder that holds a run record, a pool or
  * a semantic search is refused rather than mixed, and a finding that run could
- * not read is refused before anything is written. A perturb.dev/v3alpha1
- * explore.json is compact (#62). With options.sarif, explore.sarif states the
- * same with each result located at that path.
+ * not read is refused before anything is written. The JSON files of a
+ * perturb.dev/v3alpha1 exploration are canonical (ADR 0080). With options.sarif,
+ * explore.sarif states the same with each result located at that path.
  */
 export function reportExploration(exploration: Exploration, directory: string, options: SarifOptions = {}): void {
   claim(directory, "exploration");
@@ -1071,11 +1077,12 @@ export function reportExploration(exploration: Exploration, directory: string, o
   const outputs = new Map(exploration.findings.map((plan, n) => [`finding-${n + 1}.json`, findingJson(plan, n + 1)]));
   mkdirSync(directory, { recursive: true });
   const document = exploration.document();
-  const compact = pythonJson(document, "compact");
+  const version = exploration.design.apiVersion;
+  const compact = evidenceJson(version, document, "compact");
   outputs.set("explore.html", page.replace(PLACEHOLDER, () => compact.replaceAll("<", "\\u003c")));
   outputs.set("junit.xml", explorationJunit(exploration));
   if (options.sarif !== undefined) outputs.set("explore.sarif", sarif(explorationSarif(exploration), options.sarif));
-  outputs.set("explore.json", exploration.design.apiVersion === V3 ? compact : pythonJson(document, "indented"));
+  outputs.set("explore.json", evidenceJson(version, document, "indented"));
   const stale = readdirSync(directory)
     .filter((name) => /^finding-[0-9]+\.json$/.test(name) && !outputs.has(name))
     .map((name) => join(directory, name));
@@ -1827,9 +1834,10 @@ export function reportSearchComparison(
   claim(directory, "comparison");
   const page = template("changes.html");
   mkdirSync(directory, { recursive: true });
-  const compact = pythonJson(change, "compact");
+  const version = after.design.apiVersion;
+  const compact = evidenceJson(version, change, "compact");
   const outputs = new Map([
-    ["changes.json", pythonJson(change, "indented")],
+    ["changes.json", evidenceJson(version, change, "indented")],
     ["changes.xml", searchJunit(change)],
     ["changes.html", page.replace(PLACEHOLDER, () => compact.replaceAll("<", "\\u003c"))],
   ]);

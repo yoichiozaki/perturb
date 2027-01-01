@@ -33,13 +33,15 @@
   ],
   "properties":{
     "apiVersion":{"enum":["perturb.dev/v1","perturb.dev/v1alpha1","perturb.dev/v3alpha1"]},
+    "name":{"$ref":"#/$defs/label"},
+    "target":{"$ref":"#/$defs/label"},
+    "variant":{"$ref":"#/$defs/label"},
+    "results":{"type":"array","minItems":1,"maxItems":200,"items":{"$ref":"#/$defs/row"}},
+    "design":{"$ref":"experiment.schema.json","required":["max_calls"],"properties":{"hypothesis":{"const":"redacted"},"faults":{"items":{"required":["chance","start","end","limit"]}}}},
+    "registered":{"$ref":"#/$defs/registered"},
     "verdict":{"enum":["passed","violation","incomplete"],"description":"v1 and v3alpha1. Derived from the rows and verified by readers: passed (exit 0), violation (an arm is Failed, exit 1) or incomplete (exit 3). Records written by 1.0.0 omit it. With an assurance it is the assurance's verdict."},
     "assurance":{"$ref":"#/$defs/assurance"},
-    "manifest":{"type":"object","maxProperties":40,"propertyNames":{"$ref":"#/$defs/label"},"additionalProperties":{"type":"string","pattern":"^[ -~]{1,128}(?!\\n)$"},"description":"Provenance labels. Keys starting with perturb. are written by the SDK."},
-    "name":{"$ref":"#/$defs/label"},"target":{"$ref":"#/$defs/label"},"variant":{"$ref":"#/$defs/label"},
-    "design":{"$ref":"experiment.schema.json","required":["max_calls"],"properties":{"hypothesis":{"const":"redacted"},"faults":{"items":{"required":["chance","start","end","limit"]}}}},
-    "results":{"type":"array","minItems":1,"maxItems":200,"items":{"$ref":"#/$defs/row"}},
-    "registered":{"$ref":"#/$defs/registered"}
+    "manifest":{"type":"object","maxProperties":40,"propertyNames":{"$ref":"#/$defs/label"},"additionalProperties":{"type":"string","pattern":"^[ -~]{1,128}(?!\\n)$"},"description":"Provenance labels. Keys starting with perturb. are written by the SDK."}
   },
   "$defs":{
     "registered":{

@@ -63,6 +63,96 @@ def evidence(record):
 MANIFEST = re.compile(rb'"manifest":\{[^{}]*\}')
 
 
+def v3_evidence(raw):
+    """Return the raw evidence prefix and host manifest of a compact v3 record."""
+    assert raw.startswith(b'{"apiVersion":"perturb.dev/v3alpha1",')
+    assert raw.endswith(b"}")
+    marker = b',"manifest":'
+    depth = 0
+    quoted = escaped = False
+    for position, byte in enumerate(raw):
+        if quoted:
+            if escaped:
+                escaped = False
+            elif byte == 92:
+                escaped = True
+            elif byte == 34:
+                quoted = False
+        elif byte == 34:
+            quoted = True
+        elif byte in (123, 91):
+            depth += 1
+        elif byte in (125, 93):
+            depth -= 1
+        elif depth == 1 and raw.startswith(marker, position):
+            try:
+                manifest = json.loads(raw[position + len(marker) : -1])
+            except (ValueError, UnicodeDecodeError) as error:
+                raise AssertionError("Invalid or non-final manifest") from error
+            assert isinstance(manifest, dict)
+            assert all(isinstance(value, str) for value in manifest.values())
+            return raw[:position], {
+                key: value
+                for key, value in manifest.items()
+                if not key.startswith("perturb.")
+            }
+    raise AssertionError("Missing final manifest")
+
+
+def _object_end(raw, start):
+    depth = 0
+    quoted = escaped = False
+    for position in range(start, len(raw)):
+        byte = raw[position]
+        if quoted:
+            if escaped:
+                escaped = False
+            elif byte == 92:
+                escaped = True
+            elif byte == 34:
+                quoted = False
+        elif byte == 34:
+            quoted = True
+        elif byte in (123, 91):
+            depth += 1
+        elif byte in (125, 93):
+            depth -= 1
+            if depth == 0:
+                return position + 1
+    raise AssertionError("Unterminated evidence object")
+
+
+def file_evidence(raw, name):
+    """Compare v3 JSON and embedded records without rewriting their evidence."""
+    version = b'"apiVersion":"perturb.dev/v3alpha1"'
+    if name.endswith(".json"):
+        if name in ("run.json", "explore.json") and raw.startswith(
+            b"{" + version + b","
+        ):
+            return v3_evidence(raw)
+        if name == "run.json":
+            return MANIFEST.sub(b"", raw)
+        return raw
+    if version not in raw:
+        return MANIFEST.sub(b"", raw)
+    marker = b"{" + version + b","
+    parts, hosts = [], []
+    position = 0
+    while (start := raw.find(marker, position)) >= 0:
+        end = _object_end(raw, start)
+        document = raw[start:end]
+        # Definitions and host maps may also start with a version label.
+        if b',"results":[' in document or b',"candidates":[' in document:
+            prefix, host = v3_evidence(document)
+            parts.extend((raw[position:start], prefix, b"}"))
+            hosts.append(host)
+        else:
+            parts.append(raw[position:end])
+        position = end
+    parts.append(raw[position:])
+    return (b"".join(parts), hosts) if hosts else MANIFEST.sub(b"", raw)
+
+
 def same_files(*sides, names=("run.json", "stats.json", "junit.xml", "report.html")):
     """The .NET and TypeScript writers copy Python's bytes, line endings
     included (ADR 0038, ADR 0046): the same files from each command line on
@@ -70,7 +160,7 @@ def same_files(*sides, names=("run.json", "stats.json", "junit.xml", "report.htm
     assert len(sides) > 1, sides
     for name in names:
         ours, *theirs = (
-            MANIFEST.sub(b"", (side / name).read_bytes()) for side in sides
+            file_evidence((side / name).read_bytes(), name) for side in sides
         )
         for side, other in zip(sides[1:], theirs, strict=True):
             assert other == ours, (name, sides[0], side)
@@ -606,8 +696,10 @@ def explore_all(path, variant, *options):
         assert Path(lines[-1]) == folder / "explore.html", lines
         # A v3alpha1 exploration records the manifest, whose perturb.* entries
         # name the SDK that wrote it (ADR 0052).
-        files = {p.name: MANIFEST.sub(b"", p.read_bytes()) for p in folder.glob("*.*")}
-        assert b"__PERTURB_DATA__" not in files["explore.html"]
+        files = {
+            p.name: file_evidence(p.read_bytes(), p.name) for p in folder.glob("*.*")
+        }
+        assert b"__PERTURB_DATA__" not in (folder / "explore.html").read_bytes()
         # junit.xml fails each finding and the failing control, and errs when
         # the search cannot vouch for what it did not find (#72).
         suite = ET.fromstring(files["junit.xml"])
@@ -2973,7 +3065,7 @@ def verify_domain_order():
                 # Each command line writes one record for both.
                 for i in range(len(THREE)):
                     ours, theirs = (
-                        MANIFEST.sub(b"", r.read_bytes())
+                        file_evidence(r.read_bytes(), r.name)
                         for r in (records[i], records[len(THREE) + i])
                     )
                     assert ours == theirs, (case["name"], THREE[i][0])
@@ -3094,6 +3186,91 @@ def verify_manifest():
         f"Manifest: the three CLIs refuse {len(vectors['refused'])} credential "
         f"forms alike and accept {len(vectors['accepted'])} near misses"
     )
+
+
+def assert_search_injected(document):
+    assert any(
+        event["kind"] == "inject"
+        and event["rule"] > 0
+        and event.get("exposure") == "applied"
+        for candidate in document["candidates"]
+        for row in candidate["evidence"]
+        for event in row["events"]
+    ), "A canonical search must still show an applied injection"
+
+
+def verify_canonical_bytes():
+    """Native v3 writers agree on raw JSON bytes, including hostile punctuation."""
+    manifest = 'host=value "} ,"manifest": inside'
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        for definition in (
+            Path("experiments/stock/hold.json"),
+            Path("experiments/domains/lease-expiry.json"),
+        ):
+            for variant in ("broken", "fixed"):
+                for command in ("run", "explore"):
+                    folders = []
+                    for lang, cli in THREE:
+                        folder = (
+                            root / definition.parent.name / variant / command / lang
+                        )
+                        options = (
+                            ("--depth", "1", "--budget", "256")
+                            if command == "explore"
+                            else ()
+                        )
+                        produce(
+                            cli,
+                            command,
+                            definition,
+                            "--variant",
+                            variant,
+                            "--manifest",
+                            manifest,
+                            "--manifest",
+                            "a=first",
+                            "--out",
+                            folder,
+                            *options,
+                        )
+                        assert v3_evidence((folder / f"{command}.json").read_bytes())[
+                            1
+                        ] == {"a": "first", "host": manifest.partition("=")[2]}, folder
+                        folders.append(folder)
+                    names = sorted(p.name for p in folders[0].glob("*.json"))
+                    assert names
+                    assert all(
+                        sorted(p.name for p in folder.glob("*.json")) == names
+                        for folder in folders
+                    ), (
+                        definition,
+                        variant,
+                        command,
+                        [
+                            (folder.name, sorted(p.name for p in folder.glob("*.json")))
+                            for folder in folders
+                        ],
+                    )
+                    same_files(*folders, names=names)
+                    if command == "run":
+                        record = read_record(folders[0] / "run.json")
+                        assert record.verdict == (
+                            "violation" if variant == "broken" else "passed"
+                        )
+                        assert any(
+                            event.kind == "inject"
+                            and event.rule > 0
+                            and event.exposure in (None, "applied")
+                            for row in record.results
+                            for event in row.events
+                        ), "A canonical record must still show the injection"
+                    else:
+                        search = json.loads((folders[0] / "explore.json").read_bytes())
+                        assert_search_injected(search)
+                        if variant == "broken":
+                            assert search["verdict"] == "violation"
+    print("Canonical bytes: fact and timed run/search JSON from three native CLIs")
 
 
 def verify_goals():
@@ -3633,6 +3810,7 @@ def main():
     verify_domain_order()
     verify_output_claims()
     verify_manifest()
+    verify_canonical_bytes()
     verify_goals()
     verify_registered()
     verify_profiles()

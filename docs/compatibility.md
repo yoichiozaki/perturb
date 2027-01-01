@@ -22,6 +22,8 @@ The `perturb-agents` wheel and the `Perturb`, `Perturb.Cli` and `Perturb.Extensi
 
 Each runtime states the same release: the version of the newest released heading of [`CHANGELOG.md`](../CHANGELOG.md), with `-preview` in the TypeScript package until it is supported. Completing a milestone raises the SDK constants and package files of all three together with a new heading, and `conformance/fitness.py` fails when one differs ([ADR 0049](adr/0049-release-hygiene.md)). `perturb.version` in a record's manifest is that version.
 
+The unreleased TypeScript `perturb-agents/tools` subpath adds tool definition instrumentation without changing record or definition formats. Async generator definitions and async iterable results are refused; synchronous definitions are wrapped with an accurately mapped promise return type. Constructed OpenAI Agents SDK tools and automatic discovery are not yet supported; instrument OpenAI tool options before construction. Unsupported definitions are refused ([ADR 0077](adr/0077-typescript-tools.md)).
+
 ## Contract versions
 
 The wire format has its own version, separate from the package version:
@@ -557,6 +559,18 @@ The MCP and A2A wire adapters complete a request that `late` held ([ADR 0064](ad
 - **Records.** A held write over a wire adapter used to complete without a commit in C#, and in TypeScript when the client had aborted the request's signal: the adapter sent the client's request, which the client had disposed or aborted. It now commits as the server commits it, so a `perturb.dev/v3alpha1` treatment with `late` on a wire write may now fail a check where it passed, or pass where it was Not Exercised.
 - **What reaches the server.** The completion is a copy of the request, sent through the adapter's inner transport without the client's signal or cancellation. It keeps the method, URL, HTTP version and body, and drops the fields of one connection (`Connection`, `Content-Length`, `Keep-Alive`, `Proxy-*`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`) and those that `Connection` names; Python used to send them as the client did. Its answer is read whole and discarded.
 - **Lost sessions.** A held MCP tool call whose session `session_lost` ended is answered 404 without being sent, as every later request in that session is; its commit probe decides the effect.
+
+### Canonical evidence bytes (1.21.0)
+
+A `perturb.dev/v3alpha1` run record and exploration now have one byte representation, stated by the [contract](../spec/contract.md#canonical-evidence-bytes) instead of by what Python's serializer wrote ([ADR 0080](adr/0080-canonical-evidence-bytes.md), [#95](https://github.com/yoichiozaki/perturb/issues/95)). No field, value, verdict or validation rule changes, and `v1alpha1`, `v1` and `v2` documents keep their bytes.
+
+- **What moves.** The `design` of a `v3alpha1` `run.json`, the `design` of its `explore.json` and each `v3alpha1` `finding-N.json` write their fields in one order, `apiVersion` first and `faults`, `checks` and `facts` before `trials`. A run's `metrics` are in ordinal order instead of the order the scenario returned them. `manifest` stays last, with its keys in ordinal order.
+- **Layout.** `finding-N.json`, `changes.json`, `stats.json`, `pool.json` and `comparison.json` of `v3alpha1` input are written without whitespace, where they were indented. The JSON inside its HTML reports has the same form.
+- **Readers.** They accept any field order and whitespace, so earlier `v3alpha1` records that are otherwise valid still read, and an earlier reader accepts the new bytes.
+- **Hashes and byte comparisons.** A digest or golden copy of a `v3alpha1` file made before this change no longer matches. Parse and write the old record again with this version, then compare. Never edit a record by hand to match.
+- **Comparing runtimes.** Compare the bytes before the top-level `,"manifest":` and, separately, the manifest entries that do not start with `perturb.`. Do not strip the manifest whole: a different `model` or `prompt` is a different system. Find the field by structure, because a metric may also be named `manifest`.
+- **Schemas.** The order of `properties` in `spec/experiment.schema.json` and `spec/run.schema.json` changed to state the field order. JSON Schema gives that order no meaning, so what they accept is the same.
+- **Numbers.** Rates and intervals in the derived `v3alpha1` files use ECMAScript's form (`1`, `1e-7`), where they used Python's (`1.0`, `1e-07`); every number in a run or an exploration is an integer. Printed lines and files derived from `v1` records keep Python's form.
 
 ### SARIF logs (1.21.0)
 
