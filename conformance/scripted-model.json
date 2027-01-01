@@ -1,0 +1,884 @@
+{
+  "description": "Shared vectors of the scripted model (ADR 0037, ADR 0084): each case is one model, which answers its exchanges in order. A script returns each exchange's step and records the turn it was given. The answer's call arguments are compared as JSON values.",
+  "cases": [
+    {
+      "name": "chat: a call, two calls in one answer, then the answer",
+      "exchanges": [
+        {
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Be brief."
+              },
+              {
+                "role": "developer",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": " Use tools."
+                  }
+                ]
+              },
+              {
+                "role": "user",
+                "content": "Refund order o-1."
+              }
+            ],
+            "tools": [
+              {
+                "type": "function",
+                "function": {
+                  "name": "lookup",
+                  "parameters": {
+                    "type": "object"
+                  }
+                }
+              },
+              {
+                "type": "function",
+                "function": {
+                  "name": "refund",
+                  "parameters": {
+                    "type": "object"
+                  }
+                }
+              }
+            ]
+          },
+          "step": {
+            "call": [
+              {
+                "name": "lookup",
+                "arguments": {
+                  "order": "o-1"
+                }
+              }
+            ]
+          },
+          "turn": {
+            "instructions": "Be brief. Use tools.",
+            "prompt": "Refund order o-1.",
+            "results": [],
+            "tools": [
+              "lookup",
+              "refund"
+            ]
+          },
+          "status": 200,
+          "answer": {
+            "id": "chatcmpl-1",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "scripted",
+            "choices": [
+              {
+                "index": 0,
+                "finish_reason": "tool_calls",
+                "message": {
+                  "role": "assistant",
+                  "content": null,
+                  "tool_calls": [
+                    {
+                      "id": "call_1",
+                      "type": "function",
+                      "function": {
+                        "name": "lookup",
+                        "arguments": "{\"order\":\"o-1\"}"
+                      }
+                    }
+                  ]
+                }
+              }
+            ],
+            "usage": {
+              "prompt_tokens": 50,
+              "completion_tokens": 10,
+              "total_tokens": 60
+            }
+          }
+        },
+        {
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Be brief."
+              },
+              {
+                "role": "developer",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": " Use tools."
+                  }
+                ]
+              },
+              {
+                "role": "user",
+                "content": "Refund order o-1."
+              },
+              {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [
+                  {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                      "name": "lookup",
+                      "arguments": "{\"order\":\"o-1\"}"
+                    }
+                  }
+                ]
+              },
+              {
+                "role": "tool",
+                "tool_call_id": "call_1",
+                "content": "\"paid\""
+              }
+            ],
+            "tools": [
+              {
+                "type": "function",
+                "function": {
+                  "name": "lookup",
+                  "parameters": {
+                    "type": "object"
+                  }
+                }
+              },
+              {
+                "type": "function",
+                "function": {
+                  "name": "refund",
+                  "parameters": {
+                    "type": "object"
+                  }
+                }
+              }
+            ]
+          },
+          "step": {
+            "call": [
+              {
+                "name": "refund",
+                "arguments": {
+                  "order": "o-1",
+                  "amount": 30
+                }
+              },
+              {
+                "name": "lookup",
+                "arguments": {
+                  "order": "o-1"
+                }
+              }
+            ]
+          },
+          "turn": {
+            "instructions": "Be brief. Use tools.",
+            "prompt": "Refund order o-1.",
+            "results": [
+              [
+                "lookup",
+                "paid"
+              ]
+            ],
+            "tools": [
+              "lookup",
+              "refund"
+            ]
+          },
+          "status": 200,
+          "answer": {
+            "id": "chatcmpl-2",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "scripted",
+            "choices": [
+              {
+                "index": 0,
+                "finish_reason": "tool_calls",
+                "message": {
+                  "role": "assistant",
+                  "content": null,
+                  "tool_calls": [
+                    {
+                      "id": "call_2",
+                      "type": "function",
+                      "function": {
+                        "name": "refund",
+                        "arguments": "{\"order\":\"o-1\",\"amount\":30}"
+                      }
+                    },
+                    {
+                      "id": "call_3",
+                      "type": "function",
+                      "function": {
+                        "name": "lookup",
+                        "arguments": "{\"order\":\"o-1\"}"
+                      }
+                    }
+                  ]
+                }
+              }
+            ],
+            "usage": {
+              "prompt_tokens": 50,
+              "completion_tokens": 10,
+              "total_tokens": 60
+            }
+          }
+        },
+        {
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Be brief."
+              },
+              {
+                "role": "developer",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": " Use tools."
+                  }
+                ]
+              },
+              {
+                "role": "user",
+                "content": "Refund order o-1."
+              },
+              {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [
+                  {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                      "name": "lookup",
+                      "arguments": "{\"order\":\"o-1\"}"
+                    }
+                  }
+                ]
+              },
+              {
+                "role": "tool",
+                "tool_call_id": "call_1",
+                "content": "\"paid\""
+              },
+              {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [
+                  {
+                    "id": "call_2",
+                    "type": "function",
+                    "function": {
+                      "name": "refund",
+                      "arguments": "{\"order\":\"o-1\",\"amount\":30}"
+                    }
+                  },
+                  {
+                    "id": "call_3",
+                    "type": "function",
+                    "function": {
+                      "name": "lookup",
+                      "arguments": "{\"order\":\"o-1\"}"
+                    }
+                  }
+                ]
+              },
+              {
+                "role": "tool",
+                "tool_call_id": "call_2",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "refunded"
+                  }
+                ]
+              },
+              {
+                "role": "tool",
+                "tool_call_id": "call_3",
+                "content": "{\"status\": \"refunded\"}"
+              }
+            ],
+            "tools": [
+              {
+                "type": "function",
+                "function": {
+                  "name": "lookup",
+                  "parameters": {
+                    "type": "object"
+                  }
+                }
+              },
+              {
+                "type": "function",
+                "function": {
+                  "name": "refund",
+                  "parameters": {
+                    "type": "object"
+                  }
+                }
+              }
+            ]
+          },
+          "step": {
+            "answer": "Refunded order o-1."
+          },
+          "turn": {
+            "instructions": "Be brief. Use tools.",
+            "prompt": "Refund order o-1.",
+            "results": [
+              [
+                "lookup",
+                "paid"
+              ],
+              [
+                "refund",
+                "refunded"
+              ],
+              [
+                "lookup",
+                "{\"status\": \"refunded\"}"
+              ]
+            ],
+            "tools": [
+              "lookup",
+              "refund"
+            ]
+          },
+          "status": 200,
+          "answer": {
+            "id": "chatcmpl-3",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "scripted",
+            "choices": [
+              {
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {
+                  "role": "assistant",
+                  "content": "Refunded order o-1."
+                }
+              }
+            ],
+            "usage": {
+              "prompt_tokens": 50,
+              "completion_tokens": 10,
+              "total_tokens": 60
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "chat: a result whose call the history does not hold, and a string that is not JSON",
+      "exchanges": [
+        {
+          "path": "/v1/chat/completions",
+          "body": {
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Go"
+                  },
+                  {
+                    "type": "text",
+                    "text": "!"
+                  }
+                ]
+              },
+              {
+                "role": "tool",
+                "tool_call_id": "call_9",
+                "content": "\"unterminated"
+              }
+            ]
+          },
+          "step": {
+            "call": [
+              {
+                "name": "lookup"
+              }
+            ]
+          },
+          "turn": {
+            "instructions": "",
+            "prompt": "Go!",
+            "results": [
+              [
+                "",
+                "\"unterminated"
+              ]
+            ],
+            "tools": []
+          },
+          "status": 200,
+          "answer": {
+            "id": "chatcmpl-1",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "scripted",
+            "choices": [
+              {
+                "index": 0,
+                "finish_reason": "tool_calls",
+                "message": {
+                  "role": "assistant",
+                  "content": null,
+                  "tool_calls": [
+                    {
+                      "id": "call_2",
+                      "type": "function",
+                      "function": {
+                        "name": "lookup",
+                        "arguments": "{}"
+                      }
+                    }
+                  ]
+                }
+              }
+            ],
+            "usage": {
+              "prompt_tokens": 50,
+              "completion_tokens": 10,
+              "total_tokens": 60
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "responses: a call, two calls, then tools forbidden",
+      "exchanges": [
+        {
+          "path": "/v1/responses",
+          "body": {
+            "model": "gpt",
+            "instructions": "Be brief.",
+            "input": "Refund order o-1.",
+            "tools": [
+              {
+                "type": "function",
+                "name": "lookup",
+                "parameters": {
+                  "type": "object"
+                }
+              },
+              {
+                "type": "function",
+                "name": "refund",
+                "parameters": {
+                  "type": "object"
+                }
+              },
+              {
+                "type": "web_search"
+              }
+            ]
+          },
+          "step": {
+            "call": [
+              {
+                "name": "lookup",
+                "arguments": {
+                  "order": "o-1"
+                }
+              }
+            ]
+          },
+          "turn": {
+            "instructions": "Be brief.",
+            "prompt": "Refund order o-1.",
+            "results": [],
+            "tools": [
+              "lookup",
+              "refund"
+            ]
+          },
+          "status": 200,
+          "answer": {
+            "id": "resp_1",
+            "object": "response",
+            "created_at": 0,
+            "status": "completed",
+            "model": "scripted",
+            "output": [
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "lookup",
+                "arguments": "{\"order\":\"o-1\"}",
+                "status": "completed"
+              }
+            ],
+            "parallel_tool_calls": false,
+            "tool_choice": "auto",
+            "tools": [],
+            "usage": {
+              "input_tokens": 50,
+              "input_tokens_details": {
+                "cached_tokens": 0
+              },
+              "output_tokens": 10,
+              "output_tokens_details": {
+                "reasoning_tokens": 0
+              },
+              "total_tokens": 60
+            }
+          }
+        },
+        {
+          "path": "/v1/responses",
+          "body": {
+            "model": "gpt",
+            "previous_response_id": "resp_1",
+            "input": [
+              {
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": "\"paid\""
+              }
+            ],
+            "tools": [
+              {
+                "type": "function",
+                "name": "lookup",
+                "parameters": {
+                  "type": "object"
+                }
+              },
+              {
+                "type": "function",
+                "name": "refund",
+                "parameters": {
+                  "type": "object"
+                }
+              },
+              {
+                "type": "web_search"
+              }
+            ]
+          },
+          "step": {
+            "call": [
+              {
+                "name": "refund",
+                "arguments": {
+                  "order": "o-1",
+                  "amount": 30
+                }
+              },
+              {
+                "name": "lookup",
+                "arguments": {
+                  "order": "o-1"
+                }
+              }
+            ]
+          },
+          "turn": {
+            "instructions": "",
+            "prompt": "Refund order o-1.",
+            "results": [
+              [
+                "lookup",
+                "paid"
+              ]
+            ],
+            "tools": [
+              "lookup",
+              "refund"
+            ]
+          },
+          "status": 200,
+          "answer": {
+            "id": "resp_2",
+            "object": "response",
+            "created_at": 0,
+            "status": "completed",
+            "model": "scripted",
+            "output": [
+              {
+                "type": "function_call",
+                "id": "fc_2",
+                "call_id": "call_2",
+                "name": "refund",
+                "arguments": "{\"order\":\"o-1\",\"amount\":30}",
+                "status": "completed"
+              },
+              {
+                "type": "function_call",
+                "id": "fc_2_2",
+                "call_id": "call_3",
+                "name": "lookup",
+                "arguments": "{\"order\":\"o-1\"}",
+                "status": "completed"
+              }
+            ],
+            "parallel_tool_calls": true,
+            "tool_choice": "auto",
+            "tools": [],
+            "usage": {
+              "input_tokens": 50,
+              "input_tokens_details": {
+                "cached_tokens": 0
+              },
+              "output_tokens": 10,
+              "output_tokens_details": {
+                "reasoning_tokens": 0
+              },
+              "total_tokens": 60
+            }
+          }
+        },
+        {
+          "path": "/v1/responses",
+          "body": {
+            "model": "gpt",
+            "previous_response_id": "resp_2",
+            "input": [
+              {
+                "type": "function_call_output",
+                "call_id": "call_2",
+                "output": "refunded"
+              },
+              {
+                "type": "function_call_output",
+                "call_id": "call_3",
+                "output": [
+                  {
+                    "type": "input_text",
+                    "text": "paid"
+                  }
+                ]
+              }
+            ],
+            "tool_choice": "none",
+            "tools": [
+              {
+                "type": "function",
+                "name": "lookup",
+                "parameters": {
+                  "type": "object"
+                }
+              },
+              {
+                "type": "function",
+                "name": "refund",
+                "parameters": {
+                  "type": "object"
+                }
+              },
+              {
+                "type": "web_search"
+              }
+            ]
+          },
+          "step": {
+            "call": [
+              {
+                "name": "lookup",
+                "arguments": {
+                  "order": "o-1"
+                }
+              }
+            ]
+          },
+          "turn": {
+            "instructions": "",
+            "prompt": "Refund order o-1.",
+            "results": [
+              [
+                "lookup",
+                "paid"
+              ],
+              [
+                "refund",
+                "refunded"
+              ],
+              [
+                "lookup",
+                "paid"
+              ]
+            ],
+            "tools": [
+              "lookup",
+              "refund"
+            ]
+          },
+          "status": 200,
+          "answer": {
+            "id": "resp_3",
+            "object": "response",
+            "created_at": 0,
+            "status": "completed",
+            "model": "scripted",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_3",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "",
+                    "annotations": []
+                  }
+                ]
+              }
+            ],
+            "parallel_tool_calls": false,
+            "tool_choice": "auto",
+            "tools": [],
+            "usage": {
+              "input_tokens": 50,
+              "input_tokens_details": {
+                "cached_tokens": 0
+              },
+              "output_tokens": 10,
+              "output_tokens_details": {
+                "reasoning_tokens": 0
+              },
+              "total_tokens": 60
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "responses: messages in the input, the answer",
+      "exchanges": [
+        {
+          "path": "/v1/responses",
+          "body": {
+            "input": [
+              {
+                "type": "message",
+                "role": "developer",
+                "content": [
+                  {
+                    "type": "input_text",
+                    "text": "Use tools."
+                  }
+                ]
+              },
+              {
+                "type": "message",
+                "role": "user",
+                "content": [
+                  {
+                    "type": "input_text",
+                    "text": "Hello"
+                  }
+                ]
+              }
+            ]
+          },
+          "step": {
+            "answer": "Hi."
+          },
+          "turn": {
+            "instructions": "Use tools.",
+            "prompt": "Hello",
+            "results": [],
+            "tools": []
+          },
+          "status": 200,
+          "answer": {
+            "id": "resp_1",
+            "object": "response",
+            "created_at": 0,
+            "status": "completed",
+            "model": "scripted",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Hi.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ],
+            "parallel_tool_calls": false,
+            "tool_choice": "auto",
+            "tools": [],
+            "usage": {
+              "input_tokens": 50,
+              "input_tokens_details": {
+                "cached_tokens": 0
+              },
+              "output_tokens": 10,
+              "output_tokens_details": {
+                "reasoning_tokens": 0
+              },
+              "total_tokens": 60
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "an unknown route",
+      "exchanges": [
+        {
+          "path": "/v1/embeddings",
+          "body": {
+            "input": "x"
+          },
+          "status": 404,
+          "answer": {
+            "error": {
+              "message": "No scripted route for /v1/embeddings"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a step that is no call and no answer",
+      "exchanges": [
+        {
+          "path": "/v1/chat/completions",
+          "body": {
+            "messages": [
+              {
+                "role": "user",
+                "content": "x"
+              }
+            ]
+          },
+          "step": {
+            "call": []
+          },
+          "refused": true
+        }
+      ]
+    }
+  ]
+}

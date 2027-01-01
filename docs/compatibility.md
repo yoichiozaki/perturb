@@ -14,6 +14,8 @@ Each runtime states the same release: the version of the newest released heading
 
 The unreleased TypeScript `perturb-agents/tools` subpath adds tool definition instrumentation without changing record or definition formats. Async generator definitions and async iterable results are refused; synchronous definitions are wrapped with an accurately mapped promise return type. Constructed OpenAI Agents SDK tools and automatic discovery are not yet supported; instrument OpenAI tool options before construction. Unsupported definitions are refused ([ADR 0077](adr/0077-typescript-tools.md)).
 
+The unreleased TypeScript `perturb-agents/scripted` subpath adds `ScriptedModel`, an offline model for the OpenAI SDKs. It changes no record or definition format, and the Python and C# models keep their behaviour, which the shared vectors in [`conformance/scripted-model.json`](../conformance/scripted-model.json) now pin ([ADR 0084](adr/0084-typescript-scripted-model.md)).
+
 ## Contract versions
 
 The wire format has its own version, separate from the package version:

@@ -28,6 +28,10 @@
     "./tools": {
       "types": "./dist/src/tools.d.ts",
       "default": "./dist/src/tools.js"
+    },
+    "./scripted": {
+      "types": "./dist/src/scripted.d.ts",
+      "default": "./dist/src/scripted.js"
     }
   },
   "bin": {

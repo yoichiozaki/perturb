@@ -8235,6 +8235,44 @@ TYPESCRIPT = [
         "if (!(error instanceof Error)) throw port.defect(error);",
         "if (!(error instanceof Error)) throw error;",
     ),
+    # The scripted model (ADR 0084), which conformance/scripted-model.json holds
+    # to the Python and C# models.
+    (
+        "scripted.ts",
+        "id: `call_${results.length + 1 + n}`,",
+        "id: `call_${results.length + n}`,",
+    ),
+    (
+        "scripted.ts",
+        'if (body["tool_choice"] === "none" && typeof step !== "string") step = "";',
+        'if (body["tool_choice"] === "none" && typeof step !== "string" && false) step = "";',
+    ),
+    (
+        "scripted.ts",
+        "items.push(...structuredClone(stored));",
+        "void structuredClone(stored);",
+    ),
+    (
+        "scripted.ts",
+        'return typeof parsed === "string" ? parsed : found;',
+        'return typeof parsed === "string" ? found : found;',
+    ),
+    (
+        "scripted.ts",
+        "Array.isArray(step) && step.length > 0 && step.every(toolCall)",
+        "Array.isArray(step) && step.length >= 0 && step.every(toolCall)",
+    ),
+    ("scripted.ts", "return answer(404, {", "return answer(200, {"),
+    (
+        "scripted.ts",
+        "init?.signal?.throwIfAborted();",
+        "void init?.signal?.aborted;",
+    ),
+    (
+        "scripted.ts",
+        '.filter((tool) => tool["type"] === "function")',
+        '.filter((tool) => tool["type"] === "function" || true)',
+    ),
     # A fault meant for one agent applies to every agent, yet the parameter stays
     # read, as the compiler requires.
     (
@@ -12666,6 +12704,7 @@ def check_typescript():
         "mcp.ts": "dist/test/mcp.test.js",
         "a2a.ts": "dist/test/a2a.test.js",
         "tools.ts": "dist/test/tools.test.js",
+        "scripted.ts": "dist/test/scripted.test.js",
         # The shared report template, copied into the package by its build.
         "../../python/perturb/explore.html": "dist/test/explore-page.test.js",
         "../../python/perturb/changes.html": "dist/test/changes-page.test.js",

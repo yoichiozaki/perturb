@@ -18,6 +18,7 @@ Perturb rejects a fault that the operation cannot express before any trial runs.
 - [Run and write scenarios](guide/scenarios.md): run an experiment and write a scenario in Python, C# and TypeScript; concurrent calls, deadlines and provenance.
 - [Tool adapters](guide/tools.md): put an agent's tools under the experiment with Agent Framework, Microsoft.Extensions.AI and plain functions.
 - TypeScript's `perturb-agents/tools` exports `instrumentTools` and `InstrumentedTools` for definitions with `execute` and the tested LangChain `_call` path. `assertWiredTools` refuses unwired definitions in a host-supplied map; callers must use its returned snapshot. Async generators and async iterable results are refused. Constructed OpenAI Agents SDK tools are refused until their execution can be observed faithfully.
+- TypeScript's `perturb-agents/scripted` exports `ScriptedModel`, whose `fetch` answers Chat Completions and Responses requests offline from a script, as the Python and C# `ScriptedModel` do ([ADR 0084](adr/0084-typescript-scripted-model.md)).
 - [Model HTTP faults](guide/model-http.md): inject the model provider's own failures into its HTTP traffic.
 - [MCP tools](guide/mcp.md): operations from an MCP server's tools, and faults on its Streamable HTTP traffic.
 - [Agents that call agents (A2A)](guide/a2a.md): faults on the messages an agent sends to other agents.
