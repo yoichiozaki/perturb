@@ -205,7 +205,13 @@ ORACLE = "|".join(
         "HostTests",
         "BudgetTests",
         "ReconciledTests",
-        "ExploreTests",
+        # The parallel and resumed searches (ADR 0074), by name: the whole
+        # class takes about 10 s a mutant, and holds a test at a record's real
+        # size that runs only with PERTURB_LARGE_TESTS=1.
+        "ParallelCutsMatchSerialPruning",
+        "ResumeReplaysANonemptyCutWithoutRerunningSavedCandidates",
+        "AStopSeenOnceByARunningCandidateStopsTheSearch",
+        "ResumeMeasuresTheCompactFormOfACheckpoint",
         "ParallelTests",
         "UnchangedTests",
         "EncodingTests",
