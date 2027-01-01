@@ -17,6 +17,7 @@ tests ran than on the unchanged tree) or no tests.
 """
 
 import argparse
+import io
 import json
 import os
 import shutil
@@ -16657,6 +16658,11 @@ def check_common_mode():
 
 def main(argv):
     global JOBS, SHARD
+    # The log names the tests that caught each mutation, in any script, and a
+    # Windows runner writes cp1252: escape what it cannot encode.
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--shared", action="store_true")
     parser.add_argument("--common-mode", action="store_true")
