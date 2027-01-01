@@ -86,6 +86,7 @@ const SEARCHING = [
   "--case",
   "--depth",
   "--budget",
+  "--work",
   "--parallel",
   "--minutes",
   "--stop-file",

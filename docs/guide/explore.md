@@ -38,6 +38,10 @@ workload, prompt or a manifest entry differs from the saved search. The record
 holds fingerprints of the workload and prompt, not their text. `gate` does not
 accept `--resume`.
 
+In TypeScript `harness.explore(null, { cases: ["refund"], resume })` keeps the
+saved proposal budget. To continue farther, pass `work` in the same options
+object. Raising the limit does not relax the workload or prompt check.
+
 ```python
 from pathlib import Path
 

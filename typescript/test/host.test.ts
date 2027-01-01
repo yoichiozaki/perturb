@@ -235,6 +235,27 @@ describe("gate", () => {
   });
 });
 
+test("proposal work bounds explore, accept and gate", async () => {
+  const place = folder();
+  const [cut, baseline, gate] = [join(place, "cut"), join(place, "baseline"), join(place, "gate")];
+  const one = ["--case", "again", "--variant", "fixed"];
+  const limited = [...one, "--work", "1"];
+  const { code, out, err } = await host(["explore", ...limited, "--out", cut], stating);
+  assert.equal(code, 3, err);
+  assert.ok(out.includes("the proposal budget ran out"), out);
+  const saved = join(cut, "again", "explore.json");
+  const found = readExploration(saved);
+  assert.deepEqual([found.work, found.halt], [1, "work"]);
+  assert.equal((await host(["accept", ...limited, "--baseline", baseline], stating)).code, 3);
+  const resume = ["accept", ...one, "--resume", saved, "--baseline", baseline];
+  assert.equal((await host(resume, stating)).code, 3);
+  assert.ok(!existsSync(baseline));
+  assert.equal((await host([...resume, "--work=1000000"], stating)).code, 0);
+  assert.equal((await host(["gate", ...limited, "--baseline", baseline, "--out", gate], stating)).code, 3);
+  const after = read(gate, "changes", "again", "changes.json")["after"] as Record<string, unknown>;
+  assert.deepEqual([after["work"], after["halt"]], [1, "work"]);
+});
+
 test("explore and accept resume a cut of the same workload", async () => {
   const place = folder();
   const record = (name: string): string => readFileSync(join(place, name, "again", "explore.json"), "utf8");

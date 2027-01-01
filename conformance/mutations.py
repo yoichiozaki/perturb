@@ -9648,6 +9648,47 @@ HARNESS_TYPESCRIPT = [
     ),
     # The search: its seams alone, its cases, its clock and its labels.
     ("harness.ts", "        alone: capabilities.seams,\n", "        alone: [],\n"),
+    # Proposal work in the attached harness and its host (ADR 0086).
+    (
+        "harness.ts",
+        'options.work === undefined ? undefined : bounded("work", options.work, MAX_WORK)',
+        'options.work == null ? undefined : bounded("work", options.work, MAX_WORK)',
+    ),
+    (
+        "harness.ts",
+        "...(work !== undefined ? { work } : {}),",
+        "...(work !== undefined ? { work: budget } : {}),",
+    ),
+    (
+        "harness.ts",
+        "...(work !== undefined ? { work } : {}),",
+        "...(work !== undefined ? { work } : { work: MAX_WORK }),",
+    ),
+    (
+        "harness.ts",
+        '  if (e.halt === "work") return "incomplete: the proposal budget ran out";\n',
+        "",
+    ),
+    (
+        "harness.ts",
+        '  if (e.stoppedAt !== null) return "incomplete: the search was stopped while counting proposals";\n',
+        "",
+    ),
+    (
+        "host.ts",
+        "    ...(options.work === null ? {} : { work: Number(options.work) }),\n",
+        "",
+    ),
+    (
+        "arguments.ts",
+        '  "--work",\n  "--parallel",\n  "--minutes",\n',
+        '  "--parallel",\n  "--minutes",\n',
+    ),
+    (
+        "arguments.ts",
+        '  "--work",\n  "--parallel",\n  "--bound",\n',
+        '  "--parallel",\n  "--bound",\n',
+    ),
     (
         "harness.ts",
         "const identity = this.identity(manifest, request);",
@@ -10036,8 +10077,8 @@ HARNESS_TYPESCRIPT = [
     ),
     (
         "arguments.ts",
-        '  "--budget",\n  "--parallel",\n  "--bound",\n',
-        '  "--budget",\n  "--bound",\n',
+        '  "--budget",\n  "--work",\n  "--parallel",\n  "--bound",\n',
+        '  "--budget",\n  "--work",\n  "--bound",\n',
     ),
     (
         "arguments.ts",

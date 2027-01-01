@@ -22,6 +22,12 @@ prefetched would give a parallel search different evidence.
   This leaves room for many placements per candidate at the maximum candidate
   budget of 10,000. `v1` refuses the option; neither `v1` nor semantic
   searches gain fields.
+- The Python, C# and [TypeScript attach harnesses](0087-typescript-attach-harness.md)
+  pass the limit to the same native search they use without it. TypeScript's
+  `HarnessExploreOptions.work` is optional. All three hosts accept `--work`
+  on `explore`, `accept` and `gate`; an omitted option stays absent so a
+  resume inherits the verified limit without changing the workload or prompt
+  fingerprints. `gate` still refuses `--resume`.
 - Charge one proposal for each site and effect that match by operation,
   agent or domain and are allowed by the site's phase. Charge before testing
   compatibility, `alone`, duplication or supersets, in proposal order, once

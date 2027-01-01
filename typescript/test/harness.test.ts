@@ -495,6 +495,54 @@ describe("explore", () => {
     includes(found.summary(), `; incomplete: the budget ran out with ${pending} candidates pending.`);
   });
 
+  test("proposal work is per case and a cut cannot hide a duplicate charge", async () => {
+    const options = { depth: 1, work: 7 };
+    for (const retries of [true, false]) {
+      const found = await cased({ retries }).explore(null, options);
+      assert.equal(found.verdict, retries ? "violation" : "incomplete");
+      assert.equal(found.cases.size, 2);
+      for (const result of found.cases.values()) {
+        const e = result.exploration ?? assert.fail("no exploration");
+        assert.deepEqual([e.work, e.examined, e.halt, e.complete], [7, 7, "work", false]);
+        const last = e.candidates.at(-1) ?? assert.fail("no candidate");
+        assert.deepEqual([last.faults[0]?.operation, last.faults[0]?.kind, last.exposed], ["charge", "response_loss", 1]);
+        assert.equal(last.evidence.at(-1)?.metrics.get(Rule.slug(CHARGED)), retries ? 2 : 1);
+      }
+    }
+  });
+
+  test("proposal work is checked before an arm runs", async () => {
+    const { invalidWork, rangeError } = JSON.parse(readFileSync(join(ROOT, "conformance", "search-halt.json"), "utf8")) as {
+      invalidWork: unknown[];
+      rangeError: string;
+    };
+    const before = Counted.runs;
+    const harness = shop({ retries: false, clerk: Counted });
+    for (const value of invalidWork) {
+      const options = { depth: 1, work: value as number };
+      assert.equal(await refused(() => harness.explore("o-1", options)), rangeError);
+    }
+    assert.equal(Counted.runs, before);
+    (await harness.explore("o-1", { depth: 1, work: 1_000_000 })).assertPassed();
+  });
+
+  test("proposal work and a stop explain an interrupted drain instead of a pending total", async () => {
+    const harness = shop({ retries: false });
+    const options = { depth: 1, budget: 1, work: 3 };
+    const limited = await harness.explore("o-1", options);
+    assert.equal(limited.exploration?.boundary?.budget, 1);
+    includes(limited.summary(), "; incomplete: the proposal budget ran out.");
+    let draining = false;
+    let polls = 0;
+    const stopped = await harness.explore("o-1", {
+      ...options,
+      progress: () => { draining = true; },
+      stop: () => draining && ++polls === 3,
+    });
+    assert.equal(stopped.exploration?.stoppedAt, 2);
+    includes(stopped.summary(), "; incomplete: the search was stopped while counting proposals.");
+  });
+
   test("each case is one search with its own budget and folder", async () => {
     const budgeted = await cased().explore(null, { budget: 4 });
     assert.deepEqual([...budgeted.cases.keys()], ["charge", "again"]);
@@ -909,6 +957,28 @@ describe("a resumed search", () => {
     assert.deepEqual(resumed.exploration?.document(), whole.exploration?.document());
     // The saved arms did not run again, and the others did.
     assert.ok(arms > 0 && arms < sent.length - arms, `${arms} of ${sent.length}`);
+  });
+
+  test("proposal work is inherited on resume and cannot replace the workload or prompt", async () => {
+    const [harness, sent] = counted();
+    const first = await harness.explore(ORDER, { depth: 1, work: 4 });
+    const resume = join(first.write(folder()), "explore.json");
+    sent.length = 0;
+    const same = await harness.explore(ORDER, { depth: 1, resume });
+    assert.deepEqual(same.exploration?.document(), first.exploration?.document());
+    assert.equal(
+      await refused(() => harness.explore(ORDER, { depth: 1, resume, work: 3 })),
+      "Resume work cannot be below the saved proposal count",
+    );
+    const larger = { depth: 1, resume, work: 12, parallel: 8 };
+    includes(await refused(() => harness.explore("another order", larger)), "entries differ: harness.prompt");
+    const [other, unsent] = counted({ workload: "agent-2" });
+    includes(await refused(() => other.explore(ORDER, larger)), "entries differ: harness.workload");
+    assert.deepEqual([sent, unsent], [[], []]);
+    const continued = await harness.explore(ORDER, larger);
+    const whole = await harness.explore(ORDER, { depth: 1, work: 12 });
+    assert.ok(continued.complete);
+    assert.deepEqual(continued.exploration?.document(), whole.exploration?.document());
   });
 
   for (const [name, options, prompt, entry] of [

@@ -201,6 +201,7 @@ async function search<E extends object, A extends object>(job: Job<E, A>, comman
   };
   const found = await harness.explore(null, {
     ...(options.budget === null ? {} : { budget: Number(options.budget) }),
+    ...(options.work === null ? {} : { work: Number(options.work) }),
     ...(options.depth === null ? {} : { depth: Number(options.depth) }),
     ...(options.parallel === null ? {} : { parallel: Number(options.parallel) }),
     ...(resume === null ? {} : { resume }),
@@ -328,7 +329,7 @@ Options go before or after the path, as --name value or --name=value; -h or
       [--out DIR]        (default perturb-out)
 
   every command: [--variant {${variants.join(",")}}]
-  explore, accept, gate: [--case NAME] (repeatable) [--depth N] [--budget N]
+  explore, accept, gate: [--case NAME] (repeatable) [--depth N] [--budget N] [--work N]
       [--parallel N] [--minutes M] [--stop-file PATH] [--manifest KEY=VALUE]
   explore, accept: [--resume PATH] with exactly one case
 

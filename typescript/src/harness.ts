@@ -37,6 +37,7 @@ import {
   MAX_BUDGET,
   MAX_DEPTH,
   MAX_PARALLEL,
+  MAX_WORK,
   bounded,
   exploreVerified as search,
   type Exploration,
@@ -798,6 +799,8 @@ function failedControl(e: Exploration): Trial | undefined {
  */
 function ended(e: Exploration): string {
   if (e.complete) return "complete";
+  if (e.halt === "work") return "incomplete: the proposal budget ran out";
+  if (e.stoppedAt !== null) return "incomplete: the search was stopped while counting proposals";
   const b = e.boundary;
   for (const [pending, why] of [
     [b?.budget ?? 0, "the budget ran out"],
@@ -895,6 +898,8 @@ export interface ReproduceOptions {
 export interface HarnessExploreOptions {
   /** At most this many candidates per search, 1 to 10000 (default 256). */
   readonly budget?: number;
+  /** Proposals per case, including pruning and the drain, 1 to 1000000. Omit to inherit on resume or run without a limit. */
+  readonly work?: number;
   /** At most this many faults per candidate, 1 to 16 (default 2). */
   readonly depth?: number;
   /**
@@ -946,6 +951,7 @@ const HARNESS_OPTIONS = [
 ];
 const EXPLORE_OPTIONS = [
   "budget",
+  "work",
   "depth",
   "parallel",
   "resume",
@@ -1256,7 +1262,8 @@ export class Harness<E extends object, A extends object> {
    * Run the request once without faults, then try faults at the calls the
    * agent made, at most budget candidates, and report each minimal fault set
    * that broke a rule. Without prompt, explore every case the harness states,
-   * or only options.cases, one search each, every one with its own budget.
+   * or only options.cases, one search each, every one with its own candidate
+   * budget and optional proposal limit (work).
    *
    * Each search is one perturb.dev/v3alpha1 search, breadth before depth, with
    * one control and one boundary. It tries every fault alone at every call,
@@ -1281,6 +1288,7 @@ export class Harness<E extends object, A extends object> {
     }
     const depth = bounded("depth", options.depth ?? 2, MAX_DEPTH);
     const budget = bounded("budget", options.budget ?? 256, MAX_BUDGET);
+    const work = options.work === undefined ? undefined : bounded("work", options.work, MAX_WORK);
     const parallel = bounded("parallel", options.parallel ?? 1, MAX_PARALLEL);
     if (parallel > 1) await this.probe();
     const variant = label(options.variant ?? "custom");
@@ -1333,6 +1341,7 @@ export class Harness<E extends object, A extends object> {
         variant,
         depth,
         budget,
+        ...(work !== undefined ? { work } : {}),
         parallel,
         stop: () => stopped() || !isolated(),
         interventions: this.interventions,
