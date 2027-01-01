@@ -247,7 +247,7 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
   const parked = new Map<number, [number, number[]]>();
   let beyond = false;
   // Late requests (ADR 0064): each call a late injection ended and whose
-  // request is still held, in admission order, with its rule index, the later
+  // request is still held, keyed by call number, with its rule index, the later
   // calls it still waits for or the time it is due; the exposure of each late
   // injection; the calls whose request completed; the call whose completion
   // runs, from the seq of its complete; and the completions recorded at one
@@ -432,9 +432,11 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
         refuse("A complete names a request that a late injection holds, once, in admission order");
       }
       if (group.length === 0) {
-        groupHeld = [...lateHeld.keys()];
+        // A gather delay can reorder injections, never admissions.
+        const ordered = [...lateHeld].sort(([a], [b]) => a - b);
+        groupHeld = ordered.map(([c]) => c);
         groupTime = event.time ?? 0;
-        groupDue = [...lateHeld.entries()]
+        groupDue = ordered
           .filter(([, [, left, at]]) => left === 1 || (at !== null && at <= groupTime))
           .map(([c]) => c);
       }

@@ -113,7 +113,8 @@ _SHAPES = {
     "mark": ({"mark"}, {"agent"}),
     "note": ({"note"}, {"agent"}),
     "read": ({"read"}, {"value", "posted", "into", "agent", "unchanged", "inside"}),
-    "write": ({"write", "key", "commit"}, {"agent", "inside"}),
+    "write": ({"write", "key", "commit"}, {"agent", "inside", "again", "into"}),
+    "settle": ({"settle"}, set()),
     "call": ({"call"}, {"agent", "inside"}),
     "observe": ({"observe"}, {*_SLOTS, "complete", "times", "states"}),
     "spawn": ({"spawn", "steps"}, set()),
@@ -147,6 +148,18 @@ def _validate_steps(steps: list[dict[str, Any]]) -> None:
             raise ValueError("unchanged is boolean")
         if kind == "write" and step["commit"] not in ("fresh", "never", "unknown"):
             raise ValueError("A write commits fresh, never or unknown")
+        if kind == "write" and "again" in step:
+            again = step["again"]
+            if (
+                not isinstance(again, dict)
+                or again.keys() - {"key", "commit", "when"}
+                or not isinstance(again.get("key"), str)
+                or again.get("commit") not in ("fresh", "never", "unknown", "raise")
+                or not isinstance(again.get("when", ""), str)
+            ):
+                raise ValueError("Invalid second delivery")
+        if kind == "settle" and step["settle"] is not True:
+            raise ValueError("A settle step states true")
         if kind == "wait" and (
             not isinstance(step["wait"], int)
             or isinstance(step["wait"], bool)
@@ -158,10 +171,10 @@ def _validate_steps(steps: list[dict[str, Any]]) -> None:
         if kind == "read" and "inside" in step and "unchanged" in step:
             raise ValueError("An unchanged read has no inside")
         if kind in ("read", "write", "call"):
-            tasks = set() if kind == "read" else {"spawn", "join"}
+            tasks = set() if kind == "read" else {"spawn", "join", "settle"}
             _validate_inside(step.get("inside", []), {"observe", *tasks})
         elif kind == "spawn":
-            _validate_inside(step["steps"], {"observe"})
+            _validate_inside(step["steps"], {"observe", "settle"})
         elif kind == "observe" and (
             not isinstance(step["observe"], str)
             or any(type(step.get(slot, 0)) is not int for slot in _SLOTS)
@@ -237,18 +250,30 @@ async def _step(s: Session, state: _State, step: dict[str, Any]) -> None:
         if "into" in step:
             state.vars[step["into"]] = result
     elif "write" in step:
+        delivered = False
 
-        async def post() -> Receipt[bool]:
+        async def post() -> Receipt[str]:
+            nonlocal delivered
+            write = step.get("again", step) if delivered else step
+            delivered = True
+            if "when" in write and state.vars.get(write["when"]) != "yes":
+                write = step
+            if write["commit"] == "raise":
+                raise RuntimeError("The duplicate failed")
             committed = False
-            if step["commit"] != "never":
-                committed = step["key"] not in state.ledger
-                state.ledger.add(step["key"])
+            if write["commit"] != "never":
+                committed = write["key"] not in state.ledger
+                state.ledger.add(write["key"])
             await _block(s, state, step.get("inside", []))
-            if step["commit"] == "unknown":
-                return Receipt.unknown(True)
-            return Receipt(True, committed)
+            if write["commit"] == "unknown":
+                return Receipt.unknown(write["key"])
+            return Receipt(write["key"], committed)
 
-        await s.write(step["write"], post, agent=agent)
+        result = await s.write(step["write"], post, agent=agent)
+        if "into" in step:
+            state.vars[step["into"]] = result
+    elif "settle" in step:
+        await s.settle()
     elif "call" in step:
 
         async def call() -> None:

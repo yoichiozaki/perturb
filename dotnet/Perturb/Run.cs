@@ -486,7 +486,7 @@ public sealed partial record Run(string ApiVersion, string Name, string Target, 
         // order, with its rule index, the later calls it still waits for or the time it is due; the exposure of each
         // late injection; the calls whose request completed; the call whose completion runs, from the seq of its
         // complete; and the completions recorded at one point, with what was held and due there.
-        var holding = new OrderedDictionary<int, (int Index, int? Left, int? At)>();
+        var holding = new SortedDictionary<int, (int Index, int? Left, int? At)>();
         var lates = new Dictionary<int, string>();
         var finished = new HashSet<int>();
         int completing = 0, since = 0;

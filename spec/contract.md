@@ -91,7 +91,7 @@ These rules restate, with numbers, the parts of this contract that a reference i
 
 The three SDKs must reproduce each record, their readers must accept it, and all three must refuse each listed forgery. For every rule the oracle also has a mutant that implements that rule wrongly. A case whose record changes under the mutant is a rejecting vector for the rule; a case that reaches the rule's decision is an accepting vector. `conformance/fitness.py` fails when a rule lacks either.
 
-Scheduling:
+Scheduling (outages use the domain rules below rather than operation selectors):
 
 - **R-SCHED-1.** A rule considers a call only when the call's operation is the rule's and, when the rule names an `agent`, the call's agent is that agent.
 - **R-SCHED-2.** A rule with `after` considers a call only once its mark has been recorded in the arm.
@@ -99,8 +99,8 @@ Scheduling:
 - **R-SCHED-4.** The arm's k-th call, counted from one on entry with retries, is in a rule's window when `start <= k <= end`.
 - **R-SCHED-5.** For trial i, rule j and call k, all from one, the call is sampled when `(seed + i*1009 + j*9176 + k*7919) % 10000 < chance`.
 - **R-SCHED-6.** A rule applies at most `limit` times in an arm.
-- **R-SCHED-7.** A call's selected pre-dispatch rules apply in declaration order through the first `fail`, `timeout` or `replace`, inclusive; later selected rules on that call do not apply. In `v3alpha1`, a `replace` whose replacement changed nothing does not end the call ([ADR 0073](../docs/adr/0073-a-replacement-that-changed-nothing.md)).
-- **R-SCHED-8.** `response_loss` applies only after a write's receipt reports a commit, as the first selected `response_loss` rule of that call.
+- **R-SCHED-7.** A call's selected pre-dispatch rules apply in declaration order through the first stopping effect, inclusive: `fail`, `timeout`, `replace`, `late` or a custom failure. Later selected rules on that call do not apply. In `v3alpha1`, a `replace` whose replacement changed nothing does not end the call ([ADR 0073](../docs/adr/0073-a-replacement-that-changed-nothing.md)).
+- **R-SCHED-8.** `response_loss` applies only after a write's receipt reports a commit, as the first selected `response_loss` rule of that call. A held request has no reply left to lose (R-LATE-5); a redelivery loses at most one (R-REDELIVER-4).
 - **R-SCHED-9.** In `v1` a call's selection, including the `limit` of its `response_loss`, is fixed when it enters; in `v3alpha1` a `response_loss` checks its `limit` when the write commits.
 - **R-SCHED-10.** A call made after `max_calls` calls have entered, or with more than 2,028 events recorded, aborts the arm before it is recorded. In `v3alpha1`, when no host defect has latched and a `calls` check is already broken, the arm is `exhausted` instead ([Call budgets](#call-budgets)).
 
@@ -113,7 +113,7 @@ Gathers:
 
 Attempts (`v3alpha1`):
 
-- **R-ATTEMPT-1.** An `inject`, `commit` or `unknown` names the `seq` of the call it belongs to.
+- **R-ATTEMPT-1.** An `inject`, `complete`, `commit` or `unknown` names the `seq` of the call it belongs to.
 - **R-ATTEMPT-2.** A `defer` is `applied` when an event other than a note or an outage transition was recorded while it held its call (a mark, or an event of another call, an `unknown` included), and `ineffective` otherwise. It holds its call after the call's last injection, and the deferrals of one call wait together, so they record one exposure. Readers refuse a deferral recorded `applied` whose call commits, or records `unknown`, or whose row ends, when only notes, transitions, that call's own injections and marks recorded while the call still owed an injection were recorded since its injection; and they refuse a call whose deferrals record different exposures.
 - **R-ATTEMPT-3.** A call records `gather` only when a member of a gather of two or more members made it.
 
@@ -133,6 +133,39 @@ Virtual time:
 - **R-TIME-3.** When no gather member is running, a member waiting for an operation goes first by member index. Otherwise one sleeping member wakes, the least by `(wake-up time, registration order)`, and runs until it waits, sleeps, defers or finishes before the next choice, so a member it lets wait for an operation goes before another member with the same wake-up; only when none sleeps do deferred members resume in defer order. A gather delay releases the operation lock and sleeps its member until its wake-up, allowing other members to run first.
 - **R-TIME-4.** The clock cannot exceed 86,400,000 ms. A sleep or delay beyond that limit aborts the arm; an invalid duration or a wait that would pass another sleeping member's wake-up while holding the operation lock is Infrastructure Error. The real `deadline_ms`, caller cancellation and host stop remain real-time controls and do not derive from virtual time.
 - **R-TIME-5.** Every event in a timed record, including outage transitions, carries integer `time`, the arm clock when recorded, and times never decrease. Untimed records omit `time`; timed control arms have `time` but no treatment transitions. Sleeps outside an operation record no event, so a reader can validate timestamps and transitions but cannot infer the host's invisible waits.
+
+Late requests (`v3alpha1`, [late requests](#late-requests), [ADR 0091](../docs/adr/0091-reference-rules-effects.md)):
+
+- **R-LATE-1.** `late` is a dispatch effect on a write. It records `stop: true`, holds the action without running it and raises `timeout`, not `late`, after any selected deferrals have waited. No later rule acts on that call.
+- **R-LATE-2.** With `calls` (1..256, default 1 when `ms` is absent), complete the request just before admitting the `calls`-th call admitted after the injection. Count every operation and agent, including calls admitted while a deferral waits. Do not count a call admitted before the injection while a gather delay slept.
+- **R-LATE-3.** With `ms` (1..86400000, requires `domains`, excludes `calls`), complete just before the first admission at or after the injection's time plus `ms`. Advancing the clock alone does not complete a request.
+- **R-LATE-4.** An explicit `settle` runs every request still held, even those not due yet. It emits no event of its own. Measuring, returning, reaching the call cap, stopping or reaching a deadline does not settle the arm.
+- **R-LATE-5.** Each completion runs once under the operation lock. First record `complete` with the held write's operation, agent, rule number and original call `seq`. Run the action as that call, including for facts it reports. Record `commit`, `unknown` or neither according to the receipt. No new call or `response_loss` follows from the completion.
+- **R-LATE-6.** At one admission or settle, run the completions in ascending original call `seq`, even when a gather delay reversed the order of the `late` injections. A request not due can remain held while a later call's request completes.
+- **R-LATE-7.** The `late` injection starts `ineffective` and becomes `applied` exactly when its `complete` is recorded. A rule that fired but completed no request gives `unexposed-N` on evaluation.
+- **R-LATE-8.** Calling `settle` in an operation, gather member or spawned task, or while such a task or member can run, is a host defect even when no request is held. R-OUT-7 applies even if the script catches it.
+- **R-LATE-9.** Check the call budget before any due completions. Finish those completions before the incoming call's window transitions (R-OUTAGE-4), then record the call. Completions consume no call numbers.
+
+Redelivery (`v3alpha1`, [redelivery](#redelivery)):
+
+- **R-REDELIVER-1.** `redeliver` is a continuing dispatch effect on a write (`stop: false`). Its injection is `ineffective` until the second delivery starts. A subsequent stopping effect before dispatch leaves it ineffective. In a search it can follow an `admit` effect at the same site and leave that site open to a later phase (R-SEARCH-3).
+- **R-REDELIVER-2.** When the action returns a receipt, run it again at once under the same call and mark the injection `applied` as the second delivery starts. Neither delivery creates another admission. A first action that raises gives no second delivery.
+- **R-REDELIVER-3.** Run both deliveries before recording either receipt. Record each receipt's `commit`, `unknown` or neither, in delivery order, naming the same call. A fact reported inside the second action precedes both receipt events.
+- **R-REDELIVER-4.** After both receipts, apply the first eligible `response_loss` once if either delivery committed. An unknown second effect does not undo the first commit. Two unknowns are not a commit.
+- **R-REDELIVER-5.** Unless its reply is lost, the caller receives the first delivery's result, not the copy's.
+- **R-REDELIVER-6.** Drop a second delivery's ordinary exception or receipt error. A malformed receipt is a host defect, not an ordinary exception. Cancellation during delivery records neither receipt.
+
+Outages (`v3alpha1`, [outages and virtual time](#outages-and-virtual-time)):
+
+- **R-OUTAGE-1.** Consider outages only in treatment. Check for starts at arm entry, after each mark and before each admission. Each rule can start only once. Each transition records `outage` or `release`, the domain as `name`, `agent: "perturb"`, the one-based rule number and the current virtual time.
+- **R-OUTAGE-2.** A rule starts when its `after` mark is present or absent from the rule, and the next call number is in its inclusive `start`..`end` window (defaults 1..256). A domain may include several operations; calls outside it still advance that number.
+- **R-OUTAGE-3.** After recording a mark, release all down outages naming it in `until`, then start newly eligible ones, in rule order within each group. A mark seen before an outage starts cannot release it.
+- **R-OUTAGE-4.** Before recording a call, release down outages whose `end` is below that call's number, then start newly eligible ones, in rule order within each group. The arm ending does not release outages.
+- **R-OUTAGE-5.** If any down domain contains the operation, the lowest-numbered covering outage fails the call. Immediately after the call record its `inject` with name `outage`, the call's agent and `seq`, the winning rule number, `stop: true` and `exposure: "applied"`. Raise the `outage` signal.
+- **R-OUTAGE-6.** The failed call still advances the other rules' invocation and window counts. None of their effects act or consume an application. Calls outside all down domains proceed normally.
+- **R-OUTAGE-7.** Only the winning outage counts the strike. Release it immediately after its `limit`-th injection (default 256).
+- **R-OUTAGE-8.** As virtual time advances, release each down outage with a duration at its start time plus `ms`, including at the exact target. Record releases in time order, then rule order for ties, before other events at that time.
+- **R-OUTAGE-9.** A transition is not an injection and does not show that a deferral acted (R-ATTEMPT-2). An outage that failed no call gives `miss-N` on evaluation even if both transitions were recorded.
 
 Facts and fact checks (`v3alpha1`, [facts and obligations](#facts-and-obligations), [reconciled facts](#reconciled-facts)):
 
@@ -186,9 +219,11 @@ Search (`v3alpha1`, [Exploration](#exploration), [attempt evidence](#attempt-evi
 - **R-SEARCH-16.** Record the expanded design with redacted hypothesis, name, target, version, variant, depth, budget, any work, control, completion, any cut, verdict, candidates, findings, varied calls, registrations and manifest, not parallelism or resume. In `boundary` retain `baseline`, `calls` by frontier, sorted distinct `alone` and, in `extended`, both rows of every later trial of every extended candidate. Split `attempted` candidates by verdict; `exposed` counts those with positive exposure. In `omitted`, count `varied` entries and distinct sets by reason: `incompatible` (no fitting placement), `alone`, `superset`, and those pending by `budget`, `size` or `stopped`. Pending sets retain their original reason even at a cut in the drain. `eligible` is attempted plus supersets plus pending, not a proposal count.
 - **R-SEARCH-17.** Bound compact `explore.json` at 128 MiB. Start with the incomplete, empty-candidate document including its baseline, settings, registrations and manifest, zero counts and no frontier or cut, plus 126 bytes. Charge each listed call, varied call, candidate, finding number and extension its compact size plus one separator byte. If adding a candidate and its contributions exceeds the bound, omit it and all pending sets by size.
 
-The workloads keep marks out of a gather member until its first operation, because the contract leaves the order of marks outside operations to timing. The oracle covers registered custom kinds, virtual-time sleeps, delays and gather wake-up order, declared facts with the decisions of `count`, `permits` and `reconciled`, and `v3alpha1` exploration of scripted arms. It does not cover profiles, evaluators, metric relations, `calls` checks, sampling declarations, outage transitions, execution of late or redelivered requests, real-time deadlines or the timing of parallel workers. The search scripts offer no adapter kinds.
+The workloads keep marks out of a gather member until its first operation, because the contract leaves the order of marks outside operations to timing. The oracle covers registered custom kinds, virtual-time sleeps, delays and gather wake-up order, outage transitions, late requests, redelivery, declared facts with the decisions of `count`, `permits` and `reconciled`, and `v3alpha1` exploration of scripted arms including same-site placements. It does not cover profiles, evaluators, metric relations, `calls` checks, sampling declarations, real-time deadlines, cancellation or the timing of parallel workers. The search scripts offer no adapter kinds.
 
 A reader cannot see gather members, the order in which held calls resume, what a host stated of a fact, whether a search was resumed or the size of a candidate not recorded. `R-GATHER-*`, `R-ATTEMPT-3`, `R-FACT-2`, `R-OUT-6`, `R-OUT-7`, `R-SEARCH-15` and `R-SEARCH-17` therefore have no forged records. Other forgeries test only what a record alone refutes.
+
+The reader can verify the calls and order in a group of `complete` events, but not the signal the caller received or whether the host called `settle`. It cannot infer a second delivery from one receipt, or check which reply or exception reached the agent. `R-LATE-1`, `R-LATE-4`, `R-LATE-8`, `R-REDELIVER-2`, `R-REDELIVER-5` and `R-REDELIVER-6` therefore have execution cases but no forgeries.
 
 ## Reader rules
 

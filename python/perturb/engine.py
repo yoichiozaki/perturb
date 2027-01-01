@@ -1761,6 +1761,9 @@ class Session:
                                 injection,
                             )
                         )
+                        # A gather delay can put an earlier call's injection last.
+                        if len(self._held) > 1 and self._held[-2].call > call:
+                            self._held.sort(key=lambda item: item.call)
                         await self._defer(member, held, deferrals)
                         raise self._signal("timeout")
                     elif f.kind == "redeliver":

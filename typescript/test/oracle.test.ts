@@ -60,6 +60,10 @@ test("script rejects invalid steps before running", () => {
     { mark: "x", note: "y" },
     { read: "x", value: "a", posted: "b" },
     { write: "x", key: "k", commit: "maybe" },
+    { write: "x", key: "k", commit: "fresh", again: { key: "x" } },
+    { write: "x", key: "k", commit: "fresh", again: { key: "x", commit: "fresh", extra: true } },
+    { settle: false },
+    { settle: 1 },
     { wait: -1 },
     { expose: "unknown" },
     { if: "x", is: "y", then: [], else: [{ count: "x", extra: 1 }] },
@@ -162,7 +166,7 @@ function expand(document: Json, forged: Record_): Json {
       if (rest.length > 0 && Array.isArray(rest[rest.length - 1]) && (rest[rest.length - 1] as unknown[])[0] === "time") {
         event["time"] = (rest.pop() as unknown[])[1];
       }
-      if (v3 && (kind === "inject" || kind === "commit" || kind === "unknown")) {
+      if (v3 && (kind === "inject" || kind === "commit" || kind === "unknown" || kind === "complete")) {
         event["call"] = rest[0];
         if (kind === "inject") {
           event["stop"] = rest[1];

@@ -1,0 +1,19 @@
+{
+  "name":"late-clock",
+  "operations":{"post":"write","status":"read","finish":"call"},
+  "steps":[
+    {"try":[
+      {"write":"post","key":"order","commit":"unknown","inside":[{"observe":"attempt"}]}
+    ],"catch":[{"mark":"pending"}]},
+    {"wait":3},
+    {"note":"after-wait"},
+    {"try":[{"read":"status","posted":"order","into":"seen"}],"catch":[]},
+    {"if":"seen","is":"yes","then":[{"mark":"visible"}]},
+    {"wait":4},
+    {"mark":"tick"},
+    {"try":[{"call":"finish"}],"catch":[]},
+    {"observe":"ledger"},
+    {"mark":"done"}
+  ],
+  "metrics":{"posted":{"size":"ledger"}}
+}

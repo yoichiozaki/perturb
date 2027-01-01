@@ -13,7 +13,7 @@ from collections import Counter, deque
 from collections.abc import Iterator, Sequence
 from typing import Any
 
-from oracle import V3, Oracle
+from oracle import V3, V3_EFFECTS, Oracle
 
 RULES = {
     "R-SEARCH-1": "a failed baseline is incomplete, not a violation",
@@ -41,7 +41,6 @@ SIGNALS = ("fail", "timeout", "response_loss", "defer")
 PHASES = ("admit", "dispatch", "response", "acknowledge")
 EXPOSURES = ("applied", "unknown", "ineffective")
 VERDICTS = ("passed", "violation", "incomplete", "ineffective")
-PLACEMENT_ONLY = {"late", "redeliver", "outage"}
 
 
 def _design(definition: Doc) -> Doc:
@@ -313,7 +312,7 @@ class SearchOracle:
             or second.get("handlers") != script.get("handlers")
         ):
             raise ValueError("The second workload needs the same host registrations")
-        known = {*SIGNALS, "delay", "replace", *PLACEMENT_ONLY, *registered["kinds"]}
+        known = {*SIGNALS, "delay", "replace", *V3_EFFECTS, *registered["kinds"]}
         if any(f["kind"] not in known for f in design["faults"]):
             raise ValueError("Unknown search effect")
         for value, top in (
@@ -520,8 +519,6 @@ class SearchOracle:
                     raise ValueError("The checkpoint is not the search prefix")
                 rows = [*candidate["evidence"], *later.get(number, [])]
             else:
-                if fault["kind"] in PLACEMENT_ONLY:
-                    raise ValueError(f"The run oracle cannot execute {fault['kind']}")
                 result = Oracle({**design, "faults": faults}).run(script, second=second)
                 rows = result["results"]
                 self.arms += len(rows)

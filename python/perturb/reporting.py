@@ -219,7 +219,7 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
     parked: dict[int, tuple[int, list[int]]] = {}
     beyond = False
     # Late requests (ADR 0064): each call a late injection ended and whose
-    # request is still held, in admission order, with its rule index, the
+    # request is still held, keyed by call number, with its rule index, the
     # later calls it still waits for or the time it is due; the exposure of
     # each late injection; the calls whose request completed; the call whose
     # completion runs, from the seq of its complete; and the completions
@@ -379,11 +379,13 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                     "in admission order"
                 )
             if not group:
-                group_held = list(held)
+                # A gather delay can reorder injections, never admissions.
+                ordered = sorted(held.items())
+                group_held = [c for c, _ in ordered]
                 group_time = event.time or 0
                 group_due = [
                     c
-                    for c, (_, left, at) in held.items()
+                    for c, (_, left, at) in ordered
                     if left == 1 or (at is not None and at <= group_time)
                 ]
             group.append(event.call)

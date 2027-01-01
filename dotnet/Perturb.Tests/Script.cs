@@ -100,7 +100,8 @@ internal sealed class Script : IScenario
         ["mark"] = (["mark"], ["agent"]),
         ["note"] = (["note"], ["agent"]),
         ["read"] = (["read"], ["value", "posted", "into", "agent", "unchanged", "inside"]),
-        ["write"] = (["write", "key", "commit"], ["agent", "inside"]),
+        ["write"] = (["write", "key", "commit"], ["agent", "inside", "again", "into"]),
+        ["settle"] = (["settle"], []),
         ["call"] = (["call"], ["agent", "inside"]),
         ["observe"] = (["observe"], [.. Slots, "complete", "times", "states"]),
         ["spawn"] = (["spawn", "steps"], []),
@@ -130,6 +131,15 @@ internal sealed class Script : IScenario
                 throw new ArgumentException("A read requires exactly one of value and posted.");
             if (kind == "write" && (string?)step["commit"] is not ("fresh" or "never" or "unknown"))
                 throw new ArgumentException("A write commits fresh, never or unknown.");
+            if (kind == "write" && step.ContainsKey("again") &&
+                (step["again"] is not JsonObject again
+                || again.Any(p => p.Key is not ("key" or "commit" or "when"))
+                || !Is<string>(again["key"]) || !Is<string>(again["commit"])
+                || (string?)again["commit"] is not ("fresh" or "never" or "unknown" or "raise")
+                || again.ContainsKey("when") && !Is<string>(again["when"])))
+                throw new ArgumentException("Invalid second delivery.");
+            if (kind == "settle" && (!Is<bool>(step["settle"]) || (bool?)step["settle"] != true))
+                throw new ArgumentException("A settle step states true.");
             if (kind == "read" && step["unchanged"] is { } unchanged && (bool?)unchanged is null)
                 throw new ArgumentException("unchanged is boolean.");
             if (kind == "wait" && ((int?)step["wait"] is not { } ms || ms < 0))
@@ -139,8 +149,8 @@ internal sealed class Script : IScenario
             if (kind == "read" && step.ContainsKey("inside") && step.ContainsKey("unchanged"))
                 throw new ArgumentException("An unchanged read has no inside.");
             if (kind == "read") ValidateInside(step["inside"], "observe");
-            else if (kind is "write" or "call") ValidateInside(step["inside"], "observe", "spawn", "join");
-            else if (kind == "spawn") ValidateInside(step["steps"], "observe");
+            else if (kind is "write" or "call") ValidateInside(step["inside"], "observe", "spawn", "join", "settle");
+            else if (kind == "spawn") ValidateInside(step["steps"], "observe", "settle");
             else if (kind == "observe" && (!Is<string>(step["observe"]) || Slots.Any(slot => step.ContainsKey(slot) && !Is<int>(step[slot]))
                 || step.ContainsKey("complete") && !Is<bool>(step["complete"])
                 || step.ContainsKey("times") && !(Is<int>(step["times"]) && (int)step["times"]! is >= 1 and <= 64)
@@ -248,14 +258,22 @@ internal sealed class Script : IScenario
         }
         else if (step["write"] is { } write)
         {
-            await trial.WriteAsync((string)write!, async token =>
+            bool delivered = false;
+            var reply = await trial.WriteAsync((string)write!, async token =>
             {
-                string commit = (string)step["commit"]!;
-                bool committed = commit != "never" && state.Ledger.Add((string)step["key"]!);
+                var request = delivered && step["again"] is JsonObject again ? again : step;
+                delivered = true;
+                if (request["when"] is { } condition && state.Vars.GetValueOrDefault((string)condition!) != "yes")
+                    request = step;
+                string commit = (string)request["commit"]!, key = (string)request["key"]!;
+                if (commit == "raise") throw new InvalidOperationException("The duplicate failed.");
+                bool committed = commit != "never" && state.Ledger.Add(key);
                 await InsideAsync(trial, state, step, token);
-                return commit == "unknown" ? Receipt<bool>.Unknown(true) : new Receipt<bool>(true, committed);
+                return commit == "unknown" ? Receipt<string>.Unknown(key) : new Receipt<string>(key, committed);
             }, agent);
+            if (step["into"] is { } into) state.Vars[(string)into!] = reply;
         }
+        else if (step["settle"] is not null) await trial.SettleAsync();
         else if (step["call"] is { } call)
             await trial.CallAsync((string)call!, async token =>
             {

@@ -1,0 +1,24 @@
+{
+  "name":"delivery-receipts",
+  "operations":{"pay":"write"},
+  "steps":[
+    {"try":[
+      {"write":"pay","key":"one","commit":"fresh","again":{"key":"two","commit":"fresh"},
+       "inside":[{"observe":"post"}],"into":"result"}
+    ],"catch":[{"count":"lost"}]},
+    {"if":"result","is":"one","then":[{"mark":"first-reply"}]},
+    {"try":[
+      {"write":"pay","key":"three","commit":"never","again":{"key":"four","commit":"fresh"}}
+    ],"catch":[{"count":"lost"}]},
+    {"try":[
+      {"write":"pay","key":"five","commit":"fresh","again":{"key":"six","commit":"unknown"}}
+    ],"catch":[{"count":"lost"}]},
+    {"try":[{"write":"pay","key":"seven","commit":"unknown"}],"catch":[{"count":"lost"}]},
+    {"try":[
+      {"write":"pay","key":"eight","commit":"fresh","again":{"key":"nine","commit":"raise"},"into":"last"}
+    ],"catch":[{"count":"lost"}]},
+    {"if":"last","is":"eight","then":[{"mark":"last-reply"}]},
+    {"mark":"done"}
+  ],
+  "metrics":{"posted":{"size":"ledger"},"lost":{"count":"lost"}}
+}

@@ -528,6 +528,8 @@ A `perturb.dev/v3alpha1` fact names the call that reported it, and a definition 
 
 A `perturb.dev/v3alpha1` definition may hold a write's request past its call with the fault kind `late` ([ADR 0064](adr/0064-late-requests.md), [#80](https://github.com/yoichiozaki/perturb/issues/80)). `v1` definitions and records and `v2` semantic records do not change.
 
+Rerun workloads where a timed gather delay could reorder `late` injections and multiple requests completed together. The three runtimes and readers now order each group by original call number, not by injection number ([ADR 0091](adr/0091-reference-rules-effects.md)). Which request committed can change. Do not reorder old events by hand. The schema is unchanged.
+
 - **Definitions.** `late` is a built-in kind, so a host can no longer register a custom kind named `late`. Faults gain `calls`, their last canonical field, which only `late` takes; a canonical `late` fault without `ms` states `calls`. A `v1` or `v1alpha1` definition with `late` is refused. The refusal of a `replace` rule on a write now reads `Operation 'x' cannot be both a read (replace) and a write (response_loss, late, committed or reconciled)`, and the refusal of an unknown fault kind lists `late`.
 - **Records.** The event kind `complete` is new. A 1.20 reader refuses a record with `late` or `complete` as an unknown fault or event kind. `spec/run.schema.json`, `spec/experiment.schema.json` and `spec/explore.schema.json` accept them.
 - **Hosts.** A host whose agent may be held by `late` calls `settle` after the agent has finished and before it measures; the harness does. Calling it inside an operation, from a gather member or a spawned task, or while such a task can run, ends the arm as Infrastructure Error.

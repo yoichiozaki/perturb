@@ -413,9 +413,69 @@ SEARCH_TYPESCRIPT = [
 ]
 
 
-def _search_edits(number):
+# ADR 0091: the first three are common-mode mistakes; the fourth replays
+# completions in injection rather than call order, even on a correct record.
+EFFECT_PYTHON = [
+    ("engine.py", "self._held[-2].call > call:", "self._held[-2].call < call:"),
+    (
+        "engine.py",
+        "if facts.committed:",
+        "if facts.committed and not (copy is not None and copy.committed is None):",
+    ),
+    (
+        "engine.py",
+        "if self.faults[idx].ms is not None\n            ),\n            default=None,",
+        "if self.faults[idx].ms is not None\n            ),\n"
+        "            key=lambda pair: (pair[0], -pair[1]),\n            default=None,",
+    ),
+    ("reporting.py", "ordered = sorted(held.items())", "ordered = list(held.items())"),
+]
+
+EFFECT_DOTNET = [
+    ("Trial.cs", "holding[^2].Call > attempt", "holding[^2].Call < attempt"),
+    (
+        "Trial.cs",
+        "if (call.Committed && schedule.Lost(eligible) is int index)",
+        "if (call.Committed && copy?.IsUnknown != true && schedule.Lost(eligible) is int index)",
+    ),
+    (
+        "Trial.cs",
+        "(begun + ms, i).CompareTo(best) < 0",
+        "(begun + ms, -i).CompareTo((best.Time, -best.Rule)) < 0",
+    ),
+    (
+        "Run.cs",
+        "var holding = new SortedDictionary<int,",
+        "var holding = new OrderedDictionary<int,",
+    ),
+]
+
+EFFECT_TYPESCRIPT = [
+    (
+        "engine.ts",
+        "(this.held.at(-2)?.call ?? 0) > call",
+        "(this.held.at(-2)?.call ?? 0) < call",
+    ),
+    (
+        "engine.ts",
+        "if (facts.committed) {",
+        "if (facts.committed && copy?.committed !== null) {",
+    ),
+    (
+        "engine.ts",
+        "at === next[0] && idx < next[1]",
+        "at === next[0] && idx > next[1]",
+    ),
+    (
+        "reader.ts",
+        "const ordered = [...lateHeld].sort(([a], [b]) => a - b);",
+        "const ordered = [...lateHeld];",
+    ),
+]
+
+
+def _edits(number, changes):
     roots = ("python/perturb", "dotnet/Perturb", "typescript/src")
-    changes = (SEARCH_PYTHON, SEARCH_DOTNET, SEARCH_TYPESCRIPT)
     return [
         (f"{root}/{file}", old, new)
         for root, (file, old, new) in zip(
@@ -424,12 +484,23 @@ def _search_edits(number):
     ]
 
 
+def _search_edits(number):
+    return _edits(number, (SEARCH_PYTHON, SEARCH_DOTNET, SEARCH_TYPESCRIPT))
+
+
+def _effect_edits(number):
+    return _edits(number, (EFFECT_PYTHON, EFFECT_DOTNET, EFFECT_TYPESCRIPT))
+
+
 # One wrong rule in all three SDKs at once (#94): the numbered rule it breaks, the
 # case of oracle.json or search-oracle.json that must catch it, and the edit of
 # each engine. `--common-mode` applies every entry together. compare.py must stay
 # green, so an entry is a mistake that no experiment and no forged record of its
 # own shows.
 COMMON_MODE = [
+    ("R-LATE-6", "late-order/c1/v3", _effect_edits(1)),
+    ("R-REDELIVER-4", "delivery-receipts/c3/v3", _effect_edits(2)),
+    ("R-OUTAGE-8", "outage-points/c7/v3", _effect_edits(3)),
     ("R-SEARCH-10", "search/later-finding", _search_edits(10)),
     ("R-SEARCH-12", "search/registered-work", _search_edits(12)),
     ("R-SEARCH-15", "search/resume-inherit", _search_edits(15)),
@@ -3946,6 +4017,7 @@ def check():
         *(python for _, python, _ in SHARED),
         *DISTILL_PYTHON,
         *SEARCH_PYTHON,
+        *EFFECT_PYTHON,
     ]
     tests = [
         str(ROOT / "python/tests" / f"test_{name}.py")
@@ -9650,6 +9722,7 @@ def check_dotnet():
         ),
         *DISTILL_DOTNET,
         *SEARCH_DOTNET,
+        *EFFECT_DOTNET,
         # The canonical v3 bytes (#95, ADR 0080), as check() breaks them.
         (
             "CanonicalJson.cs",
@@ -15776,6 +15849,7 @@ TYPESCRIPT = [
     ("report.ts", '    ["changes.xml", "changes.xml", "any"],\n', ""),
     *DISTILL_TYPESCRIPT,
     *SEARCH_TYPESCRIPT,
+    *EFFECT_TYPESCRIPT,
     *HARNESS_TYPESCRIPT,
     # The canonical v3 bytes (#95, ADR 0080), as check() breaks them.
     (

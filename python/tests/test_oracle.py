@@ -54,6 +54,15 @@ FORGERIES = [(case, rule) for case in CASES for rule in case["forgeries"]]
         {"mark": "x", "note": "y"},
         {"read": "x", "value": "a", "posted": "b"},
         {"write": "x", "key": "k", "commit": "maybe"},
+        {"write": "x", "key": "k", "commit": "fresh", "again": {"key": "x"}},
+        {
+            "write": "x",
+            "key": "k",
+            "commit": "fresh",
+            "again": {"key": "x", "commit": "fresh", "extra": True},
+        },
+        {"settle": False},
+        {"settle": 1},
         {"wait": -1},
         {"expose": "unknown"},
         {"if": "x", "is": "y", "then": [], "else": [{"count": "x", "extra": 1}]},
@@ -202,7 +211,7 @@ def _expand(document: dict[str, Any], forged: dict[str, Any]) -> dict[str, Any]:
                 event["gather"] = True
             if rest and isinstance(rest[-1], list) and rest[-1][0] == "time":
                 event["time"] = rest.pop()[1]
-            if v3 and kind in ("inject", "commit", "unknown"):
+            if v3 and kind in ("inject", "commit", "unknown", "complete"):
                 event["call"] = rest[0]
                 if kind == "inject":
                     event["stop"], event["exposure"] = rest[1], rest[2]

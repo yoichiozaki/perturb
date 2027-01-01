@@ -78,7 +78,7 @@ records the native test and mutation results.
 
 This is not a reference for real scheduling, cancellation, adapter offers
 or arbitrary host code. It models placement of `late`, `redeliver` and
-`outage` in the drain but refuses to run those candidates: the run oracle
-does not yet implement them. The existing hand-written searches, including
+`outage` in the drain but initially refused to run those candidates. [ADR 0091](0091-reference-rules-effects.md)
+adds their execution to the run oracle. The existing hand-written searches, including
 the parallel, size, stop and resume tests, remain in force. `v1` has no
 replayable search boundary and is outside this interpreter.

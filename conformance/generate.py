@@ -63,6 +63,9 @@ READER = (
     "R-ATTEMPT-1",
     "R-ATTEMPT-2",
     "R-TIME-5",
+    *(f"R-LATE-{n}" for n in (2, 3, 5, 6, 7, 9)),
+    *(f"R-REDELIVER-{n}" for n in (1, 3, 4)),
+    *(f"R-OUTAGE-{n}" for n in range(1, 10)),
     *(f"R-FACT-{n}" for n in range(1, 18) if n != 2),
     "R-OUT-1",
     "R-OUT-2",
@@ -745,6 +748,170 @@ CURATED: dict[
 }
 
 
+def _outage(domain: str, **options: Any) -> dict[str, Any]:
+    return {"kind": "outage", "domain": domain, **options}
+
+
+LATE = load(ROOT / "experiments/late/refund.json")
+DELIVERY = load(ROOT / "experiments/delivery/refund.json")
+RECONCILE = load(ROOT / "experiments/domains/reconcile.json")
+POINTS = {
+    "payments": ["pay", "status"],
+    "ledger": ["pay"],
+    "message": ["notify"],
+}
+ORDER = {"domains": {"finish": ["finish"]}}
+CLOCK = {"domains": {"status": ["status"]}}
+DONE = [{"kind": "require", "event": "done"}]
+PAUSE = _f("delay", "post", agent="first", ms=5)
+EFFECTS = {
+    **{
+        f"late-{variant}": [
+            (LATE["faults"], LATE["checks"], {}),
+            ([_f("response_loss", "issue_refund")], LATE["checks"], {}),
+            ([_f("late", "issue_refund")], LATE["checks"], {}),
+            ([_f("late", "issue_refund", calls=3)], LATE["checks"], {}),
+            (LATE["faults"], LATE["checks"], {"max_calls": 2}),
+            (
+                [*LATE["faults"], _f("response_loss", "issue_refund", invocation=1)],
+                LATE["checks"],
+                {},
+            ),
+        ]
+        for variant in ("broken", "fixed")
+    },
+    "late-clock": [
+        *[([_f("late", "post", ms=ms)], DONE, CLOCK) for ms in (3, 4, 7, 8)],
+        ([_f("delay", "post", ms=2), _f("late", "post", ms=3)], DONE, CLOCK),
+        ([_f("late", "post", ms=3), _outage("status", start=2)], DONE, CLOCK),
+        (
+            [_f("late", "post", calls=2)],
+            [_count("attempt", "ledger", min=1)],
+            {**CLOCK, "facts": [{"role": "attempt"}, *SEALS]},
+        ),
+    ],
+    "late-order": [
+        # The first call gets its late injection last. Flush all three on
+        # settle, then just the first two on admission, then all on admission.
+        ([PAUSE, _f("late", "post", calls=5, limit=3)], DONE, ORDER),
+        (
+            [
+                PAUSE,
+                _f("late", "post", agent="first"),
+                _f("late", "post", agent="second", ms=5),
+                _f("late", "post", agent="third", ms=9),
+            ],
+            DONE,
+            ORDER,
+        ),
+        (
+            [
+                PAUSE,
+                _f("late", "post", agent="first"),
+                _f("late", "post", agent="second", calls=2),
+                _f("late", "post", agent="third"),
+            ],
+            DONE,
+            ORDER,
+        ),
+        ([_f("late", "post", limit=3)], DONE, ORDER),
+        ([_f("defer", "post"), _f("late", "post")], DONE, ORDER),
+        ([_f("late", "post", calls=3), _outage("finish", start=4)], DONE, ORDER),
+        # While the third call is deferred the first finds its key already
+        # posted. Only a timed release is recorded, not a deferral witness.
+        (
+            [PAUSE, _f("defer", "post", agent="third"), _outage("finish", ms=2)],
+            DONE,
+            ORDER,
+        ),
+    ],
+    "late-unsafe": [
+        ([_f("replace", "mode", value=mode)], DONE, {})
+        for mode in ("inside", "member", "task", "pending")
+    ],
+    **{
+        f"delivery-{variant}": [
+            (DELIVERY["faults"], DELIVERY["checks"], {}),
+            (DELIVERY["faults"][:1], DELIVERY["checks"], {}),
+            (DELIVERY["faults"][1:], DELIVERY["checks"], {}),
+            ([_f("redeliver", "send_refund"), _f("fail", "send_refund")], DONE, {}),
+            (
+                [*DELIVERY["faults"], _f("response_loss", "send_refund")],
+                DELIVERY["checks"],
+                {},
+            ),
+        ]
+        for variant in ("broken", "fixed")
+    },
+    "delivery-receipts": [
+        (
+            [_f("redeliver", "pay")],
+            [_count("post", max=2), {"kind": "require", "event": "first-reply"}],
+            {"facts": [{"role": "post"}]},
+        ),
+        *[
+            (
+                [
+                    _f("redeliver", "pay", invocation=n),
+                    _f("response_loss", "pay", invocation=n),
+                ],
+                DONE,
+                {},
+            )
+            for n in (2, 3, 4)
+        ],
+        (
+            [_f("redeliver", "pay", invocation=5)],
+            [{"kind": "require", "event": "last-reply"}],
+            {},
+        ),
+        (
+            [_f("redeliver", "pay", limit=5), _f("response_loss", "pay", limit=2)],
+            DONE,
+            {},
+        ),
+    ],
+    **{
+        f"outage-{variant}": [
+            (faults, RECONCILE["checks"], {"domains": RECONCILE["domains"]})
+            for faults in (
+                RECONCILE["faults"],
+                RECONCILE["faults"][:1],
+                [RECONCILE["faults"][0], _f("fail", "refund_status")],
+                [
+                    RECONCILE["faults"][0],
+                    _outage("payments", after="notified", limit=2),
+                ],
+            )
+        ]
+        for variant in ("broken", "fixed")
+    },
+    "outage-points": [
+        (faults, DONE, {"domains": POINTS})
+        for faults in (
+            [_outage("payments", limit=1)],
+            [_outage("ledger", after="switch", limit=1)],
+            [
+                _outage("payments", until="switch"),
+                _outage("ledger", after="switch", until="stop"),
+            ],
+            [_outage("payments", start=2, end=3)],
+            [_outage("ledger", limit=1), _outage("payments", limit=2)],
+            [_outage("payments", limit=1), _f("timeout", "pay", invocation=2)],
+            [
+                _outage("message", ms=3),
+                _outage("ledger", ms=3),
+                _outage("payments", ms=5),
+            ],
+            [_outage("message", ms=3)],
+            [_outage("message", ms=2), _f("delay", "pay", ms=6)],
+            [_outage("ledger", after="stop", until="start")],
+        )
+    ],
+}
+CURATED.update(EFFECTS)
+
+
 def compact(row: dict[str, Any]) -> dict[str, Any]:
     events = []
     for e in row["events"]:
@@ -780,7 +947,10 @@ def evaluate(script: dict[str, Any], doc: dict[str, Any]) -> dict[str, Any]:
     expected = answer(oracle.run(script))
     rejects: dict[str, dict[str, Any]] = {}
     for rule in RULES:
-        if rule.startswith("R-FACT-") and rule not in oracle.tags:
+        if (
+            rule.startswith(("R-FACT-", "R-LATE-", "R-REDELIVER-", "R-OUTAGE-"))
+            and rule not in oracle.tags
+        ):
             # Its mutant acts only where the rule decides.
             continue
         mutated = answer(Oracle(doc, rule).run(script))
@@ -813,6 +983,84 @@ def sample_plan(
     return faults, checks, options
 
 
+def sample_effect(name: str, rng: Lcg) -> tuple[list[dict], list[dict], dict]:
+    """Sample the placement, duration or interaction, not just the seed."""
+    options: dict[str, Any] = {"seed": rng.below(1000001), "trials": 1 + rng.below(2)}
+    checks = DONE
+    if name == "late-unsafe":
+        faults = [
+            _f(
+                "replace",
+                "mode",
+                value=rng.pick(["inside", "member", "task", "pending", "plain"]),
+            )
+        ]
+    elif name.startswith("late-"):
+        refund = name in ("late-broken", "late-fixed")
+        op = "issue_refund" if refund else "post"
+        options.update(
+            {"domains": {"clock": [op]}}
+            if refund
+            else CLOCK
+            if name == "late-clock"
+            else ORDER
+        )
+        timing = (
+            {"ms": 1 + rng.below(9)} if rng.chance(50) else {"calls": 1 + rng.below(4)}
+        )
+        faults = [_f("late", op, limit=1 + rng.below(3), **timing)]
+        if name == "late-order" and rng.chance(60):
+            faults.insert(
+                0,
+                _f(
+                    "delay",
+                    op,
+                    agent=rng.pick(["first", "second"]),
+                    ms=1 + rng.below(7),
+                ),
+            )
+        if refund:
+            checks = LATE["checks"]
+    elif name.startswith("delivery-"):
+        many = name == "delivery-receipts"
+        op = "pay" if many else "send_refund"
+        faults = [_f("redeliver", op, invocation=1 + rng.below(5 if many else 1))]
+        if not many:
+            checks = DELIVERY["checks"]
+            if rng.chance(50):
+                faults.insert(0, _f("lost_key", op))
+        if rng.chance(60):
+            faults.append(
+                _f(rng.pick(["timeout", "response_loss"]), op, limit=1 + rng.below(4))
+            )
+    elif name == "outage-points":
+        options["domains"] = POINTS
+        faults = []
+        for _ in range(1 + rng.below(3)):
+            f = _outage(
+                rng.pick(sorted(POINTS)), start=1 + rng.below(4), limit=1 + rng.below(4)
+            )
+            if rng.chance(50):
+                f["after"] = rng.pick(["start", "switch"])
+            if rng.chance(50):
+                f["until"] = rng.pick(["stop", "done"])
+            if rng.chance(75):
+                f["ms"] = 1 + rng.below(8)
+            faults.append(f)
+    else:
+        options["domains"] = RECONCILE["domains"]
+        faults = [
+            RECONCILE["faults"][0],
+            _outage(
+                "payments",
+                start=1 + rng.below(4),
+                ms=rng.pick([1, 1000, 1001, 30000, 30001]),
+            ),
+        ]
+        checks = RECONCILE["checks"]
+    return faults, checks, options
+
+
 def forms(
     script: dict[str, Any], options: dict[str, Any]
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
@@ -829,6 +1077,7 @@ def forms(
         }
     v3_only = (
         "handlers" in script
+        or name in EFFECTS
         or name.startswith("time-")
         or name == "custom-unchanged"
         or "facts" in options
@@ -838,9 +1087,12 @@ def forms(
 
 def candidates() -> list[dict[str, Any]]:
     out = []
-    # The fact scripts come last: what select keeps of the others' sampled cases
-    # depends on the cases before them.
-    paths = sorted(SCRIPTS.glob("*.json"), key=lambda p: (p.stem in FACTS, p.name))
+    # Append each new group: selection and the forgery caps depend on the
+    # cases before it. Earlier vector lines remain byte-identical.
+    paths = sorted(
+        SCRIPTS.glob("*.json"),
+        key=lambda p: (p.stem in EFFECTS, p.stem in FACTS, p.name),
+    )
     for path in paths:
         script = load(path)
         validate(script)
@@ -851,8 +1103,10 @@ def candidates() -> list[dict[str, Any]]:
             (f"c{n}", faults, checks, options)
             for n, (faults, checks, options) in enumerate(CURATED.get(name, []), 1)
         ]
-        for n in range(1, SAMPLED + 1):
-            plan = sample_plan(rng, vocab)
+        for n in range(1, (KEPT if name in EFFECTS else SAMPLED) + 1):
+            plan = (
+                sample_effect(name, rng) if name in EFFECTS else sample_plan(rng, vocab)
+            )
             if plan is not None:
                 plans.append((f"s{n}", *plan))
         for tag, faults, checks, stated in plans:
@@ -1186,8 +1440,7 @@ def search_inputs() -> list[dict[str, Any]]:
         budget=1,
     )
 
-    # The late, redelivery and outage placements occur in the drain: the run
-    # oracle does not model these effects and will refuse to execute them.
+    # These placements are charged even when only the drain sees them.
     waits = [_f("late", "issue_refund", invocation=n, calls=n) for n in (1, 2)]
     add("late-identity", fixed, {**refund, "faults": waits}, depth=1, budget=1)
     add(
@@ -1260,13 +1513,34 @@ def search_inputs() -> list[dict[str, Any]]:
             work=4 + rng.below(20),
             alone=alone,
         )
+    for variant in ("broken", "fixed"):
+        add(f"late-{variant}", f"late-{variant}", LATE, variant=variant, depth=1)
+        add(f"delivery-{variant}", f"delivery-{variant}", DELIVERY, variant=variant)
+        add(
+            f"outage-{variant}",
+            f"outage-{variant}",
+            {**RECONCILE, "checks": [RECONCILE["checks"][1]]},
+            variant=variant,
+        )
+    add("delivery-shallow", "delivery-broken", DELIVERY, variant="broken", depth=1)
+    add("late-both-waits", "late-fixed", {**LATE, "faults": waits}, depth=1)
+    add(
+        "late-time",
+        "late-broken",
+        {
+            **LATE,
+            "domains": {"payments": ["issue_refund"]},
+            "faults": [_f("late", "issue_refund", ms=5)],
+        },
+        depth=1,
+    )
     return cases
 
 
 def search_cases() -> list[dict[str, Any]]:
     cases = search_inputs()
     saved: dict[str, SearchOracle] = {}
-    smallest: dict[str, tuple[int, dict, dict]] = {}
+    smallest: dict[tuple[bool, str], tuple[int, dict, dict]] = {}
     for case in cases:
         script = load(SCRIPTS / f"{case['script']}.json")
         options = dict(case["options"])
@@ -1287,12 +1561,14 @@ def search_cases() -> list[dict[str, Any]]:
                 continue
             case["rejects"].append(rule)
             # No record shows a prior search or the unrecorded candidate's
-            # size. Keep the smallest refutable record of each other mutant.
+            # size. Choose the smallest forgery per rule in each group so a
+            # new workload cannot replace a previously checked forgery.
             if rule not in ("R-SEARCH-15", "R-SEARCH-17"):
                 size = len(json.dumps(other))
-                if rule not in smallest or size < smallest[rule][0]:
-                    smallest[rule] = size, case, other
-    for rule, (_, case, other) in smallest.items():
+                key = case["script"] in EFFECTS, rule
+                if key not in smallest or size < smallest[key][0]:
+                    smallest[key] = size, case, other
+    for (_, rule), (_, case, other) in smallest.items():
         case["forgeries"][rule] = other
     return cases
 
@@ -1332,11 +1608,14 @@ def sweep(count: int) -> list[dict[str, Any]]:
     while len(out) < count:
         script, vocab, rng = (x[n % len(scripts)] for x in (scripts, vocabs, rngs))
         n += 1
-        plan = sample_plan(rng, vocab)
+        name = script["name"]
+        plan = sample_effect(name, rng) if name in EFFECTS else sample_plan(rng, vocab)
         if plan is None:
             continue
         faults, checks, stated = plan
-        name = script["name"]
+        if script.get("handlers") and name not in EFFECTS and rng.chance(60):
+            kind = rng.pick(sorted(script["handlers"]))
+            faults = [_f(kind, rng.pick(sorted(script["operations"])), invocation=1)]
         options, versions = forms(script, stated)
         for version in versions[: count - len(out)]:
             short = "v1" if version == V1 else "v3"

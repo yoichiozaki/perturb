@@ -1,0 +1,18 @@
+{
+  "name":"outage-points",
+  "operations":{"pay":"write","status":"read","notify":"call"},
+  "steps":[
+    {"mark":"start"},
+    {"try":[{"write":"pay","key":"one","commit":"fresh"}],"kind":"cause","catch":[{"count":"errors"}]},
+    {"if":"cause","is":"outage","then":[{"mark":"down"}]},
+    {"mark":"switch"},
+    {"try":[{"read":"status","posted":"one"}],"catch":[{"count":"errors"}]},
+    {"try":[{"write":"pay","key":"two","commit":"fresh"}],"catch":[{"count":"errors"}]},
+    {"mark":"stop"},
+    {"wait":7},
+    {"try":[{"call":"notify"}],"catch":[{"count":"errors"}]},
+    {"try":[{"write":"pay","key":"three","commit":"fresh"}],"catch":[{"count":"errors"}]},
+    {"mark":"done"}
+  ],
+  "metrics":{"posted":{"size":"ledger"},"errors":{"count":"errors"}}
+}

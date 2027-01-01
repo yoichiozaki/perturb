@@ -17,6 +17,10 @@ public sealed class ScriptTests
     [InlineData("""{"mark":"x","note":"y"}""")]
     [InlineData("""{"read":"x","value":"a","posted":"b"}""")]
     [InlineData("""{"write":"x","key":"k","commit":"maybe"}""")]
+    [InlineData("""{"write":"x","key":"k","commit":"fresh","again":{"key":"x"}}""")]
+    [InlineData("""{"write":"x","key":"k","commit":"fresh","again":{"key":"x","commit":"fresh","extra":true}}""")]
+    [InlineData("""{"settle":false}""")]
+    [InlineData("""{"settle":1}""")]
     [InlineData("""{"wait":-1}""")]
     [InlineData("""{"expose":"unknown"}""")]
     [InlineData("""{"if":"x","is":"y","then":[],"else":[{"count":"x","extra":1}]}""")]
@@ -202,7 +206,7 @@ public sealed class ScriptTests
                     time = (int)timed[1]!;
                     item.RemoveAt(item.Count - 1);
                 }
-                if (attempts && kind is "inject" or "commit" or "unknown")
+                if (attempts && kind is "inject" or "commit" or "unknown" or "complete")
                 {
                     e["call"] = item[4];
                     if (kind == "inject")

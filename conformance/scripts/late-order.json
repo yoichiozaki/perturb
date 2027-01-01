@@ -1,0 +1,15 @@
+{
+  "name":"late-order",
+  "operations":{"post":"write","finish":"call"},
+  "steps":[
+    {"gather":[
+      [{"try":[{"write":"post","agent":"first","key":"slot","commit":"fresh"}],"catch":[]}],
+      [{"try":[{"write":"post","agent":"second","key":"slot","commit":"fresh"}],"catch":[]}],
+      [{"try":[{"write":"post","agent":"third","key":"tail","commit":"fresh"}],"catch":[]}]
+    ]},
+    {"try":[{"call":"finish"}],"catch":[{"mark":"offline"}]},
+    {"settle":true},
+    {"mark":"done"}
+  ],
+  "metrics":{"posted":{"size":"ledger"}}
+}

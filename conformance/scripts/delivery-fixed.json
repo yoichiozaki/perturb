@@ -1,0 +1,11 @@
+{
+  "name":"delivery-fixed",
+  "operations":{"send_refund":"write"},
+  "handlers":{"lost_key":{"effect":"continue"}},
+  "steps":[
+    {"try":[{"write":"send_refund","key":"order","commit":"fresh"}],"catch":[{"mark":"uncertain"}]},
+    {"if":"lost_key","is":"yes","then":[{"expose":"applied"}]},
+    {"mark":"done"}
+  ],
+  "metrics":{"refunds":{"size":"ledger"}}
+}

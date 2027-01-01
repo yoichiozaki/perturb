@@ -22,7 +22,9 @@ Scripts
   ``replace`` fault returns its label instead.
 - ``{"write": op, "key": key, "commit": "fresh"|"never"|"unknown", "agent"?}``:
   ``fresh`` posts ``key`` and reports a commit when it was not posted before;
-  ``unknown`` posts it and reports that it cannot tell.
+  ``unknown`` posts it and reports that it cannot tell. ``again`` can supply
+  another key and receipt on a second delivery. ``into`` saves the reply.
+- ``{"settle": true}``: finish all requests still held, before measuring.
 - ``{"call": op, "agent"?}``
 - ``{"observe": role, slot?: n, ..., "complete"?: bool, "times"?: n,
   "states"?: "anchor"|"call"}``: the host reports a fact, ``times`` times. With
@@ -59,6 +61,7 @@ from typing import Any
 V1 = "perturb.dev/v1"
 V3 = "perturb.dev/v3alpha1"
 TERMINAL = ("fail", "timeout", "replace")
+V3_EFFECTS = ("late", "redeliver", "outage")
 SLOTS = ("subject", "value", "revision", "actor", "unit", "source")
 FACT_LIMIT = 64
 CHECKS = ("max", "min", "require", "before", "within")
@@ -94,6 +97,30 @@ RULES = {
     "R-TIME-3": "gather sleepers resume in member order instead of wake-up order",
     "R-TIME-4": "virtual time expires the real deadline",
     "R-TIME-5": "event timestamps are omitted or decrease",
+    "R-LATE-1": "the agent can tell a held request from a timeout",
+    "R-LATE-2": "a held request waits for one extra admission",
+    "R-LATE-3": "a timed request waits past its exact due time",
+    "R-LATE-4": "settle leaves requests that are not due yet held",
+    "R-LATE-5": "a completion belongs to the most recent call",
+    "R-LATE-6": "requests due together complete in injection order",
+    "R-LATE-7": "an uncompleted request already applied",
+    "R-LATE-8": "settling while other work can run is harmless",
+    "R-LATE-9": "the incoming call's outage transitions precede due completions",
+    "R-REDELIVER-1": "a later stopping injection cannot prevent redelivery",
+    "R-REDELIVER-2": "a first receipt suffices; the action runs only once",
+    "R-REDELIVER-3": "record the first effect before running the second action",
+    "R-REDELIVER-4": "an unknown second effect cancels loss after a first commit",
+    "R-REDELIVER-5": "the agent receives the second reply",
+    "R-REDELIVER-6": "a second delivery's exception reaches the agent",
+    "R-OUTAGE-1": "the opening transitions wait for the first mark or call",
+    "R-OUTAGE-2": "an outage ignores its after mark",
+    "R-OUTAGE-3": "a mark starts new outages before ending old ones",
+    "R-OUTAGE-4": "the last call in the outage window is outside it",
+    "R-OUTAGE-5": "the last covering outage wins",
+    "R-OUTAGE-6": "a call failed by an outage counts for no other rule",
+    "R-OUTAGE-7": "a failure limit releases the domain one strike late",
+    "R-OUTAGE-8": "simultaneous timed releases run in reverse rule order",
+    "R-OUTAGE-9": "a transition alone exercises its outage",
     "R-FACT-1": "a row that ended without a decision keeps its facts",
     "R-FACT-2": "an anchor or a call that the host states is overwritten",
     "R-FACT-3": "an arm admits a 65th fact",
@@ -150,6 +177,18 @@ class Fault:
     limit: int
     value: str | None
     ms: int | None
+    calls: int | None
+    domain: str | None
+    until: str | None
+
+
+@dataclass(frozen=True)
+class _Request:
+    step: dict[str, Any]
+    call: int
+    injection: dict[str, Any]
+    admission: int | None
+    time: int | None
 
 
 class Definition:
@@ -162,20 +201,31 @@ class Definition:
         self.seed = doc["seed"]
         self.max_calls = doc.get("max_calls", 64)
         self.timed = "domains" in doc
+        self.domains = doc.get("domains", {})
         self.deadline_ms = doc.get("deadline_ms", 300000)
+        for f in doc["faults"]:
+            if f["kind"] in V3_EFFECTS and not self.v3:
+                raise ValueError(f"{f['kind']} needs {V3}")
+            if f["kind"] == "outage" and f.get("domain") not in self.domains:
+                raise ValueError("An outage needs a declared domain")
+            if f["kind"] == "late" and "ms" in f and ("calls" in f or not self.timed):
+                raise ValueError("Timed late requests need domains and no calls")
         self.faults = [
             Fault(
                 f["kind"],
-                f["operation"],
+                "" if f["kind"] == "outage" else f["operation"],
                 f.get("agent"),
                 f.get("after"),
                 f.get("invocation"),
                 f.get("chance", 10000),
                 f.get("start", 1),
                 f.get("end", 256),
-                f.get("limit", 1),
+                f.get("limit", 256 if f["kind"] == "outage" else 1),
                 f.get("value"),
                 f.get("ms"),
+                f.get("calls", 1) if f["kind"] == "late" and "ms" not in f else None,
+                f.get("domain"),
+                f.get("until"),
             )
             for f in doc["faults"]
         ]
@@ -275,7 +325,8 @@ SHAPES = {
     "mark": ({"mark"}, {"agent"}),
     "note": ({"note"}, {"agent"}),
     "read": ({"read"}, {"value", "posted", "into", "agent", "unchanged", "inside"}),
-    "write": ({"write", "key", "commit"}, {"agent", "inside"}),
+    "write": ({"write", "key", "commit"}, {"agent", "inside", "again", "into"}),
+    "settle": ({"settle"}, set()),
     "call": ({"call"}, {"agent", "inside"}),
     "observe": ({"observe"}, {*SLOTS, "complete", "times", "states"}),
     "spawn": ({"spawn", "steps"}, set()),
@@ -313,6 +364,10 @@ def _steps(steps: list[dict[str, Any]], member: bool) -> None:
             raise ValueError("A read returns a value or whether a key was posted")
         if kind == "write" and step["commit"] not in ("fresh", "never", "unknown"):
             raise ValueError("A write commits fresh, never or unknown")
+        if kind == "write" and "again" in step:
+            _again(step["again"])
+        if kind == "settle" and step["settle"] is not True:
+            raise ValueError("A settle step states true")
         if (
             kind == "read"
             and "unchanged" in step
@@ -332,10 +387,10 @@ def _steps(steps: list[dict[str, Any]], member: bool) -> None:
         if kind == "read" and "inside" in step and "unchanged" in step:
             raise ValueError("An unchanged replacement and its read would both report")
         if kind in ("read", "write", "call"):
-            tasks = set() if kind == "read" else {"spawn", "join"}
+            tasks = set() if kind == "read" else {"spawn", "join", "settle"}
             _inside(step.get("inside", []), {"observe", *tasks})
         elif kind == "spawn":
-            _inside(step["steps"], {"observe"})
+            _inside(step["steps"], {"observe", "settle"})
         if kind == "if":
             _steps(step["then"], member)
             _steps(step.get("else", []), member)
@@ -349,6 +404,17 @@ def _steps(steps: list[dict[str, Any]], member: bool) -> None:
                         "A member starts with an operation or a virtual wait"
                     )
                 _steps(body, member=True)
+
+
+def _again(value: Any) -> None:
+    if (
+        not isinstance(value, dict)
+        or value.keys() - {"key", "commit", "when"}
+        or not isinstance(value.get("key"), str)
+        or value.get("commit") not in ("fresh", "never", "unknown", "raise")
+        or not isinstance(value.get("when", ""), str)
+    ):
+        raise ValueError("Invalid second delivery")
 
 
 def _inside(steps: list[dict[str, Any]], allowed: set[str]) -> None:
@@ -407,6 +473,12 @@ class _Arm:
         self.calls = 0
         self.counts = [0] * len(self.faults)
         self.hits = [0] * len(self.faults)
+        self.held: list[_Request] = []
+        self.outages = {
+            j: f for j, f in enumerate(self.faults, 1) if f.kind == "outage"
+        }
+        self.down: dict[int, int] = {}
+        self.ended: set[int] = set()
         self.failure = False
         self.ledger: set[str] = set()
         self.vars: dict[str, str] = {}
@@ -435,7 +507,7 @@ class _Arm:
             "rule": rule,
         }
         if self.d.v3:
-            if kind in ("inject", "commit", "unknown"):
+            if kind in ("inject", "commit", "unknown", "complete"):
                 call = extra["call"]
                 if self.m == "R-ATTEMPT-1":
                     call = max(
@@ -511,6 +583,149 @@ class _Arm:
                 return j
         return None
 
+    def release(self, j: int) -> None:
+        del self.down[j]
+        self.ended.add(j)
+        self.emit("release", self.outages[j].domain, "perturb", j)
+
+    def transitions(self, *, mark: str | None = None, admission: bool = False) -> None:
+        """R-OUTAGE-1..4. Decide both lists at one point, in definition order."""
+        if not self.outages:
+            return
+        n = self.calls + 1
+        ends, starts = [], []
+        for j, f in self.outages.items():
+            if j in self.ended:
+                continue
+            if j in self.down:
+                if mark is not None and mark == f.until:
+                    self.tags.add("R-OUTAGE-3")
+                    ends.append(j)
+                if admission:
+                    self.tags.add("R-OUTAGE-4")
+                    if n > f.end or self.m == "R-OUTAGE-4" and n == f.end:
+                        ends.append(j)
+                continue
+            if f.after is not None:
+                self.tags.add("R-OUTAGE-2")
+                if f.after not in self.marks and self.m != "R-OUTAGE-2":
+                    continue
+            if f.start <= n <= f.end:
+                starts.append(j)
+        order = starts + ends if mark and self.m == "R-OUTAGE-3" else ends + starts
+        for j in order:
+            if j in self.down:
+                self.release(j)
+            else:
+                self.down[j] = self.clock
+                self.emit("outage", self.outages[j].domain, "perturb", j)
+
+    def strike(self, name: str, agent: str, call: int) -> None:
+        """R-OUTAGE-5..7. One covering rule, never one per domain."""
+        covering = [
+            j
+            for j, f in self.outages.items()
+            if j in self.down and name in self.d.domains[f.domain]
+        ]
+        if not covering:
+            return
+        self.tags.update(("R-OUTAGE-5", "R-OUTAGE-6", "R-OUTAGE-7"))
+        if self.m != "R-OUTAGE-6":
+            self.enter(name, agent)
+        else:
+            self.calls += 1
+        j = covering[-1] if self.m == "R-OUTAGE-5" else covering[0]
+        self.emit(
+            "inject",
+            "outage",
+            agent,
+            j,
+            call=call,
+            operation=name,
+            stop=True,
+            exposure="applied",
+        )
+        self.hits[j - 1] += 1
+        if self.hits[j - 1] == self.outages[j].limit + (self.m == "R-OUTAGE-7"):
+            self.release(j)
+        raise Injected("outage")
+
+    def delivery(
+        self, step: dict[str, Any], call: int, write: dict[str, Any]
+    ) -> str | None:
+        """Run one action. Its receipt is evidence only when it is recorded."""
+        effect = None
+        if write["commit"] == "unknown":
+            effect = "unknown"
+        elif write["commit"] == "fresh" and write["key"] not in self.ledger:
+            effect = "commit"
+        if effect:
+            self.ledger.add(write["key"])
+        self.inside(step.get("inside", []), call)
+        if effect == "unknown" and not self.d.v3:
+            raise self.defect()
+        return effect
+
+    def receipt(self, step: dict[str, Any], call: int, effect: str | None) -> None:
+        if effect:
+            self.emit(
+                effect,
+                step["write"],
+                step.get("agent", "agent"),
+                call=call,
+                operation=step["write"],
+            )
+
+    def complete(self, *, settle: bool = False) -> None:
+        """R-LATE-2..7. Only an admission or a settle runs held actions."""
+        due = []
+        for request in self.held:
+            if settle:
+                due.append(request)
+            elif request.admission is not None:
+                self.tags.add("R-LATE-2")
+                if self.calls + 1 >= request.admission + (self.m == "R-LATE-2"):
+                    due.append(request)
+            elif request.time is not None:
+                self.tags.add("R-LATE-3")
+                if self.clock >= request.time + (self.m == "R-LATE-3"):
+                    due.append(request)
+        if len(due) > 1:
+            self.tags.add("R-LATE-6")
+            if self.m != "R-LATE-6":
+                due.sort(key=lambda r: r.call)
+        for request in due:
+            self.tags.add("R-LATE-5")
+            self.held.remove(request)
+            step, call, injection = request.step, request.call, request.injection
+            origin = call
+            if self.m == "R-LATE-5":
+                origin = max(e["seq"] for e in self.events if e["kind"] == "call")
+            self.emit(
+                "complete",
+                step["write"],
+                injection["agent"],
+                injection["rule"],
+                call=origin,
+                operation=step["write"],
+            )
+            injection["exposure"] = "applied"
+            self.running.add(call)
+            try:
+                self.receipt(step, call, self.delivery(step, call, step))
+            finally:
+                self.running.discard(call)
+
+    def settle(self, unsafe: bool) -> None:
+        if unsafe or self.tasks:
+            self.tags.add("R-LATE-8")
+            if self.m != "R-LATE-8":
+                raise self.defect()
+            return
+        self.tags.add("R-LATE-4")
+        if self.m != "R-LATE-4":
+            self.complete(settle=True)
+
     def hold(self, member: _Member | None, deferrals: list[int]) -> Gen:
         if member is None or not deferrals:
             return
@@ -518,7 +733,10 @@ class _Arm:
         start = len(self.events)
         yield "defer"
         if self.d.v3 and (
-            any(e["kind"] != "note" for e in self.events[start:])
+            any(
+                e["kind"] not in ("note", "outage", "release")
+                for e in self.events[start:]
+            )
             or self.m == "R-ATTEMPT-2"
         ):
             for index in deferrals:
@@ -537,6 +755,16 @@ class _Arm:
         if self.calls >= cap or len(self.events) > 2028:
             self.tags.add("R-SCHED-10")
             raise Stop
+        if self.held and self.outages:
+            self.tags.add("R-LATE-9")
+        if self.m == "R-LATE-9":
+            self.transitions(admission=True)
+        if self.held:
+            self.complete()
+            if len(self.events) > 2028:
+                raise Stop
+        if self.m != "R-LATE-9":
+            self.transitions(admission=True)
         call = len(self.events) + 1
         gathered = member is not None and (
             member.group.size > 1 or self.m == "R-ATTEMPT-3"
@@ -544,6 +772,8 @@ class _Arm:
         if member is not None and self.d.v3:
             self.tags.add("R-ATTEMPT-3")
         self.emit("call", name, agent, gather=gathered)
+        if self.down:
+            self.strike(name, agent, call)
         self.running.add(call)
         try:
             return (yield from self.admitted(step, capability, member, call))
@@ -564,6 +794,7 @@ class _Arm:
         if len(before) > 1:
             self.tags.add("R-SCHED-7")
         deferrals: list[int] = []
+        redelivery = None
         for n, j in enumerate(before):
             f = self.faults[j - 1]
             if self.m == "R-SCHED-7" and n:
@@ -584,13 +815,34 @@ class _Arm:
                 j,
                 call=call,
                 operation=name,
-                stop=f.kind not in ("delay", "defer") and not custom,
+                stop=f.kind not in ("delay", "defer", "redeliver") and not custom,
                 exposure="ineffective"
-                if f.kind == "defer"
+                if f.kind in ("defer", "late", "redeliver")
                 else "unknown"
                 if custom
                 else "applied",
             )
+            if f.kind == "late":
+                self.tags.update(("R-LATE-1", "R-LATE-7"))
+                injection = self.events[-1]
+                if self.m == "R-LATE-7":
+                    injection["exposure"] = "applied"
+                self.held.append(
+                    _Request(
+                        step,
+                        call,
+                        injection,
+                        self.calls + f.calls if f.calls is not None else None,
+                        self.clock + f.ms if f.ms is not None else None,
+                    )
+                )
+                yield from self.hold(member, deferrals)
+                raise Injected("late" if self.m == "R-LATE-1" else "timeout")
+            if f.kind == "redeliver":
+                self.tags.add("R-REDELIVER-1")
+                redelivery = self.events[-1]
+                if self.m == "R-REDELIVER-1":
+                    redelivery["exposure"] = "applied"
             if custom:
                 self.tags.update(("R-CUSTOM-2", "R-CUSTOM-3", "R-CUSTOM-4"))
                 if handler.get("phase", "admit") == "response":
@@ -643,22 +895,39 @@ class _Arm:
             posted = "yes" if step.get("posted") in self.ledger else "no"
             self.inside(step.get("inside", []), call)
             return posted if "posted" in step else step["value"]
-        committed = False
-        if capability == "write" and step["commit"] != "never":
-            committed = step["commit"] == "fresh" and step["key"] not in self.ledger
-            self.ledger.add(step["key"])
-        self.inside(step.get("inside", []), call)
         if capability == "call":
+            self.inside(step.get("inside", []), call)
             return None
-        if step["commit"] == "unknown":
-            # A v1 record cannot say that nobody knows what a write did.
-            if not self.d.v3:
-                raise self.defect()
-            self.emit("unknown", name, agent, call=call, operation=name)
+
+        first = self.delivery(step, call, step)
+        reply = step["key"]
+        second = None
+        if redelivery is not None:
+            self.tags.update(("R-REDELIVER-2", "R-REDELIVER-3", "R-REDELIVER-5"))
+            redelivery["exposure"] = "applied"
+            if self.m == "R-REDELIVER-3":
+                self.receipt(step, call, first)
+            again = step.get("again", step)
+            if "when" in again and self.vars.get(again["when"]) != "yes":
+                again = step
+            if again["commit"] == "raise":
+                self.tags.add("R-REDELIVER-6")
+                if self.m == "R-REDELIVER-6":
+                    raise self.defect()
+            elif self.m != "R-REDELIVER-2":
+                second = self.delivery(step, call, again)
+                if self.m == "R-REDELIVER-5":
+                    reply = again["key"]
+        if redelivery is None or self.m != "R-REDELIVER-3":
+            self.receipt(step, call, first)
+        self.receipt(step, call, second)
+        committed = "commit" in (first, second)
         if any(self.faults[j - 1].kind == "response_loss" for j in rules):
             self.tags.update(("R-SCHED-8", "R-SCHED-9"))
-        if committed:
-            self.emit("commit", name, agent, call=call, operation=name)
+            if redelivery is not None:
+                self.tags.add("R-REDELIVER-4")
+                if self.m == "R-REDELIVER-4" and second == "unknown":
+                    committed = False
         if committed or self.m == "R-SCHED-8":
             lost = self.lost(rules)
             if lost is not None:
@@ -674,7 +943,7 @@ class _Arm:
                     exposure="applied",
                 )
                 raise Injected("response_loss")
-        return None
+        return reply
 
     def block(self, steps: list[dict[str, Any]], member: _Member | None) -> Gen:
         for step in steps:
@@ -686,12 +955,15 @@ class _Arm:
         if kind == "mark":
             self.emit("mark", step["mark"], agent)
             self.marks.add(step["mark"])
+            self.transitions(mark=step["mark"])
         elif kind == "note":
             self.emit("note", step["note"], agent)
         elif kind in ("read", "write", "call"):
             result = yield from self.operation(step, kind, member)
-            if kind == "read" and "into" in step:
+            if "into" in step:
                 self.vars[step["into"]] = result
+        elif kind == "settle":
+            self.settle(member is not None)
         elif kind == "set":
             self.vars[step["set"]] = step["to"]
         elif kind == "count":
@@ -762,6 +1034,8 @@ class _Arm:
             if kind == "observe":
                 for _ in range(step.get("times", 1)):
                     self.observe(step, call)
+            elif kind == "settle":
+                self.settle(True)
             elif kind == "spawn":
                 self.tasks[step["spawn"]] = step["steps"], call
             elif step["join"] in self.tasks:
@@ -936,10 +1210,22 @@ class _Arm:
     def _advance_clock(self, ms: int) -> None:
         if not self.d.timed:
             return
-        self.clock += ms
+        target = self.clock + ms
         self.tags.add("R-TIME-5")
-        if self.clock > 86_400_000:
+        if target > 86_400_000:
             raise Stop
+        pending = []
+        for j, start in self.down.items():
+            duration = self.outages[j].ms
+            if duration is not None and start + duration <= target:
+                self.tags.add("R-OUTAGE-8")
+                pending.append((start + duration, j))
+        for at, j in sorted(
+            pending, key=lambda x: (x[0], -x[1] if self.m == "R-OUTAGE-8" else x[1])
+        ):
+            self.clock = at
+            self.release(j)
+        self.clock = target
 
     # R-GATHER-1..4: one member runs at a time once every member has reached
     # its first operation, so the order never depends on timing.
@@ -1036,6 +1322,10 @@ class _Arm:
     def run(self, *, stopped: bool = False) -> dict[str, Any]:
         metrics: dict[str, int] = {}
         try:
+            if self.outages:
+                self.tags.add("R-OUTAGE-1")
+                if self.m != "R-OUTAGE-1":
+                    self.transitions()
             if stopped:
                 raise Stop
             for _ in self.block(self.script["steps"], None):
@@ -1145,6 +1435,12 @@ class _Arm:
                 for e in self.events
                 if e["kind"] == "inject" and e.get("exposure", "applied") == "applied"
             }
+            if self.outages:
+                self.tags.add("R-OUTAGE-9")
+                if self.m == "R-OUTAGE-9":
+                    opened = {e["rule"] for e in self.events if e["kind"] == "outage"}
+                    hit.update(opened)
+                    applied.update(opened)
             for n in range(1, len(self.faults) + 1):
                 if n not in hit:
                     missed.append(f"miss-{n}")

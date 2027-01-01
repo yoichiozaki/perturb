@@ -19,10 +19,11 @@ Each step has exactly one of these keys, and only the keys listed with it. `agen
 - `{"mark": label, "agent"?}` records a mark, which an `after` rule can wait for.
 - `{"note": label, "agent"?}` records a note.
 - `{"read": operation, "value" | "posted", "into"?, "unchanged"?, "inside"?, "agent"?}` calls a read, which returns `value`, or `"yes"` or `"no"` as the arm's ledger holds the key `posted` or not. A selected `replace` returns its own value instead. `into` stores the result in a variable. With `"unchanged": true`, in a `perturb.dev/v3alpha1` run, a `replace` whose value equals the step's `value` raises `Unchanged`, so its injection is ineffective and the read goes on (R-CUSTOM-6); another value replaces the result as usual.
-- `{"write": operation, "key", "commit": "fresh" | "never" | "unknown", "inside"?, "agent"?}` calls a write. With `fresh` it commits, adding `key` to the arm's ledger, when the ledger does not hold `key` yet; with `never` it never commits. With `unknown` the ledger holds `key` afterwards, and the host reports that it cannot tell whether the write took effect, which records `unknown`; in a `v1` run that is a host defect. Only a committed write records `commit`, and only then can a `response_loss` rule act on it.
+- `{"write": operation, "key", "commit": "fresh" | "never" | "unknown", "again"?, "into"?, "inside"?, "agent"?}` calls a write. With `fresh` it commits, adding `key` to the arm's ledger, when the ledger does not hold `key` yet; with `never` it never commits. With `unknown` the ledger holds `key` afterwards, and the host reports that it cannot tell whether the write took effect, which records `unknown`; in a `v1` run that is a host defect. Only a committed write records `commit`. The reply is the key; `into` stores it if the caller receives it.
+- `{"settle": true}` calls the SDK's settle operation, completing every request still held. There is no automatic settle at script end. This lets a script distinguish an outstanding request from a completed one before measuring its ledger (R-LATE-4, R-LATE-7).
 - `{"call": operation, "inside"?, "agent"?}` calls an operation that neither reads nor writes.
 - `{"observe": role, slot?: n, ..., "complete"?, "times"?, "states"?}` reports a fact of `role` (R-FACT-1 to R-FACT-9). The slots are `subject`, `value`, `revision`, `actor`, `unit` and `source`, each a 32-bit integer and 0 by default, so that a script can also state one out of range. `complete` is true by default. `times`, 1 to 64 and 1 by default, reports the same fact that many times. `"states": "anchor"` or `"states": "call"` also states that field, which only the runtime may, so it is a host defect (R-FACT-2).
-- `{"spawn": task, "steps": [...]}` starts a task of `observe` steps, which waits until a step joins it. `{"join": task}` lets it run its steps to their end before the next step; a join of a task that this arm did not spawn does nothing. Each task is spawned by one step, a join names a task that some step spawns, and a script that spawns does not `wait`. A task that nothing joined when the steps end is a host defect.
+- `{"spawn": task, "steps": [...]}` starts a task of `observe` or `settle` steps, which waits until a step joins it. `{"join": task}` lets it run its steps to their end before the next step; a join of a task that this arm did not spawn does nothing. Each task is spawned by one step, a join names a task that some step spawns, and a script that spawns does not `wait`. A task that nothing joined when the steps end is a host defect.
 - `{"set": variable, "to": value}` sets a variable.
 - `{"count": counter}` adds one to a counter.
 - `{"if": variable, "is": value, "then": [...], "else"?: [...]}` runs `then` when the variable equals `value`, otherwise `else`. An unset variable equals nothing.
@@ -31,7 +32,11 @@ Each step has exactly one of these keys, and only the keys listed with it. `agen
 - `{"wait": ms}` sleeps on the arm's virtual clock, a nonnegative integer of milliseconds (R-TIME-2). In an untimed definition it is a host defect. More than 4,096 waits in an arm stop it.
 - `{"expose": "applied" | "ineffective"}` reports the oldest pending continuing custom injection (R-CUSTOM-5). With none pending it is a host defect.
 
-`inside` lists the steps that an operation's action runs after it read or posted and before it returns, so before a write's `commit` or `unknown` is recorded: `observe` steps, and in a write or a call also `spawn` and `join`. An injection that stops the call before its action runs leaves them out, except a read's `replace`, whose replacement runs them. A read cannot state both `inside` and `unchanged`. A fact reported in an operation's or a handler's `inside`, or by a task spawned there and joined before the operation returns, names the operation's call (R-FACT-8); any other names none (R-FACT-9).
+`inside` lists the steps that an operation's action runs after it read or posted and before it returns, so before a write's `commit` or `unknown` is recorded: `observe` steps, and in a write or a call also `spawn`, `join` and `settle`. Using `settle` inside an operation, in a gather member or while a spawned task can run tests a host defect (R-LATE-8). A read cannot state both `inside` and `unchanged`. A fact reported in an operation's or a handler's `inside`, or by a task spawned there and joined before the operation returns, names the operation's call (R-FACT-8); any other names none (R-FACT-9).
+
+A `replace` runs the read's `inside`. A `late` write runs its action and `inside` when the request completes, still as its original call; its `try` already caught `timeout`. `redeliver` runs the same action twice. A write can specify `"again": {"key": label, "commit": "fresh" | "never" | "unknown" | "raise", "when"?: variable}` for the second delivery of **that call**. With `when`, use the alternative only if the variable equals `"yes"`; otherwise reuse the original key and receipt policy. `raise` throws an ordinary exception before posting. The reply is still the first delivery's. A new call, including a retry, starts again with the original policy.
+
+For example, [`delivery-broken.json`](delivery-broken.json) uses `"when": "lost_key"`. Only a second delivery after the handler set that variable adds a second key. [`delivery-fixed.json`](delivery-fixed.json) always deduplicates by order. The script never injects a duplicate or synthesizes a completion: the SDK must invoke the action.
 
 A script only reports facts. Which roles exist, which of them are seals and what the checks decide come from the definition.
 
@@ -50,12 +55,14 @@ Only `oracle.py` checks the rules for `spawn` and `join` that span a whole scrip
 A result keeps `trial`, `arm`, `outcome`, `issues`, `metrics` and `events`, and under a definition that declares `facts` also `facts` and `decisions`, both empty when the arm ended without a decision (R-FACT-1). Each event is a list, in the record's order:
 
 1. `kind`, `name`, `agent` and `rule`;
-2. then `call` when the event has one;
+2. then `call` when the event has one (`inject`, `complete`, `commit` or `unknown` in `v3alpha1`);
 3. then `stop` and `exposure` for an injection that records them;
 4. then `["time", t]` in a timed arm;
 5. last, `"gather"` when the call ran in a gather of two or more members.
 
 For example, `["inject", "replace", "agent", 2, 1, true, "applied"]` is rule 2's replacement on call 1, which stopped the call and was applied.
+
+`["complete", "post", "first", 2, 1, ["time", 5]]` completes the request held by rule 2 on call 1. `["release", "payments", "perturb", 3, ["time", 5]]` ends outage 3. A transition has no `call`, `stop` or `exposure`. `generate.py --sweep N` samples all three effects and registered handler kinds as well as the earlier built-ins.
 
 Each fact is a list: `role`, `subject`, `value`, `revision`, `actor`, `unit`, `source`, `complete`, `anchor` and `call`. Each decision is a list: `passed`, null when it is unknown, then `reason`, `fact` and `reference`. There is one decision for each `count`, `permits` and `reconciled` check, in check order.
 

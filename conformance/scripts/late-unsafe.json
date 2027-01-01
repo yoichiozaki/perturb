@@ -1,0 +1,22 @@
+{
+  "name":"late-unsafe",
+  "operations":{"mode":"read","work":"call","post":"write"},
+  "steps":[
+    {"try":[{"read":"mode","value":"plain","into":"mode"}],"catch":[]},
+    {"try":[
+      {"if":"mode","is":"inside","then":[
+        {"write":"post","key":"k","commit":"fresh","inside":[{"settle":true}]}
+      ]},
+      {"if":"mode","is":"member","then":[{"gather":[[{"call":"work"},{"settle":true}]]}]},
+      {"if":"mode","is":"task","then":[
+        {"spawn":"later","steps":[{"settle":true}]},{"join":"later"}
+      ]},
+      {"if":"mode","is":"pending","then":[
+        {"spawn":"other","steps":[]},{"settle":true}
+      ]}
+    ],"all":true,"catch":[{"mark":"caught"}]},
+    {"join":"other"},
+    {"mark":"done"}
+  ],
+  "metrics":{"posted":{"size":"ledger"}}
+}

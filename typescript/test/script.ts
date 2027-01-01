@@ -119,7 +119,8 @@ const shapes: Record<string, readonly [readonly string[], readonly string[]]> = 
   mark: [["mark"], ["agent"]],
   note: [["note"], ["agent"]],
   read: [["read"], ["value", "posted", "into", "agent", "unchanged", "inside"]],
-  write: [["write", "key", "commit"], ["agent", "inside"]],
+  write: [["write", "key", "commit"], ["agent", "inside", "again", "into"]],
+  settle: [["settle"], []],
   call: [["call"], ["agent", "inside"]],
   observe: [["observe"], [...slots, "complete", "times", "states"]],
   spawn: [["spawn", "steps"], []],
@@ -160,14 +161,27 @@ function validateSteps(steps: readonly Step[]): void {
     if (kind === "write" && !["fresh", "never", "unknown"].includes(step["commit"] as string)) {
       throw new Error("A write commits fresh, never or unknown");
     }
+    if (kind === "write" && has(step, "again")) {
+      const again = step["again"] as Step;
+      if (
+        again === null || typeof again !== "object" || Array.isArray(again) ||
+        Object.keys(again).some((key) => !["key", "commit", "when"].includes(key)) ||
+        typeof again["key"] !== "string" ||
+        !["fresh", "never", "unknown", "raise"].includes(again["commit"] as string) ||
+        (has(again, "when") && typeof again["when"] !== "string")
+      ) {
+        throw new Error("Invalid second delivery");
+      }
+    }
+    if (kind === "settle" && step["settle"] !== true) throw new Error("A settle step states true");
     if (kind === "read" && has(step, "inside") && has(step, "unchanged")) {
       throw new Error("An unchanged read has no inside");
     }
     if (kind === "read" || kind === "write" || kind === "call") {
-      const tasks = kind === "read" ? [] : ["spawn", "join"];
+      const tasks = kind === "read" ? [] : ["spawn", "join", "settle"];
       validateInside((step["inside"] as Step[] | undefined) ?? [], ["observe", ...tasks]);
     } else if (kind === "spawn") {
-      validateInside(step["steps"] as Step[], ["observe"]);
+      validateInside(step["steps"] as Step[], ["observe", "settle"]);
     } else if (kind === "observe") {
       const times = step["times"] ?? 1;
       if (
@@ -249,20 +263,28 @@ async function perform(s: Session, state: State, step: Step): Promise<void> {
     );
     if (has(step, "into")) state.vars.set(step["into"] as string, result);
   } else if (has(step, "write")) {
-    await s.write(
+    let delivered = false;
+    const reply = await s.write(
       step["write"] as string,
       async () => {
+        let write = delivered && has(step, "again") ? (step["again"] as Step) : step;
+        delivered = true;
+        if (has(write, "when") && state.vars.get(write["when"] as string) !== "yes") write = step;
+        if (write["commit"] === "raise") throw new Error("The duplicate failed");
+        const key = write["key"] as string;
         let committed = false;
-        if (step["commit"] !== "never") {
-          const key = step["key"] as string;
+        if (write["commit"] !== "never") {
           committed = !state.ledger.has(key);
           state.ledger.add(key);
         }
         await inside();
-        return step["commit"] === "unknown" ? Receipt.unknown(true) : new Receipt(true, committed);
+        return write["commit"] === "unknown" ? Receipt.unknown(key) : new Receipt(key, committed);
       },
       agent,
     );
+    if (has(step, "into")) state.vars.set(step["into"] as string, reply);
+  } else if (has(step, "settle")) {
+    await s.settle();
   } else if (has(step, "call")) {
     await s.call(step["call"] as string, inside, agent);
   } else if (has(step, "observe")) {

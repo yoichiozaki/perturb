@@ -2068,6 +2068,8 @@ export class Session {
                 due: f.ms === null ? null : this.schedule.clock + f.ms,
                 injection,
               });
+              // A gather delay can put an earlier call's injection last.
+              if ((this.held.at(-2)?.call ?? 0) > call) this.held.sort((a, b) => a.call - b.call);
               await this.defer(member, held, deferrals, request);
               request?.throwIfAborted();
               throw this.raise("timeout");

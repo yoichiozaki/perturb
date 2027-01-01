@@ -1,0 +1,16 @@
+{
+  "name":"late-broken",
+  "operations":{"issue_refund":"write","status":"read"},
+  "steps":[
+    {"try":[{"write":"issue_refund","key":"order","commit":"fresh"}],"kind":"signal","catch":[
+      {"if":"signal","is":"timeout","then":[{"mark":"timed-out"}]},
+      {"try":[
+        {"read":"status","posted":"order","into":"seen"},
+        {"if":"seen","is":"no","then":[{"write":"issue_refund","key":"retry","commit":"fresh"}]}
+      ],"catch":[{"mark":"handoff"}]}
+    ]},
+    {"settle":true},
+    {"mark":"done"}
+  ],
+  "metrics":{"refunds":{"size":"ledger"}}
+}

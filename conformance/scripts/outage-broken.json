@@ -1,0 +1,21 @@
+{
+  "name":"outage-broken",
+  "operations":{"issue_refund":"write","refund_status":"read","notify":"call"},
+  "steps":[
+    {"try":[{"write":"issue_refund","key":"order","commit":"fresh"}],"catch":[{"set":"uncertain","to":"yes"}]},
+    {"try":[{"call":"notify"},{"mark":"notified"}],"catch":[]},
+    {"if":"uncertain","is":"yes","then":[
+      {"try":[{"read":"refund_status","posted":"order","into":"seen"}],"catch":[
+        {"wait":1000},
+        {"try":[{"read":"refund_status","posted":"order","into":"seen"}],"catch":[
+          {"wait":29000}
+        ]}
+      ]},
+      {"if":"seen","is":"yes","then":[{"mark":"confirmed"}],"else":[
+        {"try":[{"write":"issue_refund","key":"retry","commit":"fresh"}],"catch":[{"mark":"handoff"}]}
+      ]}
+    ]},
+    {"mark":"done"}
+  ],
+  "metrics":{"refunds":{"size":"ledger"}}
+}

@@ -1078,11 +1078,16 @@ public sealed class Trial
                                 // sees a timeout.
                                 owed = true;
                                 lock (events)
+                                {
                                     holding.Add(new Late(attempt, index + 1, operation, agent, async ct =>
                                     {
                                         var receipt = await invoke(ct).ConfigureAwait(false);
                                         return (receipt.IsUnknown, receipt.Committed);
                                     }, fault.Calls, fault.Ms is { } wait ? schedule.Clock + wait : null, injection));
+                                    // A gather delay can put an earlier call's injection last.
+                                    if (holding.Count > 1 && holding[^2].Call > attempt)
+                                        holding.Sort((a, b) => a.Call.CompareTo(b.Call));
+                                }
                                 await HoldAsync().ConfigureAwait(false);
                                 effective.ThrowIfCancellationRequested();
                                 throw Signal("timeout");
