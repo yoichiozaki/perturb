@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 import { ExperimentStopped, Injected, Port, Receipt, Session } from "./engine.js";
-import type { Wiring } from "./harness.js";
+import type { Answers, Wiring } from "./harness.js";
 import { ValidationError, label } from "./model.js";
 
 export type Probe = () => unknown;
@@ -130,6 +130,13 @@ export interface WireToolsOptions {
  * name must share, and the arm's commit probes and stale fixtures apply. While
  * the harness discovers the agent, the tools are the definitions themselves; a
  * definition that no arm could wire is refused then.
+ *
+ * When wireModel reads the agent's model, the calls of one answer that start
+ * together run as one gather, whose order a search can change (ADR 0067). The
+ * AI SDK, the OpenAI Agents SDK and LangChain pass each call's id to its tool.
+ * A loop of your own can pass { toolCallId } after the input, as the AI SDK
+ * does; without an id, a call is found by its tool and its input, which must
+ * then be the model's arguments, parsed or as it wrote them.
  */
 export function wireTools<E extends object, T extends Record<string, object>>(
   wiring: Wiring<E>,
@@ -154,12 +161,14 @@ export function wireTools<E extends object, T extends Record<string, object>>(
       };
     }),
   );
+  for (const name of Object.getOwnPropertyNames(definitions)) wiring.answers.routed.add(name);
   if (wiring.discovering) return definitions as unknown as InstrumentedTools<T>;
-  return instrumentTools(wiring.session, definitions, {
+  const wires: ToolOptions = {
     commits: wiring.probes(),
     fixtures: wiring.fixtures(),
     agent: options.agent ?? wiring.agent,
-  });
+  };
+  return instrumented(wiring.session, definitions, wires, wiring.answers);
 }
 
 /** The method that runs a definition: its execute, else its _call. */
@@ -183,13 +192,33 @@ export function instrumentTools<T extends Record<string, object>>(
   definitions: T,
   options: ToolOptions = {},
 ): InstrumentedTools<T> {
+  return instrumented(session, definitions, options, null);
+}
+
+function instrumented<T extends Record<string, object>>(
+  session: Session,
+  definitions: T,
+  options: ToolOptions,
+  answers: Answers | null,
+): InstrumentedTools<T> {
   const port = new Port(session);
   try {
-    return copyTools(session, definitions, options, port) as InstrumentedTools<T>;
+    return copyTools(session, definitions, options, port, answers) as InstrumentedTools<T>;
   } catch (error) {
     if (error instanceof ExperimentStopped || (error instanceof Error && error.name === "AbortError")) throw error;
     throw port.defect(error);
   }
+}
+
+/** The id of the model's call that an execution answers, where its framework passes one. */
+function callId(args: readonly unknown[], method: string): string | null {
+  const member = (holder: unknown, key: string): unknown =>
+    typeof holder === "object" && holder !== null ? (holder as Record<string, unknown>)[key] : undefined;
+  const id =
+    method === "_call"
+      ? member(member(args[2], "toolCall"), "id")
+      : (member(args[1], "toolCallId") ?? member(member(args[2], "toolCall"), "callId"));
+  return typeof id === "string" ? id : null;
 }
 
 function copyTools<T extends Record<string, object>>(
@@ -197,6 +226,7 @@ function copyTools<T extends Record<string, object>>(
   definitions: T,
   options: ToolOptions,
   port: Port,
+  answers: Answers | null,
 ): T {
   const commits = optionEntries(options.commits, "commits");
   const fixtures = optionEntries(options.fixtures, "fixtures");
@@ -257,7 +287,9 @@ function copyTools<T extends Record<string, object>>(
         };
         const config = args[method === "_call" ? 2 : 1];
         let signal: unknown;
+        let id: string | null;
         try {
+          id = callId(args, method);
           signal = typeof config === "object" && config !== null
             ? (config as Record<string, unknown>)[method === "_call" ? "signal" : "abortSignal"]
             : undefined;
@@ -275,8 +307,11 @@ function copyTools<T extends Record<string, object>>(
             (error === session.signal.reason || (error instanceof Error && error.name === "AbortError"))) ||
           (signal instanceof AbortSignal && signal.aborted &&
             (error === signal.reason || (error instanceof Error && error.name === "AbortError")));
-        if (kind === "call") return port.call(name, invoke, dispatch);
-        if (kind === "read") {
+        const route = (): Promise<unknown> => {
+          if (kind === "call") return port.call(name, invoke, dispatch);
+          return kind === "read" ? reading() : writing();
+        };
+        const reading = (): Promise<unknown> => {
           const replacement = fixture === undefined ? undefined : (value: string): unknown => {
             const answer = fixture(value, args[0]);
             if (answer !== null && (typeof answer === "object" || typeof answer === "function") &&
@@ -287,7 +322,7 @@ function copyTools<T extends Record<string, object>>(
             return answer;
           };
           return port.read(name, invoke, replacement === undefined ? dispatch : { ...dispatch, replacement });
-        }
+        };
         const observe = async (): Promise<unknown> => {
           try {
             return await (probe as Probe)();
@@ -322,12 +357,16 @@ function copyTools<T extends Record<string, object>>(
             throw port.defect(error);
           }
         };
-        try {
-          return await port.write(name, action, dispatch);
-        } catch (error) {
-          if (error instanceof Injected && error.kind === "timeout") held = true;
-          throw error;
-        }
+        const writing = async (): Promise<unknown> => {
+          try {
+            return await port.write(name, action, dispatch);
+          } catch (error) {
+            if (error instanceof Injected && error.kind === "timeout") held = true;
+            throw error;
+          }
+        };
+        if (answers === null) return route();
+        return answers.run(name, id, args[0], route, signal instanceof AbortSignal ? signal : null);
       },
     });
     const execute = Object.getOwnPropertyDescriptor(copy, method)?.value as Function;

@@ -19,6 +19,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   ExperimentStopped,
   Injected,
+  Port,
   abortable,
   callsMade,
   cause,
@@ -339,6 +340,74 @@ export type CommitProbe<E> = (environment: E) => unknown;
 /** The stale answer a replaced read returns, in the tool's own shape, from the call's arguments. */
 export type StaleFixture<E> = (environment: E, args: unknown) => unknown;
 
+/** @internal A tool call that an answer of the model asks for: its id, if any, and the JSON text of its arguments. */
+export interface AnsweredCall {
+  readonly id: string | null;
+  readonly name: string;
+  readonly arguments: string;
+}
+
+interface Placed extends AnsweredCall {
+  readonly turn: number;
+  readonly index: number;
+  readonly count: number;
+}
+
+/**
+ * @internal The calls of an arm's model answers that wireTools runs, each with
+ * its place among those of its answer until it runs (ADR 0067). wireModel reads
+ * the answers.
+ */
+export class Answers {
+  /** Whether wireModel reads the answers of the agent's model. */
+  read = false;
+  /** The tools that wireTools runs, by the names the model calls them by. */
+  readonly routed = new Set<string>();
+  private readonly waiting: Placed[] = [];
+  private turn = -1;
+
+  constructor(private readonly port: Port | null) {}
+
+  /** Give each call of one answer its place, in the order the model wrote them. */
+  place(calls: readonly AnsweredCall[]): void {
+    const routed = calls.filter((call) => this.routed.has(call.name));
+    if (routed.length === 0) return;
+    this.turn += 1;
+    routed.forEach((call, index) => this.waiting.push({ ...call, turn: this.turn, index, count: routed.length }));
+  }
+
+  /**
+   * Run work, a call of a tool, as a member of one gather with the calls of its
+   * answer that run at once. The call is the one with its id, or, when its
+   * framework passes none, the first that asks for the tool with this input in
+   * the latest answer that does. Any other call runs as an ordinary one.
+   */
+  run<T>(
+    tool: string,
+    id: string | null,
+    input: unknown,
+    work: () => Promise<T>,
+    signal: AbortSignal | null,
+  ): Promise<T> {
+    const asked = (call: Placed): boolean => (id !== null ? call.id === id : call.name === tool && states(call, input));
+    const turn = this.waiting.findLast(asked)?.turn;
+    const at = this.waiting.findIndex((call) => call.turn === turn && asked(call));
+    const [call] = at < 0 ? [] : this.waiting.splice(at, 1);
+    if (call === undefined || this.port === null) return work();
+    return this.port.member(call.turn, call.index, call.count, work, { signal });
+  }
+}
+
+/** Whether input is a call's arguments, parsed or as the text the model wrote. */
+function states(call: AnsweredCall, input: unknown): boolean {
+  if (input === call.arguments) return true;
+  try {
+    return isDeepStrictEqual(JSON.parse(call.arguments), input);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * What one arm's agent factory receives: the arm's environment and the seams
  * through which Perturb reaches the agent's dependencies. While the harness
@@ -351,7 +420,8 @@ export class Wiring<E extends object> {
   /** @internal */
   readonly seams = new Map<string, Readonly<Record<string, Intervention>>>();
   /** @internal */
-  gathers = false;
+  readonly answers: Answers;
+  private grouped = false;
 
   /** @internal */
   constructor(
@@ -361,7 +431,14 @@ export class Wiring<E extends object> {
     private readonly arm: Session | null,
     private readonly commits: ReadonlyMap<string, CommitProbe<E>>,
     private readonly stale: ReadonlyMap<string, StaleFixture<E>>,
-  ) {}
+  ) {
+    this.answers = new Answers(arm === null ? null : new Port(arm));
+  }
+
+  /** @internal Whether an answer's calls are grouped: an adapter said so, or both the model and the tools are wired. */
+  get gathers(): boolean {
+    return this.grouped || (this.answers.read && this.answers.routed.size > 0);
+  }
 
   get discovering(): boolean {
     return this.arm === null;
@@ -401,7 +478,7 @@ export class Wiring<E extends object> {
    * order a search can change (ADR 0067).
    */
   gather(): void {
-    this.gathers = true;
+    this.grouped = true;
   }
 
   /**

@@ -10143,8 +10143,8 @@ HARNESS_TYPESCRIPT = [
     ("fetch.ts", "retryAfter: options.retryAfter ?? true,", "retryAfter: true,"),
     (
         "fetch.ts",
-        "return send(input, sent);",
-        "return send(input, sent === init ? sent : init);",
+        "const response = await send(input, sent);",
+        "const response = await send(input, sent === init ? sent : init);",
     ),
     (
         "tools.ts",
@@ -10363,6 +10363,89 @@ HARNESS_TYPESCRIPT = [
         "../scaffold/perturb-host.mts.tmpl",
         'variants: ["main", "broken"]',
         'variants: ["main"]',
+    ),
+    # The calls of one answer that start together are one gather (ADR 0067):
+    # said only when both halves are wired, and each call in its own place.
+    (
+        "harness.ts",
+        "(this.answers.read && this.answers.routed.size > 0)",
+        "this.answers.routed.size > 0",
+    ),
+    (
+        "harness.ts",
+        "(this.answers.read && this.answers.routed.size > 0)",
+        "this.answers.read",
+    ),
+    (
+        "harness.ts",
+        "(id !== null ? call.id === id : call.name === tool && states(call, input))",
+        "call.id === id || (call.name === tool && states(call, input))",
+    ),
+    ("harness.ts", "call.name === tool && states(", 'tool !== "" && states('),
+    ("harness.ts", "this.waiting.findLast(asked)", "this.waiting.find(asked)"),
+    ("harness.ts", "this.waiting.splice(at, 1)", "this.waiting.slice(at, at + 1)"),
+    (
+        "harness.ts",
+        "if (input === call.arguments) return true;",
+        'if (input === call.arguments) return input === "";',
+    ),
+    (
+        "harness.ts",
+        "calls.filter((call) => this.routed.has(call.name))",
+        'calls.filter((call) => this.routed.size > 0 && call.name !== "")',
+    ),
+    ("tools.ts", 'member(args[1], "toolCallId")', 'member(args[1], "toolCall")'),
+    (
+        "tools.ts",
+        'member(member(args[2], "toolCall"), "callId")',
+        'member(member(args[2], "toolCall"), "call_id")',
+    ),
+    (
+        "tools.ts",
+        'member(member(args[2], "toolCall"), "id")',
+        'member(member(args[2], "toolCall"), "callId")',
+    ),
+    (
+        "tools.ts",
+        "route, signal instanceof AbortSignal ? signal : null)",
+        "route, null)",
+    ),
+    ("tools.ts", "wiring.answers.routed.add(name);", "void name;"),
+    # Reading the answer places its calls in time and changes nothing else.
+    ("fetch.ts", "answers.read = true;", "answers.read = false;"),
+    (
+        "fetch.ts",
+        "if (done || FINISHED.test(events)) {",
+        "if (done || (FINISHED.test(events) && false)) {",
+    ),
+    (
+        "fetch.ts",
+        "cancel: (reason) => reader.cancel(reason),\n    },\n    { highWaterMark: 0 },",
+        "cancel: (reason) => reader.cancel(reason),\n    },\n    { highWaterMark: 1 },",
+    ),
+    (
+        "fetch.ts",
+        "cancel: (reason) => reader.cancel(reason),",
+        "cancel: (reason) => void reason,",
+    ),
+    ("fetch.ts", "if (!response.ok || response.body", "if (response.body"),
+    (
+        "fetch.ts",
+        '(!streamed && type !== "application/json")',
+        "(!streamed && type === undefined)",
+    ),
+    ("fetch.ts", '"url", { value: url }', '"url", { value: url.slice(0, 0) }'),
+    ("fetch.ts", '["\\n\\n", "\\r\\n\\r\\n", "\\r\\r"]', '["\\n\\n", "\\r\\r"]'),
+    (
+        "fetch.ts",
+        'call.arguments += string(get(stated, "arguments"));',
+        'call.arguments ||= string(get(stated, "arguments"));',
+    ),
+    ("fetch.ts", "call.id ??= typeof id", "call.id = typeof id"),
+    (
+        "fetch.ts",
+        'blocks.filter((block) => block.type === "response.output_item.done")',
+        'blocks.filter((block) => block.type === "response.output_item.added")',
     ),
 ]
 

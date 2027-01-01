@@ -66,11 +66,12 @@ No definition, record or rule of the contract changes.
   and no request outlives its arm. `capabilities`, `run`, `explore` and
   `reproduce` take a `signal`, which also ends a discovery that waits for its
   agent.
-- **Refusals that follow the other two.** `reproduce` refuses a definition
+- **A refusal that follows the other two.** `reproduce` refuses a definition
   with a recorded script before discovery builds an agent, which could
-  otherwise open a live client. `capabilities()` says `unordered: the adapter
-  does not group an answer's tool calls`, because `wireTools` does not yet run
-  them as one gather ([ADR 0067](0067-parallel-tool-calls.md)).
+  otherwise open a live client.
+- **Parallel tool calls.** The calls of one answer that start together run as
+  one gather when the agent wires both its model and its tools
+  ([ADR 0067](0067-parallel-tool-calls.md#amendment-the-typescript-harness-89)).
 - **Parallel and resumed searches** follow
   [ADR 0074](0074-parallel-and-resumed-searches.md), with the messages of the
   Python harness. `parallel` above 1 refuses the whole search when a factory

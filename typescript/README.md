@@ -218,6 +218,12 @@ Searched 15 candidates of up to 2 faults; complete.
   what the model is offered: a request with a tool that the harness does not
   know ends the arm as Infrastructure Error before it is sent.
   `wiring.offer([{ name }])` states a tool that needs no fault.
+- The tool calls of one answer that start together run as one gather, in the
+  model's order, and a search makes each of them wait for the others (`defer`).
+  The Vercel AI SDK, the OpenAI Agents SDK and LangChain pass each call's id to
+  its tool. A tool loop of your own passes `{ toolCallId: call.id }` after the
+  input, or the model's arguments unchanged
+  ([ADR 0067](../docs/adr/0067-parallel-tool-calls.md#amendment-the-typescript-harness-89)).
 - `search.write("perturb-findings")` writes `explore.json` and a definition
   per finding, and `harness.reproduce(path, prompt)` runs one again as a
   regression test.

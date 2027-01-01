@@ -784,3 +784,44 @@ python conformance\install.py --runtime python --runtime typescript
 ```
 
 **Next acceptance test.** A live run of the Node.js host on a recorded deployment, with its table row beside the Python and .NET hosts.
+
+## Slice 12: an answer's tool calls as one gather (#89)
+
+**Decision** ([ADR 0067, amendment](../adr/0067-parallel-tool-calls.md#amendment-the-typescript-harness-89)).
+- `wireModel` reads which calls each answer asks for, as the agent reads the body. `wireTools` runs the ones that start together through `port.member`.
+- A call is found by the id its framework passes to the tool. Without an id, it is found by its tool and its input, in the latest answer that asks for them. Under an unknown id, it runs alone.
+- `capabilities()` says that reordering is supported only when both seams are wired.
+
+**Real SDK paths and fixtures that ran.** `@openai/agents` 0.25.0 over `openai` 7.80.0 ran the whole case on Chat Completions and Responses, in JSON and as a stream, offline on the scripted model. The ids also ran through `ai` 7.1.23 (`tool`) and `@langchain/core` 1.5.7 (a `DynamicStructuredTool` invoked with a tool call), each called by the test in place of its framework's own loop. No live model ran.
+
+**Measured.** On the i7-12700K workstation, Node.js 22.23.2:
+- On the Agents SDK, each of the four searches tried 40 candidates, three with `defer`, and found `defer on release #1`.
+- The sequential loop's search tried 37 candidates and no `defer`.
+- Application A's 35 files are the same bytes before and after.
+
+**Findings.**
+- Four tests of the seam failed before the change, when they should have passed: the fixture's goal failed their control, so no treatment ran. They assert on what the agent saw, after the run.
+- The first version searched the whole text of a stream at each chunk. It now reads each event once.
+
+**Negative controls.**
+- A loop that runs the calls one after another records no `gather` and is offered no `defer`.
+- With an id that no answer holds, equal arguments do not place the call.
+- A seam that waits for the end of the body to place the calls of a stream fails six tests of `fetch.test.js`.
+- A seam that reads ahead of its agent, drops its cancellation, or hands on a changed `url` fails a test of `fetch.test.js`.
+
+**Open risks.**
+- A framework that changes a tool's input and passes no id leaves its calls ungrouped, while `capabilities()` still says "supported when the framework runs an answer's tool calls at once".
+- A framework that starts a call before the answer is complete runs it as an ordinary one.
+- Python's adapters for the OpenAI Agents SDK and LangGraph still do not group calls.
+
+**Commands.**
+
+```powershell
+npm run --prefix typescript build
+node --test typescript\dist\test\grouped.test.js
+node --test typescript\dist\test\tools.test.js
+node --test typescript\dist\test\harness.test.js
+node --test typescript\dist\test\fetch.test.js
+```
+
+**Next acceptance test.** A live run of the Node.js host on a recorded deployment, with its table row beside the Python and .NET hosts.

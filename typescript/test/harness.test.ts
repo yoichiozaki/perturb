@@ -26,6 +26,7 @@ import {
   type HarnessResult,
   type Session,
 } from "../src/index.js";
+import { wireModel } from "../src/fetch.js";
 import { wireTools } from "../src/tools.js";
 import {
   ANSWER,
@@ -43,6 +44,7 @@ import {
   type ShopOptions,
   type Tools,
 } from "./shop.js";
+import { attempt, control, made as calls, ownLoop, stock, type ChatCall, type Tools as StockTools } from "./stock.js";
 import { ROOT } from "./support.js";
 
 type Json = Record<string, unknown>;
@@ -319,6 +321,32 @@ describe("capabilities", () => {
     }).capabilities();
     assert.ok(gathers.gathers);
     includes(String(gathers), "(defer): supported when the framework runs an answer's tool calls at once");
+  });
+
+  test("say that an answer's calls are grouped when Perturb sees both the answer and the calls", async () => {
+    type Wire = NonNullable<NonNullable<Parameters<typeof stock>[1]>["wire"]>;
+    const unordered = "unordered: the adapter does not group an answer's tool calls";
+    for (const [wire, expected] of [
+      [(w, tools, fetch) => [wireTools(w, tools) as StockTools, wireModel(w, fetch)], "supported when"],
+      [
+        (w, tools, fetch) => {
+          const model = wireModel(w, fetch);
+          return [wireTools(w, tools) as StockTools, model];
+        },
+        "supported when",
+      ],
+      [(w, tools, fetch) => [wireTools(w, tools) as StockTools, fetch], unordered],
+      [
+        (w, tools, fetch) => {
+          w.offer(Object.keys(tools).map((name) => ({ name })));
+          return [tools, wireModel(w, fetch)];
+        },
+        unordered,
+      ],
+    ] as const satisfies readonly (readonly [Wire, string])[]) {
+      const found = await stock(ownLoop(async () => []), { wire }).capabilities();
+      includes(String(found), `Reordered parallel tool calls (defer): ${expected}`);
+    }
   });
 
   test("a stale fixture makes a read that the agent can be told stale data by", async () => {
@@ -1731,5 +1759,92 @@ describe("options and cancellation", () => {
     const found = await harness.explore("o-1", { stop: () => calls > 0 });
     assert.deepEqual(found.exploration?.baseline.map((row) => row.issues), [["aborted"]]);
     includes(found.summary(), "the search was stopped before the control finished");
+  });
+});
+
+describe("the calls of one answer", () => {
+  const release = { name: "release", arguments: { order: 2 } };
+  const hold = { name: "hold", arguments: { order: 1 } };
+  /** A loop that starts an answer's calls together and passes no ids. */
+  const together = (input: (call: ChatCall) => unknown) =>
+    ownLoop((asked, tools) =>
+      Promise.all(asked.map((call) => attempt(() => tools[call.function.name].execute(input(call))))),
+    );
+  const parsed = (call: ChatCall): unknown => JSON.parse(call.function.arguments);
+
+  for (const [form, input] of [
+    ["parsed", parsed],
+    ["as the text the model wrote", (call: ChatCall) => call.function.arguments],
+  ] as const) {
+    test(`find their places by their arguments, ${form}, when a loop passes no ids`, async () => {
+      const row = await control(stock(together(input)));
+      assert.deepEqual(calls(row), [["release", true], ["hold", true]]);
+      assert.equal(row.outcome, "Passed");
+    });
+  }
+
+  test("take a place each when two are equal", async () => {
+    const script = [release, hold, hold];
+    const row = await control(
+      stock(together(parsed), { script: (turn) => (turn.results.length > 0 ? "Order 1 is held." : script) }),
+    );
+    // A place taken twice would be an adapter's defect, which ends the arm.
+    assert.deepEqual(calls(row), [["release", true], ["hold", true], ["hold", true]]);
+    assert.equal(row.outcome, "Failed");
+  });
+
+  test("are told apart by their tool when their arguments are equal", async () => {
+    // The loop starts the hold first. In the model's order, the release still goes first.
+    const loop = ownLoop(async (asked, tools) => {
+      const started = asked.toReversed().map((call) => attempt(() => tools[call.function.name].execute(parsed(call))));
+      return (await Promise.all(started)).reverse();
+    });
+    const script = [release, { name: "hold", arguments: { order: 2 } }];
+    const row = await control(
+      stock(loop, { script: (turn) => (turn.results.length > 0 ? "Order 2 is held again." : script) }),
+    );
+    assert.deepEqual(calls(row), [["release", true], ["hold", true]]);
+  });
+
+  test("are those of the latest answer that asks for them", async () => {
+    // The loop drops its first answer and asks again, as after a failed check of its own.
+    const loop = ownLoop(async (asked, tools) =>
+      asked.length === 1
+        ? ["Error: try again"]
+        : Promise.all(asked.map((call) => attempt(() => tools[call.function.name].execute(parsed(call))))),
+    );
+    const script = [[release], [release, hold], "Order 1 is held."] as const;
+    const row = await control(stock(loop, { script: (turn) => script[Math.min(turn.results.length, 2)] ?? "" }));
+    assert.deepEqual(calls(row), [["release", true], ["hold", true]]);
+  });
+
+  test("run alone under an id that no answer holds, whatever their arguments", async () => {
+    const loop = ownLoop((asked, tools) =>
+      Promise.all(
+        asked.map((call) =>
+          attempt(() => tools[call.function.name].execute(parsed(call), { toolCallId: `another-${call.id}` })),
+        ),
+      ),
+    );
+    assert.deepEqual(calls(await control(stock(loop))), [["release", false], ["hold", false]]);
+  });
+
+  test("do not wait for a tool that runs outside Perturb", async () => {
+    // The hold is only stated. It is slower than a wired call that starts at once, and faster than one that waits.
+    const row = await control(
+      stock(together(parsed), {
+        wire: (wiring, tools, fetch) => {
+          wiring.offer([{ name: "hold" }]);
+          const wired = wireTools(wiring, { release: tools.release });
+          const slow = async (...args: unknown[]): Promise<string> => {
+            await new Promise((resolve) => setImmediate(resolve));
+            return tools.hold.execute(...args);
+          };
+          return [{ ...wired, hold: { ...tools.hold, execute: slow } } as StockTools, wireModel(wiring, fetch)];
+        },
+      }),
+    );
+    assert.deepEqual(calls(row), [["release", false]]);
+    assert.equal(row.outcome, "Passed");
   });
 });

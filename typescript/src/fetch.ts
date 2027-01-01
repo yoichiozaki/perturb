@@ -23,7 +23,7 @@ import {
   type Intervention,
   type Tape,
 } from "./engine.js";
-import { HarnessError, type Wiring } from "./harness.js";
+import { HarnessError, type AnsweredCall, type Wiring } from "./harness.js";
 import { ValidationError, decode, integer, label } from "./model.js";
 import { DEPTH, DIGITS, DROPPED, read, Unreadable } from "./wire.js";
 import { Fact } from "./obligations.js";
@@ -375,6 +375,10 @@ export interface WireModelOptions {
  * model client on the result, as new OpenAI({ fetch }). While the harness
  * discovers the agent, the result is inner itself.
  *
+ * It also reads each Chat Completions and Responses answer, JSON or streamed,
+ * as the agent does, so that the tools of wireTools run the calls of one answer
+ * as one gather (ADR 0067).
+ *
  * JavaScript gives Perturb no seam between a framework and a tool that was
  * passed to it unwired, so a tool is checked where the agent offers it: a Chat
  * Completions or Responses request that offers a function the harness did not
@@ -385,6 +389,8 @@ export interface WireModelOptions {
 export function wireModel<E extends object>(wiring: Wiring<E>, inner: Fetch, options: WireModelOptions = {}): Fetch {
   const operation = options.operation ?? "model";
   wiring.seam(operation, INTERVENTIONS);
+  const { answers } = wiring;
+  answers.read = true;
   if (!wiring.faulted(operation)) return inner;
   const port = new Port(wiring.session);
   const send = faultFetch(wiring.session, inner, {
@@ -394,7 +400,8 @@ export function wireModel<E extends object>(wiring: Wiring<E>, inner: Fetch, opt
     retryAfter: options.retryAfter ?? true,
   });
   return async (input, init) => {
-    if (api(input) === null) return send(input, init);
+    const surface = api(input);
+    if (surface === null) return send(input, init);
     const [body, sent] = await read(input, init);
     const unwired = offeredBy(body).find((name) => !port.operations.has(name));
     if (unwired !== undefined) {
@@ -405,8 +412,101 @@ export function wireModel<E extends object>(wiring: Wiring<E>, inner: Fetch, opt
         ),
       );
     }
-    return send(input, sent);
+    const response = await send(input, sent);
+    return answers.routed.size === 0 ? response : observed(response, surface, (calls) => answers.place(calls));
   };
+}
+
+// The event that completes a streamed answer: a choice's finish reason, or the end of the response.
+const FINISHED = /"finish_reason":\s*"|"type":\s*"response\.(?:completed|incomplete)"/;
+
+/**
+ * An answer of the model, with place called with its tool calls as the agent
+ * reads it: before the agent gets the last of a JSON body, or the event that
+ * completes a stream. The body keeps its pace and its errors, so a cut still
+ * acts when the agent reads up to it. Any other response is returned itself.
+ */
+function observed(response: Response, surface: Api, place: (calls: readonly AnsweredCall[]) => void): Response {
+  const type = (response.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
+  const streamed = type === "text/event-stream";
+  if (!response.ok || response.body === null || (!streamed && type !== "application/json")) return response;
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let placed = false;
+  let whole = "";
+  let pending = "";
+  const body = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        const { done, value } = await reader.read();
+        if (!placed) {
+          pending += decoder.decode(value, { stream: !done });
+          const end = done ? pending.length : streamed ? eventsEnd(pending) : 0;
+          const events = pending.slice(0, end);
+          whole += events;
+          pending = pending.slice(end);
+          if (done || FINISHED.test(events)) {
+            place(answeredCalls(surface, streamed, whole));
+            placed = true;
+            whole = pending = "";
+          }
+        }
+        if (done) controller.close();
+        else controller.enqueue(value);
+      },
+      cancel: (reason) => reader.cancel(reason),
+    },
+    { highWaterMark: 0 },
+  );
+  const { status, statusText, headers, url } = response;
+  return Object.defineProperty(new Response(body, { status, statusText, headers }), "url", { value: url });
+}
+
+/** Where the last whole event of a stream's text ends, after its empty line; 0 when it has none. */
+function eventsEnd(text: string): number {
+  const ends = ["\n\n", "\r\n\r\n", "\r\r"].filter((end) => text.includes(end));
+  return Math.max(0, ...ends.map((end) => text.lastIndexOf(end) + end.length));
+}
+
+/** The tool calls that an answer asks for, in its order; none when its body is not one. */
+function answeredCalls(surface: Api, streamed: boolean, text: string): AnsweredCall[] {
+  const blocks = streamed ? split(text).map((block) => new Block(block)) : [];
+  const string = (value: unknown): string => (typeof value === "string" ? value : "");
+  let document: unknown;
+  try {
+    document = streamed ? null : JSON.parse(text);
+  } catch {
+    return [];
+  }
+  const calls = new Map<unknown, { id: string | null; name: string; arguments: string }>();
+  // A streamed call comes in pieces: its id and name in the first, its arguments in all.
+  const add = (key: unknown, id: unknown, holder: unknown): void => {
+    const stated = isObject(holder) ? holder : {};
+    const call = calls.get(key) ?? { id: null, name: "", arguments: "" };
+    call.id ??= typeof id === "string" ? id : null;
+    call.name ||= string(get(stated, "name"));
+    call.arguments += string(get(stated, "arguments"));
+    calls.set(key, call);
+  };
+  const list = (holder: unknown, name: string): Json[] => {
+    const items = isObject(holder) ? get(holder, name) : undefined;
+    return Array.isArray(items) ? items.filter(isObject) : [];
+  };
+  if (surface === "chat") {
+    for (const source of streamed ? blocks.map((block) => block.data) : [document]) {
+      for (const choice of list(source, "choices")) {
+        for (const [n, call] of list(get(choice, streamed ? "delta" : "message"), "tool_calls").entries()) {
+          const index = streamed ? get(call, "index") : n;
+          add(`${String(get(choice, "index"))} ${String(index)}`, get(call, "id"), get(call, "function"));
+        }
+      }
+    }
+  } else {
+    const finished = blocks.filter((block) => block.type === "response.output_item.done");
+    const items = streamed ? finished.map((block) => get(block.data as Json, "item")) : list(document, "output");
+    items.filter(functionCall).forEach((item, n) => add(n, get(item, "call_id"), item));
+  }
+  return [...calls.values()];
 }
 
 /** The functions a request offers the model, by name; tools the provider runs itself are not the agent's. */

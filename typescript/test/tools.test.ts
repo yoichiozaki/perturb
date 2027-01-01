@@ -3,7 +3,9 @@ import { createRequire } from "node:module";
 import { test } from "node:test";
 
 import { Experiment, Fault, Injected, ValidationError, attach, run } from "../src/index.js";
+import { wireModel } from "../src/fetch.js";
 import { assertWiredTools, instrumentTools, wireTools } from "../src/tools.js";
+import { attempt, control, made, ownLoop, stock, type ChatCall, type Tools } from "./stock.js";
 
 const require = createRequire(import.meta.url);
 const { tool: aiTool, jsonSchema } = require("ai") as {
@@ -926,4 +928,95 @@ test("an instrumented tool keeps the name of its function, by which an SDK may n
     return { done: 1, writes: 0 };
   }, { target: "tools", operations: { refund: "write" } });
   assert.deepEqual(names, Array(4).fill("refund_order"));
+});
+
+// Each framework passes the id of the model's call in a place of its own. The
+// input has a member the model did not write, as a schema's default adds one, so
+// only the id can place the call.
+const given = (call: ChatCall): object => ({ ...(JSON.parse(call.function.arguments) as object), note: "" });
+const anything = { type: "object", properties: {}, required: [], additionalProperties: true };
+for (const [framework, start, wire] of [
+  [
+    "the AI SDK",
+    (tools: Tools, call: ChatCall) =>
+      aiTool({ inputSchema: jsonSchema(anything), ...tools[call.function.name] }).execute(given(call), {
+        toolCallId: call.id,
+        messages: [],
+      }),
+    undefined,
+  ],
+  [
+    "the OpenAI Agents SDK",
+    (tools: Tools, call: ChatCall) => {
+      const { name } = call.function;
+      const built = agentTool({ name, ...tools[name], parameters: anything, strict: false }) as unknown as {
+        invoke: (context: object, input: string, details: object) => Promise<unknown>;
+      };
+      return built.invoke(new RunContext(), JSON.stringify(given(call)), { toolCall: { callId: call.id } });
+    },
+    undefined,
+  ],
+  [
+    "LangChain",
+    (tools: Tools, call: ChatCall) => {
+      const { name } = call.function;
+      return (tools[name] as unknown as { invoke: (input: object) => Promise<unknown> }).invoke({
+        type: "tool_call",
+        id: call.id,
+        name,
+        args: given(call),
+      });
+    },
+    (tools: Tools) =>
+      Object.fromEntries(
+        Object.entries(tools).map(([name, { description, execute }]) => [
+          name,
+          langTool(execute as () => Promise<string>, { name, description, schema: anything }),
+        ]),
+      ) as unknown as Tools,
+  ],
+] as const) {
+  test(`${framework} passes the id that places a call among those of its answer`, async () => {
+    const loop = ownLoop(async (calls, tools) => {
+      const results = await Promise.all(calls.map((call) => start(tools, call)));
+      return results.map((result) => JSON.stringify(result));
+    });
+    const row = await control(
+      stock(loop, {
+        wire: (wiring, tools, fetch) => [
+          wireTools(wiring, wire === undefined ? tools : wire(tools)) as Tools,
+          wireModel(wiring, fetch),
+        ],
+      }),
+    );
+    assert.deepEqual(made(row), [["release", true], ["hold", true]]);
+    assert.equal(row.outcome, "Passed");
+  });
+}
+
+test("a call that its own signal ends while it waits leaves the others their places", async () => {
+  // The answer asks for three calls and the third never comes, so the first two wait for it.
+  const loop = ownLoop(async (calls, tools) => {
+    const request = new AbortController();
+    const begin = ({ id, function: { name, arguments: text } }: ChatCall, options: object): Promise<string> =>
+      attempt(() => tools[name].execute(JSON.parse(text), { toolCallId: id, ...options }));
+    const [first, second] = calls as [ChatCall, ChatCall, ChatCall];
+    const started = [begin(first, { abortSignal: request.signal }), begin(second, {})];
+    request.abort();
+    return [...(await Promise.all(started)), "not run"];
+  });
+  const row = await control(
+    stock(loop, {
+      script: (turn) =>
+        turn.results.length > 0
+          ? "Order 1 is held."
+          : [
+              { name: "release", arguments: { order: 2 } },
+              { name: "hold", arguments: { order: 1 } },
+              { name: "hold", arguments: { order: 3 } },
+            ],
+    }),
+  );
+  // The hold is alone in its batch, so it runs as an ordinary call.
+  assert.deepEqual(made(row), [["hold", false]]);
 });

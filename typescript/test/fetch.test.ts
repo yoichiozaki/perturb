@@ -38,6 +38,8 @@ import {
 } from "../src/fetch.js";
 import type { JsonObject } from "../src/model.js";
 import { pythonJson } from "../src/report.js";
+import { wireTools } from "../src/tools.js";
+import { attempt, control, made, stock, type Api, type Loop, type Tools } from "./stock.js";
 import { ROOT } from "./support.js";
 
 const STREAM = "text/event-stream";
@@ -2531,4 +2533,171 @@ test("an unwired tool is found in a request's body of any form, and a stated one
     (await stated.harness.run("hello", { faults: WAIT })).assertPassed();
     assert.deepStrictEqual(stated.received, [text, text]);
   }
+});
+
+const PATHS = { chat: COMPLETIONS, responses: RESPONSES } as const;
+
+/** A stock harness whose model's responses are changed by other before the seam reads them. */
+function reading(loop: Loop, api: Api, other: (response: Response) => Response | Promise<Response>) {
+  return stock(loop, {
+    api,
+    wire: (wiring, tools, fetch) => [
+      wireTools(wiring, tools) as Tools,
+      wireModel(wiring, async (input, init) => other(await fetch(input, init))),
+    ],
+  });
+}
+
+function rechunked(text: string, size: number, type: string): Response {
+  const bytes = new TextEncoder().encode(text);
+  let at = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (at >= bytes.length) return controller.close();
+      controller.enqueue(bytes.slice(at, (at += size)));
+    },
+  });
+  return new Response(body, { headers: { "content-type": type } });
+}
+
+for (const api of ["chat", "responses"] as const) {
+  for (const [about, type, size, ends] of [
+    ["a whole JSON answer", "application/json; charset=utf-8", 1 << 20, "\n"],
+    ["a JSON answer in pieces", "application/json", 7, "\n"],
+    ["a streamed answer", STREAM, 1 << 20, "\n"],
+    ["a streamed answer in pieces", STREAM, 7, "\n"],
+    ["a streamed answer with CRLF line ends, in pieces", STREAM, 7, "\r\n"],
+  ] as const) {
+    test(`the calls of ${about} on ${api} have their places before its reader can start them`, async () => {
+      const streamed = type === STREAM;
+      const loop: Loop = async (tools, fetch) => {
+        const request = JSON.stringify({ stream: streamed, messages: [], input: [] });
+        const response = await fetch(PATHS[api], { method: "POST", body: request });
+        const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+        const decoder = new TextDecoder();
+        let text = "";
+        // A stream's reader starts the calls at the event that completes the answer, before the stream ends.
+        const complete = /("finish_reason":"tool_calls"|"type":"response.completed")[^]*?\n\r?\n/;
+        while (!streamed || !complete.test(text)) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          text += decoder.decode(value, { stream: true });
+        }
+        // One call is found by its id alone, the other by its name and arguments.
+        await Promise.all([
+          attempt(() => tools.release.execute({ order: 2, note: "" }, { toolCallId: "call_1" })),
+          attempt(() => tools.hold.execute({ order: 1 })),
+        ]);
+        await reader.cancel();
+        return "Order 1 is held.";
+      };
+      const harness = reading(loop, api, async (response) =>
+        rechunked((await response.text()).replaceAll("\n", ends), size, type),
+      );
+      const row = await control(harness);
+      assert.deepEqual(made(row), [["release", true], ["hold", true]]);
+      assert.equal(row.outcome, "Passed");
+      assert.ok((await harness.capabilities()).gathers);
+    });
+  }
+}
+
+test("an agent reads the answer as its provider sent it, at its own pace", async () => {
+  const seen: unknown[] = [];
+  const lost = new TypeError("The connection closed");
+  const loop: Loop = async (_tools, fetch) => {
+    const ask = (): Promise<Response> => fetch(COMPLETIONS, { method: "POST", body: JSON.stringify({ messages: [] }) });
+    const response = await ask();
+    await new Promise((resolve) => setImmediate(resolve));
+    const pulled = pulls;
+    const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+    const first = await reader.read();
+    const { status, statusText, headers, url } = response;
+    seen.push([status, statusText, headers.get("x-request-id"), url, pulled, pulls]);
+    seen.push(new TextDecoder().decode(first.value));
+    // The provider's own error, not another.
+    seen.push(await reader.read().catch((error: unknown) => error === lost));
+    const left = await ask();
+    await left.body?.cancel("enough");
+    return "Order 1 is held.";
+  };
+  let pulls = 0;
+  const cancelled: unknown[] = [];
+  const harness = reading(loop, "chat", () => {
+    pulls = 0;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          pulls += 1;
+          if (pulls > 1) controller.error(lost);
+          else controller.enqueue(new TextEncoder().encode('{"choices": '));
+        },
+        cancel: (reason) => void cancelled.push(reason),
+      },
+      { highWaterMark: 0 },
+    );
+    const headers = { "content-type": "application/json", "x-request-id": "r-1" };
+    const response = new Response(body, { status: 201, statusText: "Made", headers });
+    return Object.defineProperty(response, "url", { value: "https://offline.invalid/v1/chat/completions?n=1" });
+  });
+  await control(harness);
+  // The unit is not held, so the control fails and is the only arm.
+  const url = "https://offline.invalid/v1/chat/completions?n=1";
+  assert.deepEqual(seen, [[201, "Made", "r-1", url, 0, 1], '{"choices": ', true]);
+  assert.deepEqual(cancelled, ["enough"]);
+});
+
+for (const [reads, exposure] of [[true, "applied"], [false, "ineffective"]] as const) {
+  const act = reads ? "reads" : "cancels";
+  test(`a cut of an answer whose calls are placed is ${exposure} when the agent ${act} it`, async () => {
+    const loop: Loop = async (tools, fetch) => {
+      const response = await fetch(COMPLETIONS, { method: "POST", body: JSON.stringify({ messages: [] }) });
+      if (reads) await response.arrayBuffer().catch(() => undefined);
+      else await response.body?.cancel();
+      await tools.release.execute({ order: 2 });
+      return tools.hold.execute({ order: 1 });
+    };
+    const cut = Fault.parse({ operation: "model", kind: "cut" }, CUSTOM);
+    const [, treated] = rows((await stock(loop).run("hello", { faults: [cut] })).run);
+    assert.deepEqual(treated.events.filter((e) => e.kind === "inject").map((e) => e.exposure), [exposure]);
+  });
+}
+
+test("a response that is no answer of the model is handed on itself", async () => {
+  const handed: boolean[] = [];
+  const json = { "content-type": "application/json" };
+  const given: readonly (readonly [string, () => Response])[] = [
+    [COMPLETIONS, () => new Response("{}", { status: 400, headers: json })],
+    [COMPLETIONS, () => new Response("{}", { headers: { "content-type": "text/plain" } })],
+    [COMPLETIONS, () => new Response(null, { headers: json })],
+    ["https://offline.invalid/v1/embeddings", () => new Response("{}", { headers: json })],
+  ];
+  let sent: Response | undefined;
+  const loop: Loop = async (_tools, fetch) => {
+    for (const [url] of given) {
+      const response = await fetch(url, { method: "POST", body: JSON.stringify({ messages: [] }) });
+      handed.push(response === sent);
+    }
+  };
+  let asked = 0;
+  await control(reading(loop, "chat", () => (sent = (given[asked++ % given.length] as (typeof given)[number])[1]())));
+  assert.deepEqual(handed, given.map(() => true));
+});
+
+test("an answer that no client could read passes as it is, and its calls run alone", async () => {
+  const texts: string[] = [];
+  const garbled = ["not JSON", "[]", '{"choices": 7}', '{"choices": [{"message": {"tool_calls": [7, {"id": 7}]}}]}'];
+  const loop: Loop = async (tools, fetch) => {
+    for (const _ of garbled) {
+      texts.push(await (await fetch(COMPLETIONS, { method: "POST", body: JSON.stringify({ messages: [] }) })).text());
+    }
+    await Promise.all([tools.release.execute({ order: 2 }), tools.hold.execute({ order: 1 })]);
+    return "Order 1 is held.";
+  };
+  let asked = 0;
+  const headers = { "content-type": "application/json" };
+  const row = await control(reading(loop, "chat", () => new Response(garbled[asked++ % garbled.length], { headers })));
+  assert.deepEqual(texts, [...garbled, ...garbled]);
+  assert.deepEqual(made(row), [["release", false], ["hold", false]]);
+  assert.equal(row.outcome, "Passed");
 });

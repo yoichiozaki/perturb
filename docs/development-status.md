@@ -2618,10 +2618,30 @@ What the scaffold found: `instrumentTools` defined the wrapped `execute` as not 
 
 Mutation controls, each run by hand and caught by its suite: two in the grammar, two in the command line, four in the templates and two in `tools.ts`. One did not compile at first, because TypeScript does not narrow a type in a branch that cannot run, and was reworded.
 
+Remaining for #89 after this slice, besides the parallel tool calls, which [the next one](#parallel-tool-calls-in-the-typescript-harness-89) groups:
+- constructed OpenAI Agents tools;
+- a raw function under the name of a registered tool, which `wireModel` cannot tell from the wired one;
+- a live run of the Node.js host, and hosts and scaffolds on other JavaScript frameworks.
+
+### Parallel tool calls in the TypeScript harness (#89)
+
+Decision ([ADR 0067, amendment](adr/0067-parallel-tool-calls.md#amendment-the-typescript-harness-89)): the tool calls of one answer that start together run as one gather, so a search can reorder them with `defer`. JavaScript has no middleware between an answer and its tools, so two seams share the work. `wireModel` reads each answer as the agent reads it and gives its calls their places. `wireTools` finds its call by the id that the Vercel AI SDK, the OpenAI Agents SDK or LangChain passes to the tool, or by the tool and its input in a loop that passes none. `capabilities()` says "supported" only when both are wired.
+
+Measured on the workstation:
+- The release and hold case of the Python and C# suites, on the OpenAI Agents SDK over both APIs, streamed or not: 40 candidates each, three of them with `defer`. `defer on release #1` oversells on the broken ledger. The fixed ledger has no finding but the unanswered request after a failed model call, as in the other two languages.
+- The negative control, a loop that runs the calls one after another: 37 candidates, none with `defer`, and no call records `gather`.
+- Reference application A runs its calls one after another. The 35 files of its three searches are the same bytes before and after the change.
+- Reading a stream of 20,003 events takes 125 ms, against 22 ms unread: about 5 µs per event.
+
+What the work showed:
+- A wired tool is one operation, and the engine refuses an operation inside another with or without grouping. So grouping ends no arm of a `wireTools` agent that passed before, which ADR 0067 warns of for middleware.
+- A client can run the tools before its stream ends. The calls therefore get their places at the event that completes the answer, not at the end of the body.
+
+Mutation controls, each run by hand and caught by the suite of its module: eight in the harness, five in the tools and eleven in the model seam. The scan found one older control whose line had moved, and it was reworded. Another left a symbol unused at first, so it did not compile.
+
 Remaining for #89:
 - constructed OpenAI Agents tools;
 - a raw function under the name of a registered tool, which `wireModel` cannot tell from the wired one;
-- running the parallel tool calls of one answer as a gather, so that a search can reorder them with `defer`;
 - a live run of the Node.js host, and hosts and scaffolds on other JavaScript frameworks.
 
 ## Resume here

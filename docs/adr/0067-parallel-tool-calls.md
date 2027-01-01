@@ -117,5 +117,39 @@ records and readers are unchanged.
   for gathers of either kind: a deferral now waits only while another member
   of its gather is unfinished, and the readers refuse an applied `defer` at a
   call without `gather`.
-- Other frameworks' scaffolds (OpenAI Agents SDK, LangGraph) do not group
-  calls: their capabilities say "unordered".
+- Python's scaffolds on other frameworks (OpenAI Agents SDK, LangGraph) do not
+  group calls: their capabilities say "unordered".
+
+## Amendment: the TypeScript harness (#89)
+
+The attach harness for Node.js
+([ADR 0087](0087-typescript-attach-harness.md)) groups the calls too
+([#89](https://github.com/yoichiozaki/perturb/issues/89)). A JavaScript
+framework has no middleware between an answer and its tools, so two seams share
+the work: `wireModel` reads the answer, and `wireTools` runs its calls.
+
+- **Reading the answer.** `wireModel` reads each Chat Completions or Responses
+  answer, JSON or streamed, as the agent reads it, and gives each call of a
+  tool that `wireTools` wired its turn, index and count. It does so before the
+  agent gets the end of a JSON body, or the event that completes a stream,
+  because a client may run the tools before the stream ends. The body keeps its
+  pace and its errors, so a `cut` still acts when the agent reads up to it
+  ([ADR 0072](0072-a-cut-the-client-never-read.md)). Any other response is
+  handed on itself. A call that its framework starts before the answer is
+  complete runs as an ordinary one.
+- **Finding the call.** The Vercel AI SDK, the OpenAI Agents SDK and LangChain
+  each pass the id of the model's call to the tool, in a place of its own. A
+  team's own tool loop may pass none. Then the call is the one that asks for
+  this tool with this input, parsed or as the model wrote it, in the latest
+  answer that has one. A call whose id no answer holds runs as an ordinary one.
+- **Capabilities.** The row says "supported" when both seams are wired. An
+  agent with only one of them stays "unordered".
+- **No new refusal.** A tool wired by `wireTools` is one operation, and the
+  engine refuses an operation inside another, grouped or not. Grouping
+  therefore ends no arm of such an agent that passed before.
+
+The exit test is the release and hold case of the other two languages, on the
+OpenAI Agents SDK over both APIs, streamed or not: the search finds `defer on
+release #1`. The negative control is a loop that runs the calls one after
+another. Its control records no `gather` and its search offers no `defer`.
+Reference application A has such a loop, and its 35 files did not change.
