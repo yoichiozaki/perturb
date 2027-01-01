@@ -1,0 +1,50 @@
+# Workload scripts
+
+The reference interpreter, [`conformance/oracle.py`](../oracle.py), runs these workloads under the definitions of [`conformance/generate.py`](../generate.py), and the three SDKs run them through their own interpreters (`python/tests/script.py`, `dotnet/Perturb.Tests/Script.cs`, `typescript/test/script.ts`). Each interpreter refuses a script outside this language rather than guess at it. The numbered rules of the [contract](../../spec/contract.md#numbered-rules) say what a run of a script records; this file says what a script means.
+
+## A script
+
+A JSON object with these fields, and no others:
+
+- `name`: the target's name.
+- `operations`: each operation's capability, `read`, `write` or `call`. An operation a step uses under another capability, or that is not listed, is a host defect.
+- `steps`: the agent's steps, run in order in each arm.
+- `metrics`: each metric's source, `{"size": "ledger"}` (how many keys the arm's ledger holds) or `{"count": "<counter>"}` (a counter's value, 0 if never counted).
+- `handlers` (optional): custom kinds that the host registers, each `{"effect": "fail" | "continue", "phase": "admit" | "dispatch" | "response"}`, the phase `admit` by default. A built-in kind cannot be registered. A selected custom kind that fails raises its kind as an injected fault (R-CUSTOM-3). One that continues sets the variable named after the kind to `"yes"` and leaves its injection pending until an `expose` step reports it (R-CUSTOM-4, R-CUSTOM-5).
+
+## Steps
+
+Each step has exactly one of these keys, and only the keys listed with it. `agent` defaults to `"agent"`.
+
+- `{"mark": label, "agent"?}` records a mark, which an `after` rule can wait for.
+- `{"note": label, "agent"?}` records a note.
+- `{"read": operation, "value" | "posted", "into"?, "unchanged"?, "agent"?}` calls a read, which returns `value`, or `"yes"` or `"no"` as the arm's ledger holds the key `posted` or not. A selected `replace` returns its own value instead. `into` stores the result in a variable. With `"unchanged": true`, in a `perturb.dev/v3alpha1` run, a `replace` whose value equals the step's `value` raises `Unchanged`, so its injection is ineffective and the read goes on (R-CUSTOM-6); another value replaces the result as usual.
+- `{"write": operation, "key", "commit": "fresh" | "never", "agent"?}` calls a write. With `fresh` it commits, adding `key` to the arm's ledger, when the ledger does not hold `key` yet; with `never` it never commits. Only a committed write records `commit`, and only then can a `response_loss` rule act on it.
+- `{"call": operation, "agent"?}` calls an operation that neither reads nor writes.
+- `{"set": variable, "to": value}` sets a variable.
+- `{"count": counter}` adds one to a counter.
+- `{"if": variable, "is": value, "then": [...], "else"?: [...]}` runs `then` when the variable equals `value`, otherwise `else`. An unset variable equals nothing.
+- `{"try": [...], "catch": [...], "kind"?, "all"?}` runs `catch` when an injected fault ends `try`, storing the fault's kind in the variable `kind`. With `"all": true` it also catches a host defect, which stays latched on the arm. It never catches a stop.
+- `{"gather": [[...], ...]}` runs its members as one gather (R-GATHER). Each member starts with an operation, a `wait`, or a `try` whose first step is one of those. A `gather` inside a member is a host defect.
+- `{"wait": ms}` sleeps on the arm's virtual clock, a nonnegative integer of milliseconds (R-TIME-2). In an untimed definition it is a host defect. More than 4,096 waits in an arm stop it.
+- `{"expose": "applied" | "ineffective"}` reports the oldest pending continuing custom injection (R-CUSTOM-5). With none pending it is a host defect.
+
+## The vectors
+
+[`conformance/oracle.json`](../oracle.json) holds one case for each script and definition. Each case has these fields:
+
+- `name`, `script` (a file name here without `.json`) and `definition`.
+- `expected`: the `verdict` and `results` a run must record.
+- `accepts`: the rules the run reaches.
+- `rejects`: the rules whose mutant records another run.
+- `forgeries`: for some of those rules, the mutant's record, which every reader must refuse.
+
+A result keeps `trial`, `arm`, `outcome`, `issues`, `metrics` and `events`. Each event is a list, in the record's order:
+
+1. `kind`, `name`, `agent` and `rule`;
+2. then `call` when the event has one;
+3. then `stop` and `exposure` for an injection that records them;
+4. then `["time", t]` in a timed arm;
+5. last, `"gather"` when the call ran in a gather of two or more members.
+
+For example, `["inject", "replace", "agent", 2, 1, true, "applied"]` is rule 2's replacement on call 1, which stopped the call and was applied.
