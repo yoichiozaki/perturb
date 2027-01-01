@@ -1,7 +1,8 @@
-"""What the wire adapters share: endpoints, JSON-RPC bodies and the probes of
-a write (ADR 0051).
+"""What the wire adapters share: endpoints, JSON-RPC bodies, the probes of a
+write (ADR 0051) and the bridge from a worker thread to the arm's event loop
+(ADR 0076).
 
-The MCP, A2A and HTTP adapters import these helpers and nothing from each
+The MCP, A2A, HTTP, tool and synchronous adapters import these helpers and nothing from each
 other. This module imports only the standard library and the core, so it adds
 no vendor package to any adapter, and it is private: it is not part of the API.
 """
@@ -9,23 +10,36 @@ no vendor package to any adapter, and it is private: it is not part of the API.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import importlib
 import inspect
 import ipaddress
 import json
 import math
+import queue
 import re
-from collections.abc import Callable, Iterable, Mapping
-from contextvars import ContextVar
-from typing import Any, Protocol, TypeVar, cast
+import threading
+import time
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from contextvars import ContextVar, copy_context
+from typing import Any, Generic, Protocol, TypeVar, cast
 
-from ..engine import ExperimentStopped, Port
+from ..engine import (
+    _ARM,
+    ExperimentStopped,
+    Port,
+    _Arm,
+    _deadline,
+    _running_arm,
+    _stall,
+)
 
 # A probe reads the state an operation changes; a fixture answers a call that
 # the host does not want to reach its system.
 Probe = Callable[[], object]
 Fixture = Callable[[str, Mapping[str, Any]], object]
 
+T = TypeVar("T")
 Req = TypeVar("Req")
 Resp = TypeVar("Resp")
 RequestT = TypeVar("RequestT", contravariant=True)
@@ -377,3 +391,279 @@ def _detached(request: Req) -> Req:
             real.method, real.url, headers=headers, content=real.content
         ),
     )
+
+
+def _outcome(body: Callable[[], T]) -> tuple[BaseException | None, T | None]:
+    try:
+        return None, body()
+    except BaseException as error:
+        return error, None
+
+
+def _result(outcome: tuple[BaseException | None, T | None]) -> T:
+    error, value = outcome
+    if error is not None:
+        raise error
+    return cast(T, value)
+
+
+class _Job(Generic[T]):
+    """A blocking body for a thread to run, and the future of its outcome."""
+
+    def __init__(self, body: Callable[[], T], loop: asyncio.AbstractEventLoop) -> None:
+        self._body = body
+        self._loop = loop
+        # The operation's own context, so that a call inside the body is seen as
+        # nested and refused, where it would wait for the operation forever.
+        self._context = copy_context()
+        self.answer: asyncio.Future[tuple[BaseException | None, T | None]] = (
+            loop.create_future()
+        )
+
+    def run(self) -> None:
+        if self.answer.done():
+            # The arm was cancelled before the body started.
+            return
+        before = dict(self._context.items())
+        outcome = self._context.run(_outcome, self._body)
+        # What the body set stays set for its caller, as in a plain call.
+        for variable, value in self._context.items():
+            if variable not in before or before[variable] is not value:
+                variable.set(value)
+        try:
+            self._loop.call_soon_threadsafe(self._deliver, outcome)
+        except RuntimeError:
+            # The loop closed, so nobody waits for the outcome.
+            pass
+
+    def _deliver(self, outcome: tuple[BaseException | None, T | None]) -> None:
+        if not self.answer.done():
+            self.answer.set_result(outcome)
+
+
+# The least time a callback must have waited, at the deadline, to call its loop
+# blocked: a loop that runs can be a moment late.
+_GRACE = 1.0
+
+
+class _Pulse:
+    """Whether a loop is blocked, asked by a thread that waits for it.
+
+    The thread asks from the start of its wait, and again after each answer. A
+    busy loop answers late and a long call is no fault, so silence counts only
+    once the arm's deadline has passed, which a blocked loop cannot act on."""
+
+    def __init__(self, loop: asyncio.AbstractEventLoop, deadline: float | None) -> None:
+        self._loop = loop
+        self._deadline = deadline
+        self._ask()
+
+    def _ask(self) -> None:
+        self._beat = threading.Event()
+        self._asked = time.monotonic()
+        try:
+            self._loop.call_soon_threadsafe(self._beat.set)
+        except RuntimeError:
+            # The loop closed, which the waiting thread checks itself.
+            pass
+
+    def timeout(self) -> float:
+        """How long to wait for an answer before the next look at the loop."""
+        if self._deadline is None:
+            return 1.0
+        left = self._deadline - time.monotonic()
+        return min(1.0, max(left, 0.01)) if left > 0 else 0.1
+
+    def blocked(self) -> bool:
+        if self._beat.is_set():
+            self._ask()
+            return False
+        now = time.monotonic()
+        return (
+            self._deadline is not None
+            and now >= self._deadline
+            and now - self._asked >= _GRACE
+        )
+
+
+class _Caller:
+    """The thread that waits in :meth:`_Bridge.run`, as the operation sees it."""
+
+    def __init__(self, arm: _Arm) -> None:
+        self._arm = arm
+        self._waiting = True
+        # Set by the waiting thread when it gives up on a blocked loop.
+        self.abandoned = False
+        self.jobs: queue.SimpleQueue[_Job[Any] | None] = queue.SimpleQueue()
+
+    def _cancelled(self) -> bool:
+        return self.abandoned or (
+            self._arm.task is not None and self._arm.task.cancelling() > 0
+        )
+
+    async def run(self, body: Callable[[], T]) -> T:
+        """Run ``body`` in the waiting thread, each time it is called. A request
+        that a ``late`` fault held outlives the wait, so its body runs in a
+        thread of its own: the pool's threads can all be waiting for it."""
+        if self._cancelled():
+            raise asyncio.CancelledError
+        job = _Job(body, self._arm.loop)
+        if self._waiting:
+            self.jobs.put(job)
+        else:
+            threading.Thread(target=job.run, name="perturb-late", daemon=True).start()
+        return _result(await job.answer)
+
+    async def serve(
+        self, work: Callable[[_Caller], Awaitable[T]]
+    ) -> tuple[BaseException | None, T | None]:
+        """Run ``work`` on the loop until it ends or the arm is cancelled. This
+        task is not the arm's, so nothing else would cancel it at a deadline."""
+        if self.abandoned:
+            # The thread left before the loop came to the call: record nothing.
+            return asyncio.CancelledError(), None
+        task = asyncio.current_task()
+        assert task is not None
+        timer: asyncio.TimerHandle | None = None
+
+        def watch() -> None:
+            nonlocal timer
+            if self._cancelled():
+                task.cancel()
+            else:
+                timer = self._arm.loop.call_later(0.05, watch)
+
+        watch()
+        try:
+            return None, await work(self)
+        except BaseException as error:
+            return error, None
+        finally:
+            self._waiting = False
+            if timer is not None:
+                timer.cancel()
+
+
+class _Bridge:
+    """Runs a port's operations for blocking code in a worker thread (ADR 0076).
+
+    The engine names the arm in the context of its scenario, which
+    ``asyncio.to_thread`` copies, so a bridge can be made on the loop or in a
+    worker. One made in a context without an arm looks again at the call."""
+
+    def __init__(self, port: Port) -> None:
+        self._port = port
+        self._arm = _ARM.get() or _running_arm()
+
+    def _found(self) -> _Arm:
+        arm = self._arm or _ARM.get()
+        if arm is None:
+            raise self._port.defect(
+                RuntimeError(
+                    "A synchronous call found no event loop of its arm; build the "
+                    "agent on the loop, or run it with "
+                    "perturb.adapters.sync.scenario or perturb.adapters.sync.send, "
+                    "which copy the context"
+                )
+            )
+        return arm
+
+    def _pulse(self, arm: _Arm) -> _Pulse:
+        return _Pulse(arm.loop, _deadline(self._port))
+
+    def _blocked(self) -> BaseException | None:
+        """Latch that the loop is blocked, before this thread's end can release
+        it, and return the cancellation to raise here, which a framework that
+        retries every error does not catch; None when the arm has ended."""
+        defect = RuntimeError(
+            "The event loop was blocked past the arm's deadline while a "
+            "synchronous call waited for it; await worker threads, for example "
+            "with asyncio.to_thread, instead of joining them on the loop"
+        )
+        if not _stall(self._port, defect):
+            return None
+        cancelled = asyncio.CancelledError(str(defect))
+        cancelled.__cause__ = defect
+        return cancelled
+
+    def report(self, fn: Callable[[], T]) -> T | None:
+        """Run a short ``fn`` on the arm's loop and return its result, or None
+        when the loop closed, or is blocked after the arm ended. On the loop's
+        own thread it runs at once."""
+        arm = self._found()
+        here = _running_arm()
+        if here is not None and here.loop is arm.loop:
+            return fn()
+        answer: concurrent.futures.Future[tuple[BaseException | None, T | None]] = (
+            concurrent.futures.Future()
+        )
+
+        def deliver() -> None:
+            # Not when the thread gave up: it was told that nothing ran.
+            if answer.set_running_or_notify_cancel():
+                answer.set_result(_outcome(fn))
+
+        try:
+            arm.loop.call_soon_threadsafe(deliver)
+        except RuntimeError:
+            return None
+        pulse = self._pulse(arm)
+        while True:
+            done, _ = concurrent.futures.wait([answer], timeout=pulse.timeout())
+            if done:
+                return _result(answer.result())
+            if arm.loop.is_closed():
+                return None
+            if pulse.blocked() and answer.cancel():
+                blocked = self._blocked()
+                if blocked is None:
+                    return None
+                raise blocked
+
+    def run(self, work: Callable[[_Caller], Awaitable[T]]) -> T:
+        """Await ``work(caller)`` on the arm's loop and return its result or
+        raise its exception here. ``await caller.run(body)`` inside it runs a
+        blocking body in this thread, which waits meanwhile."""
+        arm = self._found()
+        here = _running_arm()
+        if here is not None and here.loop is arm.loop:
+            raise self._port.defect(
+                RuntimeError(
+                    "A synchronous call on the event loop's own thread would block "
+                    "the arm; run the agent with perturb.adapters.sync.scenario or "
+                    "perturb.adapters.sync.send, or make the tool or client asynchronous"
+                )
+            )
+        caller = _Caller(arm)
+        served = caller.serve(work)
+        try:
+            future = asyncio.run_coroutine_threadsafe(served, arm.loop)
+        except RuntimeError:
+            served.close()
+            raise
+        future.add_done_callback(lambda _: caller.jobs.put(None))
+        pulse = self._pulse(arm)
+        try:
+            while True:
+                try:
+                    job = caller.jobs.get(timeout=pulse.timeout())
+                except queue.Empty:
+                    if arm.loop.is_closed():
+                        raise RuntimeError(
+                            "The event loop closed during a synchronous call"
+                        ) from None
+                    if pulse.blocked():
+                        caller.abandoned = True
+                        stalled = self._blocked() or asyncio.CancelledError()
+                        raise stalled from stalled.__cause__
+                    continue
+                if job is None:
+                    break
+                job.run()
+            outcome = future.result()
+        except concurrent.futures.CancelledError:
+            raise asyncio.CancelledError from None
+        except BaseException:
+            future.cancel()
+            raise
+        return _result(outcome)

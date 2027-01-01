@@ -115,6 +115,8 @@ def delivered_replies(python, native, output, *, focused=False):
         "-p",
         "no:cacheprovider",
         ROOT / "integrations/agents/test_adapters.py",
+        ROOT / "integrations/agents/test_sync_client.py",
+        ROOT / "integrations/agents/test_sync_sample.py",
     ]
     env = {**os.environ, "PERTURB_REPLY_TEST_OUT": str(output)}
     if focused:

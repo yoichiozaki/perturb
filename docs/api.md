@@ -10,6 +10,8 @@ You write a **scenario** and, optionally, wrap your framework with adapters. A s
 | `write` | Changes a system of record; the host can observe whether it committed | `fail`, `timeout`, `delay`, `defer`, `response_loss`, and in `v3alpha1` `late` and `redeliver` |
 | `call` | Anything else, such as a model request | `fail`, `timeout`, `delay`, `defer` |
 
+In Python, `perturb.adapters.sync.scenario` wraps a synchronous scenario, and `perturb.adapters.sync.send` a synchronous `attach` send, to run in a worker thread; without the wrapper, `attach` calls `send` on the event loop. Plain-tool adapters and `FaultTransport` accept synchronous tools and HTTP clients from a worker. See [scenarios](guide/scenarios.md#python) for their limits.
+
 Perturb rejects a fault that the operation cannot express before any trial runs. For example, `response_loss` on a `read` fails validation, because losing a reply only matters after a commit. `defer` acts only on work run at once through a gather ([concurrent calls](guide/scenarios.md#concurrent-calls)).
 
 ## Tasks
@@ -52,7 +54,9 @@ recorded model.
 
 In Python, construct a fresh `perturb.adapters.scripted.RecordedModel(plan.script, arguments, arm=arm)`
 inside each arm, where `arm` is `"control"` or `"treatment"`. The `arguments`
-callback maps a tool name to synthetic arguments. Bind the script explicitly
+callback maps a tool name to synthetic arguments. Like `ScriptedModel`, it
+answers an async client and a synchronous one, which meet the same recorded
+turns and provider errors. Bind the script explicitly
 with `await perturb.run(plan, scenario, target=target, operations=operations, recorded=plan.script)`.
 An omitted or different binding refuses the script before any arm runs.
 In C#, register the offline factory with `ScenarioRegistry.RegisterRecorded`

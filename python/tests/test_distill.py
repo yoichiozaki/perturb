@@ -594,3 +594,35 @@ def test_recorded_model_replays_ack_loss_with_synthetic_arguments(
             replay = distill(_record(tmp_path / "run.json", result), 1)
             assert replay.script == plan.script
             assert "marker" not in json.dumps(replay.definition())
+
+
+@pytest.mark.parametrize("route", ["chat/completions", "responses"])
+def test_a_synchronous_client_meets_the_recorded_error(route, monkeypatch):
+    def read():
+        raise AssertionError("A recorded model reads no request body")
+
+    request = SimpleNamespace(
+        url=SimpleNamespace(path="/" + route),
+        headers={"x-stainless-retry-count": "0"},
+        read=read,
+    )
+    library = SimpleNamespace(
+        Response=lambda status, **kwargs: SimpleNamespace(status_code=status, **kwargs)
+    )
+    monkeypatch.setattr(scripted, "_library", lambda request: library)
+    model = scripted.RecordedModel(
+        _script([{"error": "provider"}, ["a"]]), lambda _: {}, arm="treatment"
+    )
+    assert model.handle_request(request).status_code == 503
+    # Without FaultTransport the SDK's retry is the same model invocation.
+    request.headers["x-stainless-retry-count"] = "1"
+    assert model.handle_request(request).status_code == 503
+    request.headers["x-stainless-retry-count"] = "0"
+    response = model.handle_request(request)
+    assert response.status_code == 200
+    call = (
+        response.json["output"][0]
+        if route == "responses"
+        else response.json["choices"][0]["message"]["tool_calls"][0]["function"]
+    )
+    assert call["name"] == "a"

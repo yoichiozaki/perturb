@@ -29,6 +29,7 @@ ADAPTERS = {
     "transport": set(),
     "pytest_plugin": {"pytest"},
     "scripted": set(),
+    "sync": set(),
 }
 
 

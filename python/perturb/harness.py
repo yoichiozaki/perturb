@@ -1378,7 +1378,20 @@ class Harness(Generic[E, A]):
                 if self._instrument is not None:
                     self._instrument(agent, wiring)
                 try:
-                    await self._send(agent, prompt)
+                    answer = self._send(agent, prompt)
+                    if not inspect.isawaitable(answer):
+                        raise HarnessError(
+                            "send must return an awaitable; wrap a synchronous one "
+                            "in perturb.adapters.sync.send"
+                        )
+                    if _unfinished(await answer):
+                        raise HarnessError(
+                            "send returned an awaitable or a generator, so the "
+                            "request never ran; await or consume it within send"
+                        )
+                except HarnessError:
+                    # The host's defect, not the agent's behavior.
+                    raise
                 except Exception as error:
                     # A fault the agent did not handle fails the arm as
                     # unhandled, however a framework wrapped it.
@@ -1480,7 +1493,9 @@ def attach(
     :func:`perturb.adapters.transport.wire_model` and plain tool functions with
     :func:`perturb.adapters.tools.wire_tools`, unless a framework adapter's
     ``instrument`` wires them. ``send(agent, prompt)`` runs
-    one request. ``commits`` gives each tool that writes a probe that reads the
+    one request on the event loop and returns an awaitable; wrap a synchronous one
+    in :func:`perturb.adapters.sync.send` to run it in a worker thread.
+    ``commits`` gives each tool that writes a probe that reads the
     version of the system of record; ``reads`` names tools that only read;
     ``stale`` gives a read the stale answer it returns under a ``replace``
     fault. Every other tool is an opaque call. An environment may be a context
@@ -1512,6 +1527,17 @@ def attach(
 
 async def _value(value: object) -> Any:
     return await value if inspect.isawaitable(value) else value
+
+
+def _unfinished(result: object) -> bool:
+    """Whether a function returned before its work ran."""
+    if inspect.iscoroutine(result):
+        result.close()  # Never awaited, by design.
+    return (
+        inspect.isawaitable(result)
+        or inspect.isgenerator(result)
+        or inspect.isasyncgen(result)
+    )
 
 
 def _goal(rule: Rule) -> Callable[[Observation], bool | None]:
