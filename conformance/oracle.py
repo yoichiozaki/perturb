@@ -1033,9 +1033,11 @@ class _Arm:
             )
         return out
 
-    def run(self) -> dict[str, Any]:
+    def run(self, *, stopped: bool = False) -> dict[str, Any]:
         metrics: dict[str, int] = {}
         try:
+            if stopped:
+                raise Stop
             for _ in self.block(self.script["steps"], None):
                 raise AssertionError("Only a member waits for its turn")
             if self.tasks:
@@ -1170,19 +1172,36 @@ class Oracle:
         self.mutant = mutant
         self.tags: set[str] = set()
 
-    def run(self, script: dict[str, Any]) -> dict[str, Any]:
+    def rows(
+        self,
+        script: dict[str, Any],
+        *,
+        controls_only: bool = False,
+        second: dict[str, Any] | None = None,
+        stopped: bool = False,
+    ) -> list[dict[str, Any]]:
+        """A search runs only controls for its baseline and can vary trial two."""
         validate(script)
+        if second is not None:
+            validate(second)
         rows: list[dict[str, Any]] = []
         for trial in range(1, self.definition.trials + 1):
-            for treatment in (False, True):
-                row = _Arm(self, script, trial, treatment).run()
+            workload = second if trial == 2 and second is not None else script
+            for treatment in (False,) if controls_only else (False, True):
+                row = _Arm(self, workload, trial, treatment).run(stopped=stopped)
                 rows.append(row)
                 if row["outcome"] in ("Aborted", "Infrastructure Error"):
-                    return {"verdict": self.verdict(rows), "results": rows}
+                    return rows
                 if not treatment and row["outcome"] != "Passed":
                     self.tags.add("R-OUT-8")
                     if self.mutant != "R-OUT-8":
                         break
+        return rows
+
+    def run(
+        self, script: dict[str, Any], *, second: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        rows = self.rows(script, second=second)
         return {"verdict": self.verdict(rows), "results": rows}
 
     def verdict(self, rows: list[dict[str, Any]]) -> str:

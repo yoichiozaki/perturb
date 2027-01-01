@@ -171,12 +171,268 @@ SHARED = [
     ),
 ]
 
+# One control per R-SEARCH rule, in number order, in each native search (#94).
+SEARCH_PYTHON = [
+    (
+        "exploration.py",
+        'if "Failed" in control_outcomes',
+        'if "Failed" in control_outcomes and "Passed" in control_outcomes',
+    ),
+    (
+        "exploration.py",
+        "min(ordinals[key]) if len(ordinals[key]) == 1 else 0,",
+        "max(ordinals[key]),",
+    ),
+    (
+        "exploration.py",
+        'and (timed or injections[-1].name != "delay")',
+        'and (not timed or injections[-1].name != "delay")',
+    ),
+    (
+        "exploration.py",
+        'return site.capability == "write" and site.committed',
+        'return site.capability == "write" and (self.kind == "response_loss" or site.committed)',
+    ),
+    ("exploration.py", "calls=self.calls,", "calls=1 if self.calls else None,"),
+    ("exploration.py", "and len(faults) < depth", "and len(faults) + 1 < depth"),
+    (
+        "exploration.py",
+        "if prefix and effect.lone(site, self._alone):",
+        "if len(prefix) > 1 and effect.lone(site, self._alone):",
+    ),
+    (
+        "exploration.py",
+        "if effect.lasts:",
+        'if effect.lasts and effect.kind == "fail":',
+    ),
+    (
+        "exploration.py",
+        "sum(_missed(row, size) for row in treated)",
+        'sum(_missed(row, size) and row.outcome == "Failed" for row in treated)',
+    ),
+    (
+        "exploration.py",
+        "return _failed(row, size, blockers)",
+        "return row.trial == 1 or _failed(row, size, blockers)",
+    ),
+    (
+        "exploration.py",
+        "for rule, exposure in _shown_exposures(row).items():",
+        'for rule, exposure in ((e.rule, e.exposure) for e in row.events if e.kind == "inject"):',
+    ),
+    (
+        "exploration.py",
+        "self.examined += 1",
+        "self.examined += int(not effect.offered)",
+    ),
+    (
+        "exploration.py",
+        "if self.cut:\n            return self.cut",
+        'if self.cut:\n            return "budget" if over and pending else self.cut',
+    ),
+    (
+        "exploration.py",
+        'if "violation" in verdicts:',
+        'if self.complete and "violation" in verdicts:',
+    ),
+    (
+        "exploration.py",
+        "work = _resume.work",
+        "work = _resume.work if _resume.budget == budget else None",
+    ),
+    (
+        "exploration.py",
+        "sum(c.exposed > 0 for c in candidates)",
+        "sum(c.exposed for c in candidates)",
+    ),
+    ("exploration.py", "if used + added > RECORD_LIMIT:", "if used > RECORD_LIMIT:"),
+]
+
+SEARCH_DOTNET = [
+    (
+        "Exploration.cs",
+        'controls.Any(a => a.Row.Outcome == "Failed") ? "violation"',
+        'controls.Any(a => a.Row.Outcome == "Failed") ? "incomplete"',
+    ),
+    (
+        "Exploration.cs",
+        "ordinals[key].Count == 1 ? ordinals[key].Single() : 0",
+        "ordinals[key].Max()",
+    ),
+    (
+        "Exploration.cs",
+        '(timed || injection.Name != "delay")',
+        '(!timed || injection.Name != "delay")',
+    ),
+    (
+        "Exploration.cs",
+        "site.Capability == OperationKind.Write && site.Committed",
+        'site.Capability == OperationKind.Write && (Kind == "response_loss" || site.Committed)',
+    ),
+    ("Exploration.cs", "{ Calls = Calls };", "{ Calls = Calls.HasValue ? 1 : null };"),
+    (
+        "Exploration.cs",
+        "candidate.Faults.Count < depth",
+        "candidate.Faults.Count + 1 < depth",
+    ),
+    (
+        "Exploration.cs",
+        "if (prefix.Length > 0 && effect.Lone(site, alone))",
+        "if (prefix.Length > 1 && effect.Lone(site, alone))",
+    ),
+    (
+        "Exploration.cs",
+        "if (effect.Lasts)",
+        'if (effect.Lasts && effect.Kind == "fail")',
+    ),
+    (
+        "Exploration.cs",
+        "treated.Count(r => Missed(r, faults.Length))",
+        'treated.Count(r => Missed(r, faults.Length) && r.Outcome == "Failed")',
+    ),
+    (
+        "Exploration.cs",
+        '"violation" => FailedTreatment(r, size, blockers),',
+        '"violation" => r.Trial == 1 || FailedTreatment(r, size, blockers),',
+    ),
+    (
+        "Exploration.cs",
+        "foreach (var (rule, exposure) in ShownExposures(row))",
+        'foreach (var (rule, exposure) in row.Events.Where(e => e.Kind == "inject").Select(e => (e.Rule, e.Exposure)))',
+    ),
+    (
+        "Exploration.cs",
+        "Examined++;",
+        "if (!current.Current.Effect.Offered) Examined++;",
+    ),
+    (
+        "Exploration.cs",
+        "return Cut ?? (pending == 0",
+        'return over && pending > 0 ? "budget" : Cut ?? (pending == 0',
+    ),
+    (
+        "Exploration.cs",
+        ': Candidates.Any(c => c.Verdict == "violation") ? "violation"',
+        ': Complete && Candidates.Any(c => c.Verdict == "violation") ? "violation"',
+    ),
+    (
+        "Exploration.cs",
+        "work ??= resume.Work;",
+        "if (resume.Budget == budget) work ??= resume.Work;",
+    ),
+    (
+        "Exploration.cs",
+        "candidates.Count(c => c.Exposed > 0)",
+        "candidates.Sum(c => c.Exposed)",
+    ),
+    ("Exploration.cs", "if (used + added > limit)", "if (used > limit)"),
+]
+
+SEARCH_TYPESCRIPT = [
+    (
+        "exploration.ts",
+        'control = outcomes.has("Failed")\n      ? "violation"',
+        'control = outcomes.has("Failed")\n      ? "incomplete"',
+    ),
+    (
+        "exploration.ts",
+        "entry.ordinals.size === 1 ? (entry.ordinals.values().next().value as number) : 0,",
+        "Math.max(...entry.ordinals),",
+    ),
+    (
+        "exploration.ts",
+        '(timed || final.name !== "delay")',
+        '(!timed || final.name !== "delay")',
+    ),
+    (
+        "exploration.ts",
+        'site.capability === "write" && site.committed',
+        'site.capability === "write" && (this.kind === "response_loss" || site.committed)',
+    ),
+    (
+        "exploration.ts",
+        "    f.until,\n    f.calls,\n",
+        "    f.until,\n    f.calls === null ? null : 1,\n",
+    ),
+    ("exploration.ts", "faults.length < depth &&", "faults.length + 1 < depth &&"),
+    (
+        "exploration.ts",
+        "if (prefix.length > 0 && e.lone(site, this.alone))",
+        "if (prefix.length > 1 && e.lone(site, this.alone))",
+    ),
+    (
+        "exploration.ts",
+        "if (e.lasts) covered.add(",
+        'if (e.lasts && e.kind === "fail") covered.add(',
+    ),
+    (
+        "exploration.ts",
+        "treated.filter((row) => missed(row, size)).length",
+        'treated.filter((row) => missed(row, size) && row.outcome === "Failed").length',
+    ),
+    (
+        "exploration.ts",
+        'verdict === "violation" ? failed(row, size, blockers)',
+        'verdict === "violation" ? row.trial === 1 || failed(row, size, blockers)',
+    ),
+    (
+        "exploration.ts",
+        "for (const [rule, exposure] of shownExposures(row))",
+        'for (const [rule, exposure] of row.events.filter((e) => e.kind === "inject").map((e) => [e.rule, e.exposure as string] as const))',
+    ),
+    (
+        "exploration.ts",
+        "this.examined += 1;",
+        "if (!step.value[2].offered) this.examined += 1;",
+    ),
+    (
+        "exploration.ts",
+        "return this.cut ?? (pending === 0",
+        'return over && pending > 0 ? "budget" : this.cut ?? (pending === 0',
+    ),
+    (
+        "exploration.ts",
+        'if (verdicts.has("violation")) return "violation";',
+        'if (this.complete && verdicts.has("violation")) return "violation";',
+    ),
+    (
+        "exploration.ts",
+        "(options.resume?.work ?? null)",
+        "(options.resume?.budget === budget ? options.resume.work : null)",
+    ),
+    (
+        "exploration.ts",
+        "candidates.filter((c) => c.exposed > 0).length,",
+        "candidates.reduce((n, c) => n + c.exposed, 0),",
+    ),
+    (
+        "exploration.ts",
+        "if (used + size > SEARCH_LIMIT.bytes) {\n          sized = true;",
+        "if (used > SEARCH_LIMIT.bytes) {\n          sized = true;",
+    ),
+]
+
+
+def _search_edits(number):
+    roots = ("python/perturb", "dotnet/Perturb", "typescript/src")
+    changes = (SEARCH_PYTHON, SEARCH_DOTNET, SEARCH_TYPESCRIPT)
+    return [
+        (f"{root}/{file}", old, new)
+        for root, (file, old, new) in zip(
+            roots, (controls[number - 1] for controls in changes), strict=True
+        )
+    ]
+
+
 # One wrong rule in all three SDKs at once (#94): the numbered rule it breaks, the
-# case of conformance/oracle.json that must catch it in each SDK, and the edit of
+# case of oracle.json or search-oracle.json that must catch it, and the edit of
 # each engine. `--common-mode` applies every entry together. compare.py must stay
 # green, so an entry is a mistake that no experiment and no forged record of its
 # own shows.
 COMMON_MODE = [
+    ("R-SEARCH-10", "search/later-finding", _search_edits(10)),
+    ("R-SEARCH-12", "search/registered-work", _search_edits(12)),
+    ("R-SEARCH-15", "search/resume-inherit", _search_edits(15)),
     (
         "R-CUSTOM-6",
         "custom-unchanged/c1/v3",
@@ -357,6 +613,7 @@ ORACLE = "|".join(
         "ProfileTests",
         "StatisticsTests",
         "ScriptTests",
+        "SearchOracleTests",
         "A2AWireTests",
         "McpWireTests",
         "McpToolsTests",
@@ -3688,6 +3945,7 @@ def check():
         ),
         *(python for _, python, _ in SHARED),
         *DISTILL_PYTHON,
+        *SEARCH_PYTHON,
     ]
     tests = [
         str(ROOT / "python/tests" / f"test_{name}.py")
@@ -3708,6 +3966,7 @@ def check():
             "profiles",
             "statistics",
             "oracle",
+            "search_oracle",
             "harness",
             "compare_search",
             "registered",
@@ -9390,6 +9649,7 @@ def check_dotnet():
             "observations.Insert(0, new(cell.Task",
         ),
         *DISTILL_DOTNET,
+        *SEARCH_DOTNET,
         # The canonical v3 bytes (#95, ADR 0080), as check() breaks them.
         (
             "CanonicalJson.cs",
@@ -15366,6 +15626,7 @@ TYPESCRIPT = [
     ("report.ts", 'if (output !== "campaign" && ', "if (false && "),
     ("report.ts", '    ["changes.xml", "changes.xml", "any"],\n', ""),
     *DISTILL_TYPESCRIPT,
+    *SEARCH_TYPESCRIPT,
     *HARNESS_TYPESCRIPT,
     # The canonical v3 bytes (#95, ADR 0080), as check() breaks them.
     (
@@ -15456,7 +15717,14 @@ def check_typescript():
             "unchanged",
         ),
         "envelope.ts": ("envelope", "reconciled"),
-        "exploration.ts": ("explore", "compare-search", "budgets", "late", "redeliver"),
+        "exploration.ts": (
+            "search-oracle",
+            "explore",
+            "compare-search",
+            "budgets",
+            "late",
+            "redeliver",
+        ),
         "migration.ts": ("migration",),
         "model.ts": (
             "distill",
@@ -15762,6 +16030,7 @@ def check_common_mode():
                 "-p",
                 "no:cacheprovider",
                 "python/tests/test_oracle.py",
+                "python/tests/test_search_oracle.py",
             ],
             cwd=root,
             env=env,
@@ -15784,7 +16053,7 @@ def check_common_mode():
                 "-c",
                 "Release",
                 "--filter",
-                "FullyQualifiedName~ScriptTests",
+                "FullyQualifiedName~ScriptTests|FullyQualifiedName~SearchOracleTests",
             ],
             cwd=root,
             capture_output=True,
@@ -15803,6 +16072,7 @@ def check_common_mode():
                 "--test-timeout=60000",
                 "--test-reporter=dot",
                 "dist/test/oracle.test.js",
+                "dist/test/search-oracle.test.js",
             ],
             cwd=root / "typescript",
             capture_output=True,

@@ -1,6 +1,7 @@
 """Write the reference interpreter's answers to conformance/oracle.json (#32).
 
     python conformance/generate.py                 # rewrite the file
+    python conformance/generate.py --search        # rewrite search-oracle.json only
     python conformance/generate.py --check         # the file is current, and the
                                                    # three SDKs reproduce every case
     python conformance/generate.py --check --oracle-only
@@ -33,10 +34,13 @@ from pathlib import Path
 from typing import Any
 
 from oracle import RULES, V1, V3, Oracle, load, validate, walk
+from search_oracle import RULES as SEARCH_RULES
+from search_oracle import SearchOracle
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "conformance" / "scripts"
 OUT = ROOT / "conformance" / "oracle.json"
+SEARCH_OUT = ROOT / "conformance" / "search-oracle.json"
 SWEPT = ROOT / "artifacts" / "oracle-sweep.json"
 SWEEP_SEED = 32
 SWEPT_FORGERIES = 100
@@ -993,14 +997,327 @@ def render(cases: list[dict[str, Any]]) -> str:
     )
 
 
-def coverage(cases: list[dict[str, Any]]) -> list[str]:
+def coverage(cases: list[dict[str, Any]], rules: dict[str, str] = RULES) -> list[str]:
     problems = []
-    for rule in RULES:
+    for rule in rules:
         if not any(rule in c["accepts"] for c in cases):
             problems.append(f"{rule} has no accepting vector")
         if not any(rule in c["rejects"] for c in cases):
             problems.append(f"{rule} has no rejecting vector")
     return problems
+
+
+def search_inputs() -> list[dict[str, Any]]:
+    cases = []
+
+    def add(name, script, plan, *, second=None, resume=None, **options):
+        cases.append(
+            {
+                "name": f"search/{name}",
+                "script": script,
+                "definition": plan,
+                "options": options,
+                **({"second": second} if second else {}),
+                **({"resume": f"search/{resume}"} if resume else {}),
+            }
+        )
+
+    def design(target, faults, checks=None, **kwargs):
+        return definition(
+            "search",
+            target,
+            V3,
+            faults,
+            checks or [{"kind": "require", "event": "done"}],
+            **kwargs,
+        )
+
+    refund = load(ROOT / "experiments" / "explore" / "refund-gate.json")
+    broken, fixed = "refund-broken", "refund-fixed"
+    for variant in ("broken", "fixed"):
+        add(variant, f"refund-{variant}", refund, variant=variant)
+    add("before-loss", broken, refund, depth=1, work=6)
+    add("finding-at-cut", broken, refund, depth=1, work=7, parallel=4)
+    add("exact-work", fixed, refund, depth=1, work=8)
+    add("budget", fixed, refund, budget=2)
+    add("work-in-drain", fixed, refund, depth=1, budget=1, work=5)
+    add("resume-inherit", fixed, refund, depth=1, resume="work-in-drain")
+    add("resume-continue", fixed, refund, depth=1, work=8, resume="work-in-drain")
+    add(
+        "resume-complete",
+        fixed,
+        refund,
+        depth=1,
+        budget=64,
+        work=12,
+        resume="exact-work",
+    )
+    add("stop-in-drain", fixed, refund, depth=1, budget=1, stopPoll=3)
+    add("stopped", broken, refund, depth=1, stop=4)
+    add("size", fixed, refund, depth=1, limit=2048)
+    add("resume-size", fixed, refund, limit=2048, resume="budget")
+    capped = {**refund, "max_calls": 1}
+    add("aborted-control", broken, capped)
+    add("initial-stop", broken, refund, stop=0, work=6)
+    add("resume-control", broken, refund, resume="initial-stop")
+    for name, metric in (("failed-control", "refunds"), ("missing-control", "absent")):
+        check = {"kind": "max", "metric": metric, "limit": 0}
+        add(name, fixed, {**refund, "trials": 2, "checks": [check]})
+
+    # Trial two uses another existing script, in both arms. The scripts share
+    # the registered operation map, not their state.
+    add("later-finding", fixed, {**refund, "trials": 2}, second=broken, depth=1)
+    retries = {**refund, "trials": 2, "faults": [_f("fail", "issue_refund", limit=2)]}
+    add(
+        "varied-retry",
+        broken,
+        retries,
+        second=fixed,
+        budget=3,
+    )
+    add(
+        "resume-extension",
+        broken,
+        retries,
+        second=fixed,
+        budget=5,
+        resume="varied-retry",
+    )
+    errors = [{"kind": "max", "metric": "errors", "limit": 1}]
+    add(
+        "varied-control",
+        "steps",
+        design("steps", [_f("fail", "fetch")], errors, trials=2),
+        second="custom-unchanged",
+        depth=1,
+    )
+    add(
+        "controls-only",
+        "defects",
+        design(
+            "defects",
+            [_f("replace", "fetch", value="bad")],
+            [{"kind": "require", "event": "end"}],
+            trials=2,
+        ),
+        budget=3,
+    )
+    add(
+        "commit-intersection",
+        "contend",
+        design("contend", [_f("response_loss", "post")], trials=2),
+        second="deferred",
+        depth=1,
+    )
+
+    add(
+        "in-flight-superset",
+        "unhandled",
+        design(
+            "unhandled",
+            [_f("timeout", "post", limit=2)],
+            [{"kind": "require", "event": "end"}],
+        ),
+        parallel=4,
+        depth=1,
+    )
+    add(
+        "pruned-pair",
+        "defects",
+        design(
+            "defects",
+            [_f("fail", "fetch")],
+            [{"kind": "min", "metric": "posted", "limit": 1}],
+        ),
+    )
+    add(
+        "lasting-exposure",
+        "deferred",
+        design("deferred", [_f("fail", "post", limit=2)]),
+        depth=1,
+    )
+    add(
+        "alone",
+        "pair",
+        design("pair", [_f("defer", "post")]),
+        alone=["audit"],
+        budget=1,
+    )
+    add(
+        "no-extension",
+        "deferred",
+        design("deferred", [_f("fail", "post")]),
+        alone=["post", "post"],
+        budget=1,
+    )
+    add(
+        "same-delay",
+        "custom-unchanged",
+        design(
+            "custom-unchanged",
+            [_f("delay", "fetch"), _f("replace", "fetch", value="same")],
+            domains={"clock": ["fetch"]},
+        ),
+    )
+    add(
+        "depth-three",
+        "defects",
+        design(
+            "defects",
+            [_f("delay", "fetch"), _f("replace", "fetch", value="ok")],
+            [{"kind": "require", "event": "end"}],
+            domains={"clock": ["fetch"]},
+        ),
+        depth=3,
+    )
+    custom = design("custom-continue", [_f("throttle", "work"), _f("rewrite", "work")])
+    add("same-custom", "custom-continue", custom)
+    add("registered-work", "custom-continue", custom, work=5)
+    add(
+        "unknown",
+        "custom-unreported",
+        design("custom-unreported", [_f("silent", "work")]),
+    )
+    faults, checks, settings = CURATED["fact-gather"][0]
+    add(
+        "facts",
+        "fact-gather",
+        design("fact-gather", faults, checks, **settings),
+        budget=1,
+    )
+
+    # The late, redelivery and outage placements occur in the drain: the run
+    # oracle does not model these effects and will refuse to execute them.
+    waits = [_f("late", "issue_refund", invocation=n, calls=n) for n in (1, 2)]
+    add("late-identity", fixed, {**refund, "faults": waits}, depth=1, budget=1)
+    add(
+        "domain-drain",
+        fixed,
+        {
+            **refund,
+            "domains": {"backend": ["lookup", "issue_refund"]},
+            "faults": [
+                _f("redeliver", "issue_refund"),
+                {"kind": "outage", "domain": "backend"},
+            ],
+        },
+        depth=1,
+        budget=1,
+    )
+    repeated = [_f("delay", "send", invocation=n) for n in range(1, 17)]
+    add("stop-page", "steps", design("steps", repeated, errors), stop=3)
+    add(
+        "filters",
+        "steps",
+        design(
+            "steps",
+            [
+                _f(
+                    "delay", "send", agent="mailer", invocation=2, chance=0, after="end"
+                ),
+                _f("delay", "send", agent="mailer"),
+            ],
+            errors,
+        ),
+        work=10,
+    )
+
+    rng = Lcg(94)
+    for n, script in enumerate(
+        (
+            broken,
+            fixed,
+            "deferred",
+            "contend",
+            "pair",
+            "race",
+            "steps",
+            "unhandled",
+            "custom-unchanged",
+            "defects",
+            "custom-continue",
+            "custom-fail",
+        ),
+        1,
+    ):
+        vocab = vocabulary(load(SCRIPTS / f"{script}.json"))
+        fault = sample_fault(rng, vocab)
+        check = {
+            "kind": "max",
+            "metric": rng.pick(vocab["metrics"]),
+            "limit": 1 + rng.below(3),
+        }
+        plan = design(
+            script, [fault], [check], trials=1 + rng.below(2), seed=rng.below(1000001)
+        )
+        alone = [rng.pick(sorted(vocab["operations"]))] if rng.chance(40) else []
+        add(
+            f"sample-{n}",
+            script,
+            plan,
+            depth=1 + rng.below(3),
+            budget=1 + rng.below(5),
+            work=4 + rng.below(20),
+            alone=alone,
+        )
+    return cases
+
+
+def search_cases() -> list[dict[str, Any]]:
+    cases = search_inputs()
+    saved: dict[str, SearchOracle] = {}
+    smallest: dict[str, tuple[int, dict, dict]] = {}
+    for case in cases:
+        script = load(SCRIPTS / f"{case['script']}.json")
+        options = dict(case["options"])
+        if "second" in case:
+            options["second"] = load(SCRIPTS / f"{case['second']}.json")
+        if "resume" in case:
+            options["resume"] = saved[case["resume"]]
+        oracle = saved[case["name"]] = SearchOracle(case["definition"])
+        case["expected"] = oracle.explore(script, **options)
+        if options.get("parallel", 1) == 1:
+            case["arms"] = oracle.arms
+        case["accepts"] = sorted(oracle.tags)
+        case["rejects"] = []
+        case["forgeries"] = {}
+        for rule in case["accepts"]:
+            other = SearchOracle(case["definition"], rule).explore(script, **options)
+            if other == case["expected"]:
+                continue
+            case["rejects"].append(rule)
+            # No record shows a prior search or the unrecorded candidate's
+            # size. Keep the smallest refutable record of each other mutant.
+            if rule not in ("R-SEARCH-15", "R-SEARCH-17"):
+                size = len(json.dumps(other))
+                if rule not in smallest or size < smallest[rule][0]:
+                    smallest[rule] = size, case, other
+    for rule, (_, case, other) in smallest.items():
+        case["forgeries"][rule] = other
+    return cases
+
+
+def searches(check: bool) -> int:
+    cases = search_cases()
+    for problem in coverage(cases, SEARCH_RULES):
+        print(problem)
+        return 1
+    lines = ",\n".join(json.dumps(case, separators=(",", ":")) for case in cases)
+    text = (
+        '{\n"description":"Generated by conformance/generate.py --search from '
+        'search_oracle.py and scripts; see scripts/README.md. Do not edit.",\n'
+        f'"cases":[\n{lines}\n]\n}}\n'
+    )
+    if not check:
+        SEARCH_OUT.write_text(text, encoding="utf-8", newline="\n")
+    elif SEARCH_OUT.read_bytes() != text.encode():
+        print(
+            "conformance/search-oracle.json is stale: run python conformance/generate.py --search"
+        )
+        return 1
+    forged = sum(len(c["forgeries"]) for c in cases)
+    print(f"conformance/search-oracle.json: {len(cases)} searches, {forged} forgeries")
+    return 0
 
 
 def sweep(count: int) -> list[dict[str, Any]]:
@@ -1042,6 +1359,7 @@ def suites(path: Path) -> list[tuple[list[str], dict[str, str]]]:
     """The three SDKs' tests against the cases in ``path``. The TypeScript suite
     runs from the build that qualify.py's checks gates made."""
     env = {**os.environ, "PERTURB_ORACLE": str(path)}
+    searches = path == OUT
     return [
         (
             [
@@ -1052,6 +1370,7 @@ def suites(path: Path) -> list[tuple[list[str], dict[str, str]]]:
                 "-p",
                 "no:cacheprovider",
                 "python/tests/test_oracle.py",
+                *(["python/tests/test_search_oracle.py"] if searches else []),
             ],
             env,
         ),
@@ -1063,7 +1382,8 @@ def suites(path: Path) -> list[tuple[list[str], dict[str, str]]]:
                 "-c",
                 "Release",
                 "--filter",
-                "FullyQualifiedName~ScriptTests",
+                "FullyQualifiedName~ScriptTests"
+                + ("|FullyQualifiedName~SearchOracleTests" if searches else ""),
             ],
             env,
         ),
@@ -1075,6 +1395,7 @@ def suites(path: Path) -> list[tuple[list[str], dict[str, str]]]:
                 "--test-timeout=60000",
                 "--test-reporter=dot",
                 "typescript/dist/test/oracle.test.js",
+                *(["typescript/dist/test/search-oracle.test.js"] if searches else []),
             ],
             env,
         ),
@@ -1100,6 +1421,8 @@ def run_suites(path: Path) -> int:
 
 
 def main(argv: list[str]) -> int:
+    if "--search" in argv:
+        return searches("--check" in argv)
     if argv[:1] == ["--sweep"]:
         count = int(argv[1])
         if not 1 <= count <= 100000:
@@ -1128,6 +1451,8 @@ def main(argv: list[str]) -> int:
         return 1
     if OUT.read_text(encoding="utf-8") != text:
         print("conformance/oracle.json is stale: run python conformance/generate.py")
+        return 1
+    if searches(True):
         return 1
     print(
         f"The oracle reproduces conformance/oracle.json: {len(cases)} cases", flush=True

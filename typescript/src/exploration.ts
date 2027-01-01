@@ -922,6 +922,7 @@ function faultKey(f: Fault): string {
     f.value,
     f.domain,
     f.until,
+    f.calls,
   ]);
 }
 

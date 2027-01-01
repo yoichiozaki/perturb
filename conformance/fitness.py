@@ -756,7 +756,7 @@ def typescript_contract():
 
 def numbered_rules(contract: str, oracle: list[str], cases: list[dict]) -> list[str]:
     """Every numbered rule of the contract is the oracle's, and the generated
-    vectors (conformance/oracle.json) accept and reject each one (#32)."""
+    run and search vectors accept and reject each one (#32, #94)."""
     defined = re.findall(r"^- \*\*(R-[A-Z]+-\d+)\.\*\*", contract, re.MULTILINE)
     problems = [
         f"{r} is defined twice" for r in sorted(set(defined)) if defined.count(r) > 1
@@ -815,7 +815,7 @@ def check_reader_rules():
     ]
 
 
-def foreign_imports(source: str) -> list[str]:
+def foreign_imports(source: str, *, generator: bool = False) -> list[str]:
     """Modules outside the standard library that the reference interpreter or
     its generator imports; an SDK among them would make the reference agree
     with the SDK by construction (#32)."""
@@ -826,29 +826,40 @@ def foreign_imports(source: str) -> list[str]:
         elif isinstance(node, ast.ImportFrom) and not node.level:
             names.append(node.module or "")
     allowed = {*sys.stdlib_module_names, "__future__", "oracle"}
+    if generator:
+        allowed.add("search_oracle")
     return [name for name in names if name.split(".")[0] not in allowed]
 
 
 def check_numbered_rules():
     sys.path.insert(0, str(ROOT / "conformance"))
     from oracle import RULES
+    from search_oracle import RULES as SEARCH_RULES
 
-    for name in ("oracle.py", "generate.py"):
+    for name in ("oracle.py", "search_oracle.py", "generate.py"):
         source = (ROOT / "conformance" / name).read_text(encoding="utf-8")
-        assert not foreign_imports(source), (name, foreign_imports(source))
+        foreign = foreign_imports(source, generator=name == "generate.py")
+        assert not foreign, (name, foreign)
     assert foreign_imports("import json\nfrom perturb.engine import _Schedule") == [
         "perturb.engine"
     ]
     contract = (ROOT / "spec/contract.md").read_text(encoding="utf-8")
-    cases = json.loads((ROOT / "conformance/oracle.json").read_bytes())["cases"]
-    problems = numbered_rules(contract, list(RULES), cases)
+    cases = [
+        case
+        for file in ("oracle.json", "search-oracle.json")
+        for case in json.loads((ROOT / "conformance" / file).read_bytes())["cases"]
+    ]
+    rules = [*RULES, *SEARCH_RULES]
+    problems = numbered_rules(contract, rules, cases)
     assert not problems, problems
     # Negative control: the gate notices a rule whose rejecting vectors are gone.
-    rule = next(iter(RULES))
-    stripped = [{**c, "rejects": [r for r in c["rejects"] if r != rule]} for c in cases]
-    assert numbered_rules(contract, list(RULES), stripped) == [
-        f"{rule} has no rejecting vector"
-    ]
+    for rule in (next(iter(RULES)), next(iter(SEARCH_RULES))):
+        stripped = [
+            {**c, "rejects": [r for r in c["rejects"] if r != rule]} for c in cases
+        ]
+        assert numbered_rules(contract, rules, stripped) == [
+            f"{rule} has no rejecting vector"
+        ]
 
 
 NUMBERS = (

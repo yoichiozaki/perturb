@@ -28,6 +28,12 @@ examined, not just the candidates. After a work cut or interrupted drain,
 the boundary counts only the examined prefix. Do not infer completeness
 from `eligible == attempted` ([ADR 0086](adr/0086-search-halt-and-work-budget.md)).
 
+TypeScript now includes `calls` in the identity of a `late` fault, as Python
+and C# already did ([ADR 0090](adr/0090-reference-rules-search.md)). Rerun
+old TypeScript searches if different `calls` values can be placed at the
+same write. Their candidates or omission counts may differ even at a cut,
+so the old record may no longer verify. No API or file shape changed.
+
 ## Version policy
 
 The `perturb-agents` wheel and the `Perturb`, `Perturb.Cli` and `Perturb.Extensions.AI` NuGet packages share one version and follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). From 1.0.0:

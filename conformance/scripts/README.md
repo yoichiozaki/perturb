@@ -60,3 +60,33 @@ For example, `["inject", "replace", "agent", 2, 1, true, "applied"]` is rule 2's
 Each fact is a list: `role`, `subject`, `value`, `revision`, `actor`, `unit`, `source`, `complete`, `anchor` and `call`. Each decision is a list: `passed`, null when it is unknown, then `reason`, `fact` and `reference`. There is one decision for each `count`, `permits` and `reconciled` check, in check order.
 
 For example, `["hold", 2, 0, 0, 1, 0, 0, true, 1, 0]` is a complete `hold` of subject 2 by actor 1, reported after one event and outside every operation. `[false, "excess", 9, 2]` is a failed `count`: fact 9 took its group above `max`, and fact 2 is that group's first.
+
+## Search vectors
+
+[`search-oracle.json`](../search-oracle.json) uses the same scripts with the
+[search interpreter](../search_oracle.py) and the native SDKs. Generate this
+file alone with `python conformance/generate.py --search`. `--check` without
+`--search` checks both files.
+
+- `name`, `definition` and `script` identify a search. The definition names
+  the registered target, so two scripts can implement the broken and fixed
+  variants of the same target. `second`, when present, selects another
+  script in trial two of the baseline and of every candidate, in both arms.
+  It uses the first script's registrations. Every arm has fresh state.
+  Cases with custom handlers use one script and run serially. The parallel
+  cases create a separate script interpreter for each arm.
+- `options` supplies `variant`, `depth`, `budget`, `work`, `alone` and
+  `parallel` when not using their defaults. `stop` asks the host to stop
+  after that many commitments, 0 before control. With budget one, `stopPoll`
+  stops on that poll after the first commitment, counting the poll on entry
+  to the drain as one. `limit` lowers the search's byte bound for the test.
+  `resume` names a previous case whose `expected` record the reader verifies
+  before continuing. Neither `parallel` nor `resume` is a recorded field.
+- `expected` is the decoded `explore.json`, with full rows and only the
+  environment-specific `perturb.*` entries left out of `manifest`. The
+  test host's `workload` entry names the first script. `arms`, for serial
+  searches, counts actual script invocations, excluding those of a saved
+  search. A stopped control that never started the script does not count.
+- `accepts`, `rejects` and `forgeries` have the meanings above for the
+  search rules. Each forgery is a whole search document. A test verifies
+  the unedited document as a positive control before demanding refusal.
