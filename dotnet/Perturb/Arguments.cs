@@ -49,6 +49,8 @@ namespace Perturb.Cli
         /// <summary>The scaffold <c>init --agent</c> writes.</summary>
         public string? Agent { get; init; }
 
+        public string? Model { get; init; }
+
         /// <summary>Whether <c>--sarif</c> asked for a SARIF log located at <see cref="Path"/>.</summary>
         public bool Sarif { get; init; }
 
@@ -76,6 +78,7 @@ namespace Perturb.Cli
             ["init"] = ["--agent"],
             ["validate"] = [],
             ["replay"] = [],
+            ["distill"] = ["--trial", "--out", "--model"],
             ["verify-search"] = [],
             ["report"] = ["--out", "--sarif"],
             ["compare"] = ["--out", "--sarif"],
@@ -100,7 +103,7 @@ namespace Perturb.Cli
         internal static readonly string[] Agents = ["plain", "extensions-ai"];
 
         private static readonly string[] IntegerOptions = ["--seed", "--depth", "--budget", "--bound", "--confidence",
-            "--minutes"];
+            "--minutes", "--trial"];
 
         // A negative number, which argparse reads as a value rather than an option (Python 3.11 to 3.13).
         [GeneratedRegex(@"\A(?:-[0-9]+|-[0-9]*\.[0-9]+)\z", RegexOptions.CultureInvariant)]
@@ -240,6 +243,7 @@ namespace Perturb.Cli
                 var all = groups.SelectMany(Strip).ToList();
                 // argparse names the missing positional arguments, then the required options, in one message.
                 string[] missing = [.. names[Math.Min(all.Count, names.Length)..],
+                    .. command == "distill" ? new[] { "--trial", "--out" }.Where(n => !values.ContainsKey(n)) : [],
                     .. known.Contains("--baseline") && !values.ContainsKey("--baseline") ? ["--baseline"] : Array.Empty<string>()];
                 if (missing.Length > 0)
                     throw new UsageException($"the following arguments are required: {string.Join(", ", missing)}");
@@ -254,6 +258,7 @@ namespace Perturb.Cli
                 Cases = cases,
                 Baseline = values.GetValueOrDefault("--baseline"),
                 Agent = values.GetValueOrDefault("--agent"),
+                Model = values.GetValueOrDefault("--model"),
                 Sarif = values.ContainsKey("--sarif"),
                 Check = values.ContainsKey("--check"),
             };

@@ -33,6 +33,7 @@ With `--sarif`, `run`, `report`, `compare`, `explore` and `compare-search` also 
 | `persisting` | note | a finding the earlier search had too |
 | `masked` | note | a finding the earlier search skipped as a superset of its findings |
 | `assurance` | warning, or note | independent treatments that cannot bound the failure rate; a note when the arms already show it |
+| `moved` | note | a finding matched to an earlier finding at shifted invocations |
 
 The results mirror the JUnit testcases that did not pass, so a violated check is an error and missing evidence a warning, as `<failure>` and `<error>` are in JUnit; an unresolved finding is a warning, though JUnit skips it and the comparison can still exit 0. The three command lines write the same bytes. On GitHub, upload the log after the step, even when it fails:
 
@@ -64,6 +65,18 @@ Outdated: experiments/refund.json (perturb.dev/v1)
 The Python, C# and TypeScript command lines read arguments by one grammar, argparse's, and write the same bytes ([ADR 0046](../adr/0046-one-command-line.md)). Options go before or after the paths, as `--seed 7` or `--seed=7`; `--` ends them. `-h` or `--help` after any command prints the usage and exits 0, and `perturb --version` prints the SDK's version. An integer option takes an optional minus sign and ASCII digits only, so `--seed +5` is a usage error. A value that starts with `-` is read as a value only when it is a negative number or holds a space, so write `--out=-x` for an output folder named `-x`. Unknown options and extra arguments are reported together, as `unrecognized arguments:`. `validate <folder>` checks the regular `*.json` files of the folder in the order of their names' code points.
 
 The files of a run, report, comparison or pool are the same bytes from each command line apart from the manifest, with the platform's line ends, and the JSON lines they print are the same. Written to a pipe or a file, each command line writes UTF-8, so a CI log reads alike on Windows, Linux and macOS.
+
+### Distil a recorded failure
+
+Distillation is unreleased and blocked by its offline reproduction criterion;
+see [ADR 0075](../adr/0075-distilled-trials.md).
+
+Run `perturb distill run.json --trial 3 --out distilled.json` to write a
+single-trial definition for an offline host. Add `--model NAME` if the
+recorded model operation has a different name. The command verifies the
+record first and refuses passing, unexposed, missed or undecided treatments.
+The host supplies synthetic tool arguments; neither the conversation nor its
+arguments or replies are copied from the original record.
 
 ## Output folders
 

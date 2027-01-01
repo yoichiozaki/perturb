@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Perturb comparison (comparison.json)",
+  "description": "The treatment failure-rate change between two records of one executable definition, or two pools of it, written by report --before, compare and pool --before. This schema states what the fields allow together; writers and the conformance suite hold what the contract states beyond it: difference = after's failure_rate - before's, newcombe95 is the Newcombe hybrid score interval built from the two Wilson intervals, the method follows the definition's sampling (exact for scripted, newcombe for independent) or, when it declares none, is exact when both sides have at most one distinct pattern, an improvement becomes insufficient when the definition declares its sampling and either side evaluated fewer treatments than planned, and registered is what the later record registered that the earlier did not and the reverse.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["before", "after", "difference", "newcombe95", "verdict", "method", "warnings", "paired"],
+  "properties": {
+    "before": {"$ref": "stats.schema.json"},
+    "after": {"$ref": "stats.schema.json"},
+    "difference": {"type": ["number", "null"], "minimum": -1, "maximum": 1, "description": "After's failure rate minus before's; null when a side evaluated no treatment."},
+    "newcombe95": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/interval"}], "description": "The Newcombe hybrid score interval of the difference with method newcombe, else null."},
+    "verdict": {"$ref": "#/$defs/verdict", "description": "regressed (exact: difference > 0; newcombe: lower end > 0), improved (difference < 0; upper end < 0), unchanged (exact, difference 0), no_detectable_change (newcombe, an interval that contains 0) or insufficient (a side evaluated nothing, or an improvement among fewer treatments than planned)."},
+    "method": {"enum": ["exact", "newcombe", null]},
+    "warnings": {
+      "enum": [
+        [],
+        ["stopped_early"],
+        ["attrition"],
+        ["repeated_seed"],
+        ["stopped_early", "attrition"],
+        ["stopped_early", "repeated_seed"],
+        ["attrition", "repeated_seed"],
+        ["stopped_early", "attrition", "repeated_seed"]
+      ],
+      "description": "In this order: stopped_early when a record holds an Aborted or Infrastructure Error arm, attrition when a side evaluated fewer treatments than planned, and repeated_seed when a pooled side repeats a seed modulo 10,000 while a fault has a chance below 10000."
+    },
+    "paired": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pairs", "both", "before_only", "after_only", "neither", "difference", "newcombe95", "mcnemar_p", "verdict"],
+      "description": "Each evaluable treatment paired with the evaluable treatment of the same seed and trial on the other side; with pools, the k-th record with a seed pairs with the k-th record with that seed. both + before_only + after_only + neither = pairs, difference = (after_only - before_only) / pairs, newcombe95 is Newcombe's (1998) method 10 interval for paired data and mcnemar_p the exact two-sided McNemar p-value.",
+      "properties": {
+        "pairs": {"$ref": "#/$defs/count"},
+        "both": {"$ref": "#/$defs/count", "description": "Failed on both sides."},
+        "before_only": {"$ref": "#/$defs/count"},
+        "after_only": {"$ref": "#/$defs/count"},
+        "neither": {"$ref": "#/$defs/count"},
+        "difference": {"type": ["number", "null"], "minimum": -1, "maximum": 1},
+        "newcombe95": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/interval"}]},
+        "mcnemar_p": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+        "verdict": {"$ref": "#/$defs/verdict"}
+      },
+      "allOf": [
+        {"$ref": "#/$defs/judged"},
+        {
+          "if": {"properties": {"pairs": {"const": 0}}},
+          "then": {"properties": {"both": {"const": 0}, "before_only": {"const": 0}, "after_only": {"const": 0}, "neither": {"const": 0}, "difference": {"const": null}, "newcombe95": {"const": null}, "mcnemar_p": {"const": null}, "verdict": {"const": "insufficient"}}},
+          "else": {"properties": {"difference": {"type": "number"}}}
+        }
+      ]
+    },
+    "registered": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["added", "removed"],
+      "description": "perturb.dev/v3alpha1 records only: what the later side registered that the earlier did not (added) and the reverse (removed), in ordinal order; a changed capability or phase is in both (ADR 0052). It never decides the verdict.",
+      "properties": {"added": {"$ref": "#/$defs/registrations"}, "removed": {"$ref": "#/$defs/registrations"}}
+    }
+  },
+  "allOf": [
+    {"$ref": "#/$defs/judged"},
+    {
+      "if": {"properties": {"method": {"const": null}}},
+      "then": {
+        "properties": {
+          "difference": {"const": null},
+          "newcombe95": {"const": null},
+          "verdict": {"const": "insufficient"},
+          "paired": {"properties": {"pairs": {"const": 0}}}
+        },
+        "anyOf": [
+          {"properties": {"before": {"properties": {"evaluated": {"const": 0}}}}},
+          {"properties": {"after": {"properties": {"evaluated": {"const": 0}}}}}
+        ]
+      },
+      "else": {
+        "properties": {
+          "difference": {"type": "number"},
+          "before": {"properties": {"evaluated": {"minimum": 1}}},
+          "after": {"properties": {"evaluated": {"minimum": 1}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"method": {"const": "exact"}}},
+      "then": {
+        "properties": {
+          "newcombe95": {"const": null},
+          "verdict": {"not": {"const": "no_detectable_change"}},
+          "paired": {"properties": {"newcombe95": {"const": null}, "mcnemar_p": {"const": null}, "verdict": {"not": {"const": "no_detectable_change"}}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"method": {"const": "newcombe"}}},
+      "then": {
+        "properties": {
+          "newcombe95": {"type": "array"},
+          "verdict": {"not": {"const": "unchanged"}},
+          "paired": {
+            "properties": {"verdict": {"not": {"const": "unchanged"}}},
+            "if": {"properties": {"pairs": {"const": 0}}},
+            "else": {"properties": {"newcombe95": {"type": "array"}, "mcnemar_p": {"type": "number"}}}
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "count": {"type": "integer", "minimum": 0, "maximum": 10000},
+    "verdict": {"enum": ["regressed", "improved", "unchanged", "no_detectable_change", "insufficient"]},
+    "interval": {
+      "type": "array",
+      "prefixItems": [
+        {"type": "number", "minimum": -1, "maximum": 1, "description": "The lower end."},
+        {"type": "number", "minimum": -1, "maximum": 1, "description": "The upper end, at least the lower one."}
+      ],
+      "minItems": 2,
+      "items": false
+    },
+    "judged": {
+      "description": "What a verdict says of the difference and its interval, for the comparison and for its pairs.",
+      "allOf": [
+        {
+          "if": {"properties": {"verdict": {"const": "regressed"}}},
+          "then": {"properties": {"difference": {"type": "number", "exclusiveMinimum": 0}, "newcombe95": {"prefixItems": [{"exclusiveMinimum": 0}]}}}
+        },
+        {
+          "if": {"properties": {"verdict": {"const": "improved"}}},
+          "then": {"properties": {"difference": {"type": "number", "exclusiveMaximum": 0}, "newcombe95": {"prefixItems": [true, {"exclusiveMaximum": 0}]}}}
+        },
+        {
+          "if": {"properties": {"verdict": {"const": "unchanged"}}},
+          "then": {"properties": {"difference": {"const": 0}, "newcombe95": {"const": null}}}
+        },
+        {
+          "if": {"properties": {"verdict": {"const": "no_detectable_change"}}},
+          "then": {"properties": {"difference": {"type": "number"}, "newcombe95": {"type": "array", "prefixItems": [{"maximum": 0}, {"minimum": 0}]}}}
+        },
+        {
+          "if": {"properties": {"verdict": {"const": "insufficient"}}},
+          "then": {"properties": {"difference": {"exclusiveMaximum": 0}, "newcombe95": {"prefixItems": [true, {"exclusiveMaximum": 0}]}}}
+        }
+      ]
+    },
+    "registrations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operations", "kinds"],
+      "properties": {
+        "operations": {"type": "object", "maxProperties": 256, "propertyNames": {"$ref": "#/$defs/label"}, "additionalProperties": {"enum": ["read", "write", "call"]}},
+        "kinds": {"type": "object", "maxProperties": 64, "propertyNames": {"$ref": "#/$defs/label"}, "additionalProperties": {"enum": ["admit", "dispatch", "response"]}}
+      }
+    },
+    "label": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}(?!\\n)$"}
+  }
+}

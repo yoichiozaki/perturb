@@ -11,6 +11,57 @@ namespace Perturb.Tests;
 /// </summary>
 public sealed class ScriptTests
 {
+    [Theory]
+    [InlineData("""{"unknown":"x"}""")]
+    [InlineData("""{"mark":"x","extra":true}""")]
+    [InlineData("""{"mark":"x","note":"y"}""")]
+    [InlineData("""{"read":"x","value":"a","posted":"b"}""")]
+    [InlineData("""{"write":"x","key":"k","commit":"unknown"}""")]
+    [InlineData("""{"wait":-1}""")]
+    [InlineData("""{"expose":"unknown"}""")]
+    [InlineData("""{"if":"x","is":"y","then":[],"else":[{"count":"x","extra":1}]}""")]
+    [InlineData("""{"try":[],"catch":[{"unknown":"x"}]}""")]
+    [InlineData("""{"gather":[[{"call":"x","extra":1}]]}""")]
+    public void RejectsInvalidStepsBeforeRunning(string json)
+    {
+        var script = new JsonObject
+        {
+            ["name"] = "test",
+            ["operations"] = new JsonObject(),
+            ["steps"] = new JsonArray(JsonNode.Parse(json)),
+            ["metrics"] = new JsonObject(),
+        };
+        Assert.Throws<ArgumentException>(() => new Script(script));
+    }
+
+    [Fact]
+    public void RejectsUnknownScriptFields()
+    {
+        var script = new JsonObject
+        {
+            ["name"] = "test",
+            ["operations"] = new JsonObject(),
+            ["steps"] = new JsonArray(),
+            ["metrics"] = new JsonObject(),
+            ["extra"] = true,
+        };
+        Assert.Throws<ArgumentException>(() => new Script(script));
+    }
+
+    [Fact]
+    public void RejectsBuiltInCustomHandlers()
+    {
+        var script = new JsonObject
+        {
+            ["name"] = "test",
+            ["operations"] = new JsonObject(),
+            ["steps"] = new JsonArray(),
+            ["metrics"] = new JsonObject(),
+            ["handlers"] = new JsonObject { ["outage"] = new JsonObject { ["effect"] = "continue" } },
+        };
+        Assert.Throws<ArgumentException>(() => new Script(script));
+    }
+
     private static readonly DirectoryInfo Root = FindRoot();
     // generate.py --sweep points the tests at more sampled cases.
     private static readonly JsonArray Cases = JsonNode.Parse(File.ReadAllBytes(
@@ -50,9 +101,10 @@ public sealed class ScriptTests
     private static async Task<JsonObject> RecordAsync(JsonNode definition, string name)
     {
         var script = Scripts[name];
+        var state = new Script.State();
         var registry = new ScenarioRegistry();
-        registry.Register(name, Script.Operations(script), _ => new Script(script));
-        var runner = new Runner(registry);
+        registry.Register(name, Script.Operations(script), _ => new Script(script, state));
+        var runner = new Runner(registry, Script.Handlers(script, state));
         var run = await runner.RunAsync(runner.Parse(definition.ToJsonString()), "custom");
         return JsonNode.Parse(run.ToJson())!.AsObject();
     }
@@ -73,6 +125,7 @@ public sealed class ScriptTests
                     item.Add(stop.DeepClone());
                     item.Add(e["exposure"]!.DeepClone());
                 }
+                if (e["time"] is { } time) item.Add(new JsonArray("time", time.DeepClone()));
                 if ((bool?)e["gather"] == true) item.Add(JsonValue.Create("gather"));
                 events.Add(item);
             }
@@ -111,6 +164,14 @@ public sealed class ScriptTests
                 };
                 bool gather = item.Count > 4 && item[^1] is JsonValue last && last.TryGetValue(out string? text)
                     && text == "gather";
+                if (gather) item.RemoveAt(item.Count - 1);
+                int? time = null;
+                if (item.Count > 4 && item[^1] is JsonArray timed && timed.Count == 2
+                    && (string?)timed[0] == "time")
+                {
+                    time = (int)timed[1]!;
+                    item.RemoveAt(item.Count - 1);
+                }
                 if (attempts && kind is "inject" or "commit")
                 {
                     e["call"] = item[4];
@@ -121,6 +182,7 @@ public sealed class ScriptTests
                     }
                 }
                 if (gather) e["gather"] = true;
+                if (time is { } at) e["time"] = at;
                 events.Add(e);
             }
             var copy = row.DeepClone().AsObject();

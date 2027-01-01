@@ -407,6 +407,8 @@ async def main() -> int:
     # LANGSMITH_TRACING=true would upload every prompt and tool result otherwise.
     langsmith.configure(enabled=False)
     plan = Experiment.load(args.experiment, custom=frozenset(INTERVENTIONS))
+    if plan.script is not None:
+        parser.error("The LangGraph host cannot run a recorded script")
     if args.explore:
         found = await explore(
             plan,

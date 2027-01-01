@@ -24,6 +24,8 @@ public sealed record Statistics(
 {
     internal const double Z95 = 1.959963984540054;
 
+    internal Provenance Provenance { get; init; }
+
     public static Statistics Compute(Run run)
     {
         ArgumentNullException.ThrowIfNull(run);
@@ -42,7 +44,8 @@ public sealed record Statistics(
                 r.Decisions),
             Json.Contract<Signature>())).Distinct().Count();
         return new(planned, treated.Length, planned - treated.Length, n, failed, treated.Length - n, distinct,
-            n == 0 ? null : (double)failed / n, Interval(runs, distinct, n) ? Array.AsReadOnly(Wilson(failed, n)) : null);
+            n == 0 ? null : (double)failed / n, Interval(runs, distinct, n) ? Array.AsReadOnly(Wilson(failed, n)) : null)
+        { Provenance = new(runs[0].ApiVersion) };
     }
 
     // Whether the evaluable treatments are samples a Wilson interval can describe: as the definition declares
@@ -67,7 +70,11 @@ public sealed record Statistics(
         return [failures == 0 ? 0.0 : (center - half) / divisor, failures == n ? 1.0 : (center + half) / divisor];
     }
 
-    public string ToJson() => JsonSerializer.Serialize(this, Json.Contract<Statistics>());
+    public string ToJson() => Written(JsonSerializer.Serialize(this, Json.Contract<Statistics>()), Provenance);
+
+    // What v3 records say is in the canonical encoding (ADR 0080); earlier contracts keep the serializer's.
+    internal static string Written(string json, Provenance provenance) =>
+        provenance.Canonical ? CanonicalJson.Write(json) : json;
 
     internal static readonly JsonSerializerOptions Json =
         new JsonSerializerOptions { Converters = { new PythonJson.FloatConverter() } }.Generated();
@@ -102,6 +109,8 @@ public sealed record Pool(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Assurance? Assurance { get; init; }
 
+    internal Provenance Provenance { get; init; }
+
     /// <exception cref="ArgumentException">
     /// No records, more than <see cref="MaxRuns"/>, or records that differ in more than the seed.
     /// </exception>
@@ -111,7 +120,8 @@ public sealed record Pool(
         var statistics = Perturb.Statistics.Compute(pooled);
         string[] verdicts = [.. pooled.Select(run => run.Verdict)];
         var pool = new Pool(pooled.Count, Array.AsReadOnly(pooled.Select(Seed).ToArray()), Array.AsReadOnly(verdicts),
-            Worst(verdicts), statistics, Cautions([pooled], [statistics]));
+            Worst(verdicts), statistics, Cautions([pooled], [statistics]))
+        { Provenance = new(pooled[0].ApiVersion) };
         if (pooled[0].Sampling != "independent") return pool;
         // A declared tolerance is the pool's gate: its arms, not the runs' own assurances, decide (ADR 0027).
         var assurance = Perturb.Assurance.Evaluate(pooled[0].Tolerance, pooled[0].Confidence, statistics.Planned,
@@ -156,7 +166,7 @@ public sealed record Pool(
     [JsonIgnore]
     public int ExitCode => Verdict switch { "passed" => 0, "violation" => 1, _ => 3 };
 
-    public string ToJson() => JsonSerializer.Serialize(this, Perturb.Statistics.Json.Contract<Pool>());
+    public string ToJson() => Perturb.Statistics.Written(JsonSerializer.Serialize(this, Perturb.Statistics.Json.Contract<Pool>()), Provenance);
 
     internal static IReadOnlyList<Run> Check(IReadOnlyList<Run> runs)
     {
@@ -433,6 +443,8 @@ public sealed record Comparison(
     [JsonPropertyName("registered"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public RegisteredChange? Registered { get; init; }
 
+    internal Provenance Provenance { get; init; }
+
     /// <exception cref="ArgumentException">The records come from different executable definitions.</exception>
     public static Comparison Compute(Run before, Run after)
     {
@@ -486,11 +498,12 @@ public sealed record Comparison(
         if (attrition && result.Verdict == "improved") result = result with { Verdict = "insufficient" };
         return result with
         {
+            Provenance = new(right[0].ApiVersion),
             Paired = Perturb.Paired.Compute(left, right, result.Method, attrition),
             Registered = left[0].Registered is { } b0 && right[0].Registered is { } a0
                 ? Perturb.Registered.Change(b0, a0) : null,
         };
     }
 
-    public string ToJson() => JsonSerializer.Serialize(this, Statistics.Json.Contract<Comparison>());
+    public string ToJson() => Statistics.Written(JsonSerializer.Serialize(this, Statistics.Json.Contract<Comparison>()), Provenance);
 }

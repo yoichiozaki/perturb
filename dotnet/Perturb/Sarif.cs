@@ -51,6 +51,9 @@ internal static class Sarif
             "A run that declares independent sampling states whether its treatments rule out the failure rate the "
             + "definition tolerates. A warning means too few treatments or no tolerance; a note means the arms already "
             + "show the failure or the missing treatments."),
+        ("moved", "note", "A finding shifted from an earlier invocation",
+            "compare-search matched a finding to an earlier finding at shifted invocations: it is known and does not "
+            + "fail the comparison."),
     ];
 
     /// <summary>The default level of a rule.</summary>

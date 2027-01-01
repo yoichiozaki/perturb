@@ -19,6 +19,8 @@ Perturb rejects a fault that the operation cannot express before any trial runs.
 - [Attach an existing agent](guide/attach.md): let the harness write the scenario from your production factory, then explore and reproduce findings, from code or from a command line of your own.
 - [Run and write scenarios](guide/scenarios.md): run an experiment and write a scenario in Python, C# and TypeScript; concurrent calls, deadlines and provenance.
 - [Tool adapters](guide/tools.md): put an agent's tools under the experiment with Agent Framework, Microsoft.Extensions.AI and plain functions.
+- TypeScript's `perturb-agents/tools` exports `instrumentTools` and `InstrumentedTools` for definitions with `execute` and the tested LangChain `_call` path. `assertWiredTools` refuses unwired definitions in a host-supplied map; callers must use its returned snapshot. Async generators and async iterable results are refused. Constructed OpenAI Agents SDK tools are refused until their execution can be observed faithfully.
+- TypeScript's `perturb-agents/scripted` exports `ScriptedModel`, whose `fetch` answers Chat Completions and Responses requests offline from a script, as the Python and C# `ScriptedModel` do ([ADR 0084](adr/0084-typescript-scripted-model.md)).
 - [Model HTTP faults](guide/model-http.md): inject the model provider's own failures into its HTTP traffic.
 - [MCP tools](guide/mcp.md): operations from an MCP server's tools, and faults on its Streamable HTTP traffic.
 - [Agents that call agents (A2A)](guide/a2a.md): faults on the messages an agent sends to other agents.
@@ -29,6 +31,51 @@ Perturb rejects a fault that the operation cannot express before any trial runs.
 - [Failure rates, comparisons and pools](guide/measure.md): state the failure rate a pass rules out, compare two runs and pool runs.
 - [CI and the command line](guide/ci.md): exit codes, SARIF for code scanning, migrating definitions, command-line arguments, output folders and the gate action.
 - [Extend Perturb](guide/extend.md): write an adapter, add a custom fault or an evaluator, and validate an extension.
+
+### Moved findings (unreleased)
+
+`compareSearches` / `perturb.reporting.compare_searches` / `SearchComparison.Compute` add a `moved` result for a later finding that corresponds to an earlier finding after control calls shift. An exact earlier finding takes priority; an earlier passed candidate alone does not prevent a move. A moved result does not change the verdict and carries the later finding plus the earlier finding and faults it claims ([ADR 0059](adr/0059-moved-findings.md), [#87](https://github.com/yoichiozaki/perturb/issues/87)).
+
+The result requires a boundary on both searches. Each sequence contains `(operation, agent)` for every `kind=call` event of the first control trial in `boundary.baseline`, in event order. Any longest-common-subsequence alignment may establish correspondence, but one alignment must cover every fault. The comparison claims earlier findings once and in before order, and chooses the smallest eligible invocation tuple. A later issue set must be a subset of the earlier issue set. There is no move when a boundary is absent. A moved finding persists; a finding that breaks another check cannot be moved and follows the remaining classification rules.
+
+### Distil a failing trial
+
+The source-SDK acceptance corpus reproduces 11 of 11 failing trials offline;
+fixed hosts exit 0 and the divergent replay remains Inconclusive (ADR 0075).
+This measurement does not claim that a Python trace replays identically on
+.NET, which stops at the settlement turn.
+
+`perturb distill run.json --trial 3 --out distilled.json` verifies the record
+and writes a single-trial `v3alpha1` definition with the treatment's applied
+faults and both arms' model operation names from that trial. Use `--model NAME`
+when the model operation is not `model`. The definition contains no
+conversation or tool arguments; the host supplies synthetic arguments to its
+recorded model.
+
+In Python, construct a fresh `perturb.adapters.scripted.RecordedModel(plan.script, arguments, arm=arm)`
+inside each arm, where `arm` is `"control"` or `"treatment"`. The `arguments`
+callback maps a tool name to synthetic arguments. Like `ScriptedModel`, it
+answers an async client and a synchronous one, which meet the same recorded
+turns and provider errors. Bind the script explicitly
+with `await perturb.run(plan, scenario, target=target, operations=operations, recorded=plan.script)`.
+An omitted or different binding refuses the script before any arm runs.
+In C#, register the offline factory with `ScenarioRegistry.RegisterRecorded`
+and create a fresh `ScriptedModel.Recorded(script, arguments, arm)` per arm.
+In TypeScript, create a fresh `new RecordedModel(plan.script, arguments, { arm })`
+from `perturb-agents/scripted` per arm, build the client on
+`faultFetch(session, model.fetch, { errorNote: "provider_error" })`, and bind the
+script with `run(plan, scenario, { target, operations, recorded: plan.script })`.
+Every request takes the next turn, so each SDK retry must pass through the
+fault seam as its own model call. The built-in scenarios can validate a script
+but cannot run one, and no search replays one.
+
+On the next answered model request, missing or reordered required tools or
+an exhausted script make the arm Inconclusive unless a check failed. Provider
+errors replay as synthetic HTTP failures; text turns contain no original
+reply. An empty turn followed by another recorded turn may use synthetic empty
+text; a terminal empty turn uses a synthetic completion, and the host decides
+whether to ask again. A shorter replay need not consume the whole script. The
+ledger or other independent probe still decides whether the work was done.
 
 ### SimLedger and ReplicaView
 
@@ -76,3 +123,9 @@ Both treatments see an empty replica and try twice. Without a key the second pos
 - The [facts](guide/facts.md#obligations-over-facts) use `post_role="post"`, `reversal_role="reversal"` and `seal_role="ledger"` (`postRole`, `reversalRole`, `sealRole` in C# and TypeScript). Pass `None`/`null` to disable any one. Declare the enabled roles you use: posts and reversals report `subject`, `value` (amount), `actor` and the **new ledger revision**; `seal()` reports a complete seal without slots. Keys never enter these facts. Use synthetic data: the fact slots are recorded. Subject, actor and revision are integers from 0 to 255, amount from 0 to 1,000,000. Invalid slots and writes that would exceed revision 255 are refused before dispatch; the engine's separate 64-fact limit still applies.
 
 The definition can declare narrower ranges. The engine checks them when the ledger reports a fact, **after** the local change, not as a transaction that rolls it back. A rejected fact or a second seal ends the arm as Infrastructure Error even if the scenario catches the exception.
+
+## Comparing record bytes
+
+The Python, C# and TypeScript writers give a `perturb.dev/v3alpha1` run record or exploration the same bytes for the same evidence ([canonical evidence bytes](../spec/contract.md#canonical-evidence-bytes)). To compare two files, compare the bytes before the top-level `manifest`, which is always the last field, and then the manifest entries that do not start with `perturb.`. Those four entries name the SDK and the system and differ between runtimes; every other entry is yours and describes the system under test.
+
+Write records with `report` or `report_exploration` (C# `Reports`, TypeScript `report`), not with a JSON library of your own: another serializer may order fields, escape text or write numbers differently. Readers accept such a file, but its bytes are not canonical. `v1` records keep their earlier form ([compatibility](compatibility.md#canonical-evidence-bytes-1210)).

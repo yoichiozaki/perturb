@@ -61,9 +61,11 @@ public sealed partial class Runner
         return experiment;
     }
 
-    public void Validate(Experiment experiment) => Resolve(experiment);
+    public void Validate(Experiment experiment) => Resolve(experiment, execute: false);
 
-    private ScenarioRegistry.Target Resolve(Experiment experiment)
+    internal void ValidateExecution(Experiment experiment) => Resolve(experiment);
+
+    private ScenarioRegistry.Target Resolve(Experiment experiment, bool execute = true)
     {
         ArgumentNullException.ThrowIfNull(experiment);
         for (int i = 0; i < experiment.Faults.Count; i++)
@@ -99,6 +101,13 @@ public sealed partial class Runner
                 && !target.Operations.ContainsKey(called))
                 throw new FormatException($"Check {i + 1}: calls names '{called}'; register that operation before running.");
         if (experiment.ApiVersion == Experiment.V3) FaultPhases.Refuse(experiment, handlers);
+        if (execute && experiment.Script is { } script)
+        {
+            if (target.Recorded is not { } factory)
+                throw new FormatException($"Target '{experiment.Target}' cannot replay a recorded script; " +
+                    "use RegisterRecorded with a host that supports offline replay.");
+            target = target with { Create = variant => factory(variant, script) };
+        }
         return target;
     }
 
@@ -333,8 +342,9 @@ public sealed partial class Runner
             else if (!passed.Value) issues.Add($"check-{i + 1}");
         }
         if (observation.Arm == "treatment") issues.AddRange(RuleIssues(experiment, observation.Events));
+        if (experiment.Script?.Diverged(observation.Arm, observation.Events) == true) issues.Add("diverged");
         string outcome = issues.Any(i => i.StartsWith("check-", StringComparison.Ordinal)) ? "Failed"
-            : issues.Any(i => i.StartsWith("missing-", StringComparison.Ordinal)) ? "Inconclusive"
+            : issues.Any(i => i == "diverged" || i.StartsWith("missing-", StringComparison.Ordinal)) ? "Inconclusive"
             : issues.Count > 0 ? "Not Exercised" : "Passed";
         return new(observation.Trial, observation.Arm, outcome, issues.AsReadOnly(), observation.Metrics, observation.Events)
         {

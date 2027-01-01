@@ -1,0 +1,12 @@
+{
+  "name": "time-gather",
+  "operations": {"work": "call"},
+  "steps": [
+    {"gather": [
+      [{"wait": 5}, {"call": "work"}, {"mark": "first"}],
+      [{"wait": 5}, {"call": "work"}, {"mark": "second"}]
+    ]},
+    {"mark": "done"}
+  ],
+  "metrics": {"errors": {"count": "errors"}}
+}

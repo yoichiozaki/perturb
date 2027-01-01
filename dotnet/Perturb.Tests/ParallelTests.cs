@@ -314,10 +314,11 @@ public sealed class ParallelTests
             }
 
             // Call 1 of 3 arrives and is cancelled while it waits for the others; call 0 arrives later, call 2 never:
-            // call 0 then runs alone.
+            // call 0 then runs alone. MemberAsync returns once call 1 waits, so it is cancelled at once: a yield here
+            // could let a loaded runner pass the 100 ms after which the answer starts without its other calls, and
+            // call 1 would run instead of leaving.
             using var cancel = new CancellationTokenSource();
             var waiting = port.MemberAsync(0, 1, 3, Call, cancel.Token);
-            await Task.Yield();
             await cancel.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
             // Bounded, so that a call left waiting for the cancelled one fails the test instead of hanging it.

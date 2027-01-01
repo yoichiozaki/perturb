@@ -32,6 +32,7 @@ from ..model import decode, integer, label
 from ._wire import (
     _DEPTH,
     _DIGITS,
+    _MODEL_ATTEMPT,
     Req,
     RequestT,
     Resp,
@@ -403,12 +404,16 @@ class FaultTransport(Generic[Req, Resp]):
         self._copies: list[dict[str, str]] = []
 
     async def _send(self, request: Req, io: _IO) -> Resp:
+        # A synchronous client's request runs in a copy of this context.
+        token = _MODEL_ATTEMPT.set(self._session.attempt)
         try:
             response = await io.send(self._inner, request)
         except Exception:
             if self._error_note is not None:
                 self._session.note(self._error_note, agent=self._agent)
             raise
+        finally:
+            _MODEL_ATTEMPT.reset(token)
         status = getattr(response, "status_code", 200)
         if self._error_note is not None and isinstance(status, int) and status >= 400:
             self._session.note(self._error_note, agent=self._agent)

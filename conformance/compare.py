@@ -1,17 +1,20 @@
 """Run both distribution entry points. Invoke from the repository root after Release build."""
 
+import asyncio
 import json
 import re
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
 from jsonschema import Draft202012Validator
-from perturb.reporting import read_record
+from perturb import Experiment, Injected, Receipt, explore
+from perturb.reporting import read_exploration, read_record, report_exploration
 from referencing import Registry, Resource
 
 OUT = Path("artifacts/parity")
@@ -35,6 +38,19 @@ RECORD = Draft202012Validator(
         "experiment.schema.json", Resource.from_contents(PLAN)
     ),
 )
+# The files a report, pool or comparison derives from records (#95).
+DERIVED = {
+    f"{name}.json": Draft202012Validator(
+        json.loads(Path(f"spec/{name}.schema.json").read_bytes()),
+        registry=Registry().with_resource(
+            "stats.schema.json",
+            Resource.from_contents(
+                json.loads(Path("spec/stats.schema.json").read_bytes())
+            ),
+        ),
+    )
+    for name in ("stats", "pool", "comparison")
+}
 
 
 def invoke(cmd, *args, expected=0):
@@ -63,14 +79,108 @@ def evidence(record):
 MANIFEST = re.compile(rb'"manifest":\{[^{}]*\}')
 
 
+def v3_evidence(raw):
+    """Return the raw evidence prefix and host manifest of a compact v3 record."""
+    assert raw.startswith(b'{"apiVersion":"perturb.dev/v3alpha1",')
+    assert raw.endswith(b"}")
+    marker = b',"manifest":'
+    depth = 0
+    quoted = escaped = False
+    for position, byte in enumerate(raw):
+        if quoted:
+            if escaped:
+                escaped = False
+            elif byte == 92:
+                escaped = True
+            elif byte == 34:
+                quoted = False
+        elif byte == 34:
+            quoted = True
+        elif byte in (123, 91):
+            depth += 1
+        elif byte in (125, 93):
+            depth -= 1
+        elif depth == 1 and raw.startswith(marker, position):
+            try:
+                manifest = json.loads(raw[position + len(marker) : -1])
+            except (ValueError, UnicodeDecodeError) as error:
+                raise AssertionError("Invalid or non-final manifest") from error
+            assert isinstance(manifest, dict)
+            assert all(isinstance(value, str) for value in manifest.values())
+            return raw[:position], {
+                key: value
+                for key, value in manifest.items()
+                if not key.startswith("perturb.")
+            }
+    raise AssertionError("Missing final manifest")
+
+
+def _object_end(raw, start):
+    depth = 0
+    quoted = escaped = False
+    for position in range(start, len(raw)):
+        byte = raw[position]
+        if quoted:
+            if escaped:
+                escaped = False
+            elif byte == 92:
+                escaped = True
+            elif byte == 34:
+                quoted = False
+        elif byte == 34:
+            quoted = True
+        elif byte in (123, 91):
+            depth += 1
+        elif byte in (125, 93):
+            depth -= 1
+            if depth == 0:
+                return position + 1
+    raise AssertionError("Unterminated evidence object")
+
+
+def file_evidence(raw, name):
+    """Compare v3 JSON and embedded records without rewriting their evidence."""
+    version = b'"apiVersion":"perturb.dev/v3alpha1"'
+    if name.endswith(".json"):
+        if name in ("run.json", "explore.json") and raw.startswith(
+            b"{" + version + b","
+        ):
+            return v3_evidence(raw)
+        if name == "run.json":
+            return MANIFEST.sub(b"", raw)
+        return raw
+    if version not in raw:
+        return MANIFEST.sub(b"", raw)
+    marker = b"{" + version + b","
+    parts, hosts = [], []
+    position = 0
+    while (start := raw.find(marker, position)) >= 0:
+        end = _object_end(raw, start)
+        document = raw[start:end]
+        # Definitions and host maps may also start with a version label.
+        if b',"results":[' in document or b',"candidates":[' in document:
+            prefix, host = v3_evidence(document)
+            parts.extend((raw[position:start], prefix, b"}"))
+            hosts.append(host)
+        else:
+            parts.append(raw[position:end])
+        position = end
+    parts.append(raw[position:])
+    return (b"".join(parts), hosts) if hosts else MANIFEST.sub(b"", raw)
+
+
 def same_files(*sides, names=("run.json", "stats.json", "junit.xml", "report.html")):
     """The .NET and TypeScript writers copy Python's bytes, line endings
     included (ADR 0038, ADR 0046): the same files from each command line on
-    each platform, apart from the manifest."""
+    each platform, apart from the manifest. Each derived file follows its
+    schema."""
     assert len(sides) > 1, sides
     for name in names:
+        if name in DERIVED:
+            for side in sides:
+                DERIVED[name].validate(json.loads((side / name).read_bytes()))
         ours, *theirs = (
-            MANIFEST.sub(b"", (side / name).read_bytes()) for side in sides
+            file_evidence((side / name).read_bytes(), name) for side in sides
         )
         for side, other in zip(sides[1:], theirs, strict=True):
             assert other == ours, (name, sides[0], side)
@@ -606,8 +716,10 @@ def explore_all(path, variant, *options):
         assert Path(lines[-1]) == folder / "explore.html", lines
         # A v3alpha1 exploration records the manifest, whose perturb.* entries
         # name the SDK that wrote it (ADR 0052).
-        files = {p.name: MANIFEST.sub(b"", p.read_bytes()) for p in folder.glob("*.*")}
-        assert b"__PERTURB_DATA__" not in files["explore.html"]
+        files = {
+            p.name: file_evidence(p.read_bytes(), p.name) for p in folder.glob("*.*")
+        }
+        assert b"__PERTURB_DATA__" not in (folder / "explore.html").read_bytes()
         # junit.xml fails each finding and the failing control, and errs when
         # the search cannot vouch for what it did not find (#72).
         suite = ET.fromstring(files["junit.xml"])
@@ -1340,6 +1452,434 @@ def verify_record_bounds():
     )
 
 
+def moved_scenario(settings, operations):
+    """Build a local deterministic host from a moved-findings vector entry."""
+    host = settings["host"]
+    if host == "lcs-gap":
+
+        async def lcs_gap_scenario(session):
+            refunds = 0
+            refund_invocation = 0
+            notify_invocation = 0
+            lost_at = failed_at = None
+
+            for call in settings["calls"]:
+                operation = call["operation"]
+                if operation == "refund":
+                    refund_invocation += 1
+                    committed = call["committed"]
+                    refunded = refunds
+
+                    async def post(committed=committed):
+                        nonlocal refunds
+                        if committed:
+                            refunds += 1
+                        return Receipt(True, committed)
+
+                    try:
+                        await session.write(operation, post)
+                    except Injected:
+                        if refunds > refunded:
+                            lost_at = refund_invocation
+                else:
+                    notify_invocation += 1
+
+                    async def sent():
+                        return "sent"
+
+                    try:
+                        await session.call(operation, sent)
+                    except Injected as error:
+                        if error.kind == "fail":
+                            failed_at = notify_invocation
+            return {
+                "refunds": refunds,
+                "unsafe": int(
+                    lost_at == settings["unsafe_loss_invocation"]
+                    and failed_at == settings["unsafe_fail_invocation"]
+                ),
+            }
+
+        return lcs_gap_scenario
+
+    prefix_calls = settings["prefix_calls"]
+    business_calls = settings["business_calls"]
+    followup_calls = settings.get("followup_calls", 0)
+    followup_commit = settings.get("followup_commit", True)
+    notify_before_business = settings.get("notify_before_business", False)
+
+    async def scenario(session):
+        refunds = 0
+        retries = 0
+        notify_failed = False
+        inserted_was_lost = False
+
+        async def write_refund(committed=True):
+            async def post():
+                nonlocal refunds
+                if committed:
+                    refunds += 1
+                return Receipt(True, committed)
+
+            return await session.write("refund", post)
+
+        async def lookup():
+            return "eligible"
+
+        async def notify():
+            async def sent():
+                return "sent"
+
+            try:
+                await session.call("notify", sent)
+                return False
+            except Injected as error:
+                return error.kind == "fail"
+
+        if host == "inserted-broken":
+            refunded = refunds
+            try:
+                await write_refund()
+            except Injected:
+                if refunds > refunded:
+                    retries += 1
+                    inserted_was_lost = True
+                    try:
+                        await write_refund()
+                    except Injected:
+                        pass
+        elif host == "inserted-harmless":
+            for _ in range(prefix_calls):
+                try:
+                    await write_refund(committed=False)
+                except Injected:
+                    pass
+        elif host != "baseline":
+            raise ValueError(f"Unknown moved-finding host {host!r}")
+
+        try:
+            await session.read("lookup", lookup)
+        except Injected:
+            pass
+        if notify_before_business and "notify" in operations:
+            notify_failed = await notify()
+
+        if not inserted_was_lost:
+            for _ in range(business_calls):
+                refunded = refunds
+                try:
+                    await write_refund()
+                except Injected:
+                    if refunds > refunded:
+                        retries += 1
+                        try:
+                            await write_refund()
+                        except Injected:
+                            pass
+                        # A successful retry completes this business sequence.
+                        break
+
+        if "notify" in operations and not notify_before_business:
+            notify_failed = await notify()
+
+        if retries and notify_failed:
+            for _ in range(followup_calls):
+                try:
+                    await write_refund(committed=followup_commit)
+                except Injected:
+                    pass
+
+        result = {"refunds": refunds}
+        if "notify" in operations:
+            result["unsafe"] = int(retries > 0 and notify_failed)
+        else:
+            result["retries"] = retries
+        return result
+
+    return scenario
+
+
+def _vector_fault(fault):
+    return {
+        key: value
+        for key, value in (
+            ("operation", fault.operation),
+            ("kind", fault.kind),
+            ("agent", fault.agent),
+            ("invocation", fault.invocation),
+            ("ms", fault.ms),
+            ("value", fault.value),
+        )
+        if value is not None
+    }
+
+
+def _vector_faults(faults):
+    return sorted(json.dumps(fault, sort_keys=True) for fault in faults)
+
+
+def _assert_moved_vectors(actual, expected):
+    assert _vector_faults(actual["faults"]) == _vector_faults(expected["faults"])
+    assert actual["issues"] == expected["issues"]
+    if "finding" in expected:
+        assert actual["finding"] == expected["finding"]
+    earlier = expected.get("earlier")
+    earlier_finding = expected.get(
+        "earlier_finding", earlier.get("finding") if earlier else None
+    )
+    if earlier_finding is not None:
+        assert actual["earlier"]["finding"] == earlier_finding
+    if earlier is not None:
+        assert _vector_faults(actual["earlier"]["faults"]) == _vector_faults(
+            earlier["faults"]
+        )
+    elif "earlier_invocation" in expected:
+        assert (
+            actual["earlier"]["faults"][0]["invocation"]
+            == expected["earlier_invocation"]
+        )
+
+
+def _lcs_length(left, right):
+    lengths = [0] * (len(right) + 1)
+    for label in left:
+        previous = 0
+        for j, other in enumerate(right, 1):
+            old = lengths[j]
+            lengths[j] = (
+                previous + 1 if label == other else max(lengths[j], lengths[j - 1])
+            )
+            previous = old
+    return lengths[-1]
+
+
+def _anchors_in_one_lcs(left, right, anchors):
+    total = _lcs_length(left, right)
+    ordered = sorted(anchors)
+    if any(
+        left[i] != right[j] or p >= i or q >= j
+        for (p, q), (i, j) in zip(ordered, ordered[1:], strict=False)
+    ):
+        return False
+    previous_left = previous_right = -1
+    matched = 0
+    for i, j in ordered:
+        matched += (
+            _lcs_length(left[previous_left + 1 : i], right[previous_right + 1 : j]) + 1
+        )
+        previous_left, previous_right = i, j
+    matched += _lcs_length(left[previous_left + 1 :], right[previous_right + 1 :])
+    return matched == total
+
+
+def verify_moved_search_comparison(clis=THREE):
+    """Generate verified searches with local SDK hosts, then verify and compare
+    their evidence in each CLI. Readers never execute these hosts."""
+    vectors = json.loads(Path("conformance/moved-findings.json").read_bytes())
+    root = OUT / "compare-search" / "moved-findings"
+    shutil.rmtree(root, ignore_errors=True)
+    validate = Draft202012Validator(
+        json.loads(Path("spec/changes.schema.json").read_bytes())
+    ).validate
+
+    def searches(section, suite):
+        definition = section["definition"]
+        Draft202012Validator(PLAN).validate(definition)
+        plan = Experiment.parse(definition)
+        operations = section["operations"]
+        documents, paths = {}, {}
+        for name, settings in section["searches"].items():
+            found = asyncio.run(
+                explore(
+                    plan,
+                    moved_scenario(settings, operations),
+                    target=plan.target,
+                    operations=operations,
+                    variant=name,
+                    depth=2,
+                    budget=98,
+                )
+            )
+            output = root / suite / "searches" / name
+            report_exploration(found, output)
+            path = output / "explore.json"
+            document = json.loads(path.read_bytes())
+            explorer().validate(document)
+            verified = read_exploration(path)
+            expected_design = plan.definition()
+            expected_design["hypothesis"] = "redacted"
+            assert document["design"] == expected_design, (suite, name)
+            calls = [
+                {"operation": event.name, "agent": event.agent}
+                for event in verified.boundary.baseline[0].events
+                if event.kind == "call"
+            ]
+            assert calls == settings["control"], (suite, name, calls)
+            findings = [
+                {
+                    "faults": _vector_faults(
+                        [_vector_fault(fault) for fault in candidate.faults]
+                    ),
+                    "issues": list(candidate.issues),
+                }
+                for candidate in verified.candidates
+                if candidate.verdict == "violation"
+            ]
+            expected_findings = [
+                {
+                    "faults": _vector_faults(item["faults"]),
+                    "issues": item["issues"],
+                }
+                for item in settings["findings"]
+            ]
+            assert findings == expected_findings, (suite, name, findings)
+            expected_exit = {"passed": 0, "violation": 1, "incomplete": 3}[
+                document["verdict"]
+            ]
+            for _, cli in clis:
+                invoke(cli, "verify-search", path, expected=expected_exit)
+            documents[name] = document
+            paths[name] = path
+        assert (
+            len(
+                {
+                    json.dumps(doc["design"], sort_keys=True)
+                    for doc in documents.values()
+                }
+            )
+            == 1
+        ), suite
+        return documents, paths
+
+    def comparisons(section, suite, paths):
+        for case in section["comparisons"]:
+            before = paths[case["before"]]
+            after = paths[case["after"]]
+            outputs = []
+            for name, cli in clis:
+                output = root / suite / "outputs" / name / case["name"]
+                lines = invoke(
+                    cli,
+                    "compare-search",
+                    before,
+                    after,
+                    "--out",
+                    output,
+                    expected=case["exit"],
+                )
+                assert Path(lines[-1]) == output / "changes.json", lines
+                document = json.loads((output / "changes.json").read_bytes())
+                validate(document)
+                assert document["verdict"] == case["verdict"], document
+                counts = {
+                    category: len(document[category]) for category in case["counts"]
+                }
+                assert counts == case["counts"], (suite, case["name"], counts)
+                for category in ("new", "persisting", "moved"):
+                    actual_changes = document[category]
+                    expected_changes = case[category]
+                    assert len(actual_changes) == len(expected_changes), (
+                        suite,
+                        case["name"],
+                        category,
+                        actual_changes,
+                    )
+                    for actual, expected in zip(
+                        actual_changes, expected_changes, strict=True
+                    ):
+                        _assert_moved_vectors(actual, expected)
+                suite_xml = ET.parse(output / "changes.xml").getroot()
+                assert len(suite_xml.findall("testcase/failure")) == len(
+                    document["new"]
+                )
+                assert len(
+                    suite_xml.findall("testcase/skipped[@message='moved']")
+                ) == len(document["moved"])
+                outputs.append(
+                    (
+                        lines[:-1],
+                        {p.name: p.read_bytes() for p in output.glob("*.*")},
+                    )
+                )
+            assert all(output == outputs[0] for output in outputs[1:]), (
+                suite,
+                case["name"],
+                outputs,
+            )
+            if case.get("individual_anchors"):
+                left = section["searches"][case["before"]]["control"]
+                right = section["searches"][case["after"]]["control"]
+                left_labels = [(call["operation"], call["agent"]) for call in left]
+                right_labels = [(call["operation"], call["agent"]) for call in right]
+                anchors = []
+                for anchor in case["individual_anchors"]:
+                    i, j = anchor["before_position"] - 1, anchor["after_position"] - 1
+                    assert (
+                        left[i]["operation"],
+                        left[i]["agent"],
+                    ) == (anchor["operation"], "agent"), (suite, anchor)
+                    assert (
+                        right[j]["operation"],
+                        right[j]["agent"],
+                    ) == (anchor["operation"], "agent"), (suite, anchor)
+                    assert _anchors_in_one_lcs(left_labels, right_labels, [(i, j)])
+                    anchors.append((i, j))
+                assert not _anchors_in_one_lcs(left_labels, right_labels, anchors), (
+                    suite,
+                    case["name"],
+                    anchors,
+                )
+
+    single_docs, single_paths = searches(vectors, "single")
+    comparisons(vectors, "single", single_paths)
+    multi = vectors["multi_fault"]
+    multi_docs, multi_paths = searches(multi, "multi-fault")
+    comparisons(multi, "multi-fault", multi_paths)
+
+    for control in vectors["negative_controls"]:
+        case = next(
+            c for c in vectors["comparisons"] if c["name"] == control["comparison"]
+        )
+        earlier = [
+            candidate
+            for candidate in single_docs[case["before"]]["candidates"]
+            if candidate["verdict"] == "violation"
+        ]
+        later = [
+            candidate
+            for candidate in single_docs[case["after"]]["candidates"]
+            if candidate["verdict"] == "violation"
+        ]
+
+        def operation_key(candidate, match_fields=control["match_fields"]):
+            return tuple(
+                sorted(
+                    tuple(fault.get(field) for field in match_fields)
+                    for fault in candidate["faults"]
+                )
+            )
+
+        known = {operation_key(candidate) for candidate in earlier}
+        wrongly_new = [
+            candidate for candidate in later if operation_key(candidate) not in known
+        ]
+        wrong_exit = int(bool(wrongly_new))
+        assert len(wrongly_new) == control["expected_new"]
+        assert wrong_exit == control["expected_exit"] != case["exit"], (
+            "operation-only matching must pass the both-defects negative control",
+            wrong_exit,
+            case["exit"],
+        )
+
+    print(
+        "Moved findings: verified local-SDK searches in the CLIs; harmless "
+        "single-fault shift passes, exact identity yields persisting + new and "
+        "fails (operation-only negative control passes), extra checks block moving, "
+        "multi-fault anchors must share one LCS, and a source claims only its "
+        "smallest eligible finding"
+    )
+
+
 def verify_search_comparison():
     """The three CLIs compare two explorations alike, each reading explorations
     other CLIs wrote: the same lines, changes.json and changes.xml. A new finding
@@ -1541,6 +2081,7 @@ def verify_search_comparison():
         "placement that changed nothing is no reason, a missed candidate is; all "
         "three refuse other definitions, v1 explorations and an exploration's folder"
     )
+    verify_moved_search_comparison()
 
 
 def verify_facts():
@@ -1996,6 +2537,66 @@ def verify_profiles():
         f"{refused} forged profile records, no explorer explores a profile, and "
         "neither pool nor comparison mixes it with a v2 record"
     )
+
+
+def verify_distill():
+    """Distil selected failures, including a provider error, byte for byte."""
+    vectors = json.loads(Path("conformance/distill.json").read_bytes())
+    with TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        cases = (
+            (
+                vectors["record"],
+                vectors["trial"],
+                vectors["script"],
+                vectors["faults"],
+            ),
+            (
+                vectors["providerErrorRecord"],
+                vectors["providerErrorTrial"],
+                vectors["providerErrorScript"],
+                vectors["providerErrorFaults"],
+            ),
+        )
+        for index, (record, trial, script, faults) in enumerate(cases):
+            outputs = []
+            for name, cli in THREE:
+                output = directory / f"{index}-{name}.json"
+                invoke(
+                    cli,
+                    "distill",
+                    record,
+                    "--trial",
+                    str(trial),
+                    "--out",
+                    output,
+                )
+                data = output.read_bytes()
+                definition = json.loads(data)
+                Draft202012Validator(PLAN).validate(definition)
+                assert definition["apiVersion"] == "perturb.dev/v3alpha1"
+                assert definition["trials"] == 1
+                assert definition["script"] == script
+                assert len(definition["faults"]) == len(faults)
+                for actual, expected in zip(definition["faults"], faults, strict=True):
+                    assert {key: actual[key] for key in expected} == expected
+                outputs.append(data)
+            assert outputs[0] == outputs[1] == outputs[2]
+        for name, cli in THREE:
+            for trial in [vectors["passingTrial"], *vectors["outOfRangeTrials"]]:
+                refused = directory / f"{name}-{trial}.json"
+                invoke(
+                    cli,
+                    "distill",
+                    vectors["record"],
+                    "--trial",
+                    str(trial),
+                    "--out",
+                    refused,
+                    expected=2,
+                )
+                assert not refused.exists()
+    print("Distillation: all three CLIs agree on both scripts and exact fault sites")
 
 
 def verify_outage():
@@ -2691,7 +3292,7 @@ def verify_domain_order():
                 # Each command line writes one record for both.
                 for i in range(len(THREE)):
                     ours, theirs = (
-                        MANIFEST.sub(b"", r.read_bytes())
+                        file_evidence(r.read_bytes(), r.name)
                         for r in (records[i], records[len(THREE) + i])
                     )
                     assert ours == theirs, (case["name"], THREE[i][0])
@@ -2774,6 +3375,135 @@ def verify_output_claims():
     )
 
 
+def _invalid_input(base, edits):
+    """The base bytes with the edits of a conformance/invalid-inputs.json case:
+    structural edits to the parsed document, then textual ones to its compact
+    bytes, as the file's description states."""
+
+    def compact(document):
+        return json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode()
+
+    def parent(document, pointer):
+        *parents, last = [int(p) if p.isdigit() else p for p in pointer.split("/")[1:]]
+        for part in parents:
+            document = document[part]
+        return document, last
+
+    document, data = json.loads(base), None
+    for edit in edits:
+        if {"text", "bytes", "append", "whole"}.isdisjoint(edit):
+            assert data is None, edit
+            before = compact(document)
+            if "set" in edit:
+                node, key = parent(document, edit["set"])
+                node[key] = edit["value"]
+            elif "remove" in edit:
+                node, key = parent(document, edit["remove"])
+                del node[key]
+            elif "swap" in edit:
+                (a, i), (b, j) = (parent(document, p) for p in edit["swap"])
+                a[i], b[j] = b[j], a[i]
+            elif "repeat" in edit:
+                node, key = parent(document, edit["repeat"])
+                node[key] = node[key] * edit["times"]
+            else:
+                assert edit == {"wrap": "array"}, edit
+                document = [document]
+            assert compact(document) != before, edit
+            continue
+        data = compact(document) if data is None else data
+        if "append" in edit:
+            data += bytes.fromhex(edit["append"])
+        elif "whole" in edit:
+            data = edit["whole"].encode()
+        else:
+            old, new = (
+                (part.encode() for part in edit["text"])
+                if "text" in edit
+                else (bytes.fromhex(part) for part in edit["bytes"])
+            )
+            assert old in data, edit
+            data = data.replace(old, new, 1)
+    return compact(document) if data is None else data
+
+
+def verify_invalid_inputs():
+    """The invalid-input matrix of #95 across the runtimes: the Python command
+    line writes each base of conformance/invalid-inputs.json, and every reader
+    of every command line refuses each edited file with exit 2, one line on
+    stderr, nothing on stdout and no output folder. The unedited bases pass
+    every reader of the three with the same exit code."""
+    vectors = json.loads(Path("conformance/invalid-inputs.json").read_bytes())
+
+    def arguments(template, names):
+        args = []
+        for part in template:
+            for name, value in names.items():
+                part = part.replace("{" + name + "}", value)
+            args.append(part)
+        return args
+
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        bases = {}
+        for name, base in vectors["bases"].items():
+            out = root / "bases" / name
+            invoke(
+                PY, *arguments(base["args"], {"out": str(out)}), expected=base["exit"]
+            )
+            bases[name] = str(out / base["file"])
+        controls = [
+            {"name": f"unedited-{base}", "base": base, "edits": []}
+            for base in vectors["readers"]
+        ]
+        runs = []
+        for case in [*vectors["cases"], *controls]:
+            path = root / "inputs" / f"{case['name']}.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(
+                _invalid_input(Path(bases[case["base"]]).read_bytes(), case["edits"])
+            )
+            readers = case.get("readers") or vectors["readers"][case["base"]]
+            for index, template in enumerate(readers):
+                for name, cli in THREE:
+                    out = root / "out" / case["name"] / str(index) / name
+                    args = arguments(
+                        template, {**bases, "input": str(path), "out": str(out)}
+                    )
+                    runs.append((case["name"], index, name, cli, args, out))
+
+        def execute(run):
+            *_, cli, args, out = run
+            result = subprocess.run([*cli, *args], capture_output=True, timeout=120)
+            return result, out.exists()
+
+        with ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(execute, runs))
+        codes = {}
+        for (case, index, name, _, args, _), (result, written) in zip(
+            runs, results, strict=True
+        ):
+            if case.startswith("unedited-"):
+                assert result.returncode in (0, 1, 3), (name, args, result)
+                codes.setdefault((case, index), set()).add(result.returncode)
+                continue
+            lines = result.stderr.decode("utf-8", "replace").splitlines()
+            assert result.returncode == 2, (name, case, args, result)
+            assert len(lines) == 1 and lines[0].startswith("perturb: "), (
+                name,
+                case,
+                lines,
+            )
+            assert result.stdout == b"", (name, case, result.stdout)
+            assert not written, (name, case, args)
+        assert all(len(seen) == 1 for seen in codes.values()), codes
+    print(
+        f"Invalid inputs: the three CLIs refuse {len(vectors['cases'])} edits of "
+        f"Python's files with every reader, {len(runs) - len(codes) * 3} runs, "
+        "and write nothing"
+    )
+
+
 def verify_manifest():
     """The test of #68 at the command lines: run --manifest refuses each
     credential form of conformance/manifest.json with exit 2, naming the key
@@ -2812,6 +3542,91 @@ def verify_manifest():
         f"Manifest: the three CLIs refuse {len(vectors['refused'])} credential "
         f"forms alike and accept {len(vectors['accepted'])} near misses"
     )
+
+
+def assert_search_injected(document):
+    assert any(
+        event["kind"] == "inject"
+        and event["rule"] > 0
+        and event.get("exposure") == "applied"
+        for candidate in document["candidates"]
+        for row in candidate["evidence"]
+        for event in row["events"]
+    ), "A canonical search must still show an applied injection"
+
+
+def verify_canonical_bytes():
+    """Native v3 writers agree on raw JSON bytes, including hostile punctuation."""
+    manifest = 'host=value "} ,"manifest": inside'
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        for definition in (
+            Path("experiments/stock/hold.json"),
+            Path("experiments/domains/lease-expiry.json"),
+        ):
+            for variant in ("broken", "fixed"):
+                for command in ("run", "explore"):
+                    folders = []
+                    for lang, cli in THREE:
+                        folder = (
+                            root / definition.parent.name / variant / command / lang
+                        )
+                        options = (
+                            ("--depth", "1", "--budget", "256")
+                            if command == "explore"
+                            else ()
+                        )
+                        produce(
+                            cli,
+                            command,
+                            definition,
+                            "--variant",
+                            variant,
+                            "--manifest",
+                            manifest,
+                            "--manifest",
+                            "a=first",
+                            "--out",
+                            folder,
+                            *options,
+                        )
+                        assert v3_evidence((folder / f"{command}.json").read_bytes())[
+                            1
+                        ] == {"a": "first", "host": manifest.partition("=")[2]}, folder
+                        folders.append(folder)
+                    names = sorted(p.name for p in folders[0].glob("*.json"))
+                    assert names
+                    assert all(
+                        sorted(p.name for p in folder.glob("*.json")) == names
+                        for folder in folders
+                    ), (
+                        definition,
+                        variant,
+                        command,
+                        [
+                            (folder.name, sorted(p.name for p in folder.glob("*.json")))
+                            for folder in folders
+                        ],
+                    )
+                    same_files(*folders, names=names)
+                    if command == "run":
+                        record = read_record(folders[0] / "run.json")
+                        assert record.verdict == (
+                            "violation" if variant == "broken" else "passed"
+                        )
+                        assert any(
+                            event.kind == "inject"
+                            and event.rule > 0
+                            and event.exposure in (None, "applied")
+                            for row in record.results
+                            for event in row.events
+                        ), "A canonical record must still show the injection"
+                    else:
+                        search = json.loads((folders[0] / "explore.json").read_bytes())
+                        assert_search_injected(search)
+                        if variant == "broken":
+                            assert search["verdict"] == "violation"
+    print("Canonical bytes: fact and timed run/search JSON from three native CLIs")
 
 
 def verify_goals():
@@ -3078,6 +3893,7 @@ def verify_sarif():
     )
     masked = (search(canary, "broken"), search(canary, "fixed"))
     lost = (search(rollout, "broken"), search(rollout, "fixed"))
+    moved = OUT / "compare-search" / "moved-findings" / "single" / "searches"
     record = OUT / "python" / "refund" / "broken" / "run.json"
     passed = OUT / "dotnet" / "refund" / "fixed" / "run.json"
     # The path each result is located at is the last argument.
@@ -3100,6 +3916,15 @@ def verify_sarif():
         ("explore-cut", ["explore", "--variant", "broken", "--budget", "2", gate], 3),
         ("regressed", ["compare-search", fixed, broken], 1),
         ("known", ["compare-search", broken, broken], 0),
+        (
+            "moved",
+            [
+                "compare-search",
+                moved / "baseline" / "explore.json",
+                moved / "harmless" / "explore.json",
+            ],
+            0,
+        ),
         ("cut", ["compare-search", broken, cut], 3),
         ("early", ["compare-search", early, broken], 3),
         ("masked", ["compare-search", *masked], 0),
@@ -3340,6 +4165,7 @@ def main():
     verify_migrate()
     verify_facts()
     verify_tolerance()
+    verify_distill()
     verify_outage()
     verify_budgets()
     verify_reconciled()
@@ -3349,7 +4175,9 @@ def main():
     verify_parallel()
     verify_domain_order()
     verify_output_claims()
+    verify_invalid_inputs()
     verify_manifest()
+    verify_canonical_bytes()
     verify_goals()
     verify_registered()
     verify_profiles()

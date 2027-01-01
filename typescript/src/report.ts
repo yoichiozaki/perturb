@@ -36,10 +36,10 @@ import {
 import { exact, orderedDefinition, type Candidate, type Exploration } from "./exploration.js";
 import {
   Float,
+  evidenceJson,
   pythonFloat,
   pythonJson,
   Registered,
-  V3,
   ValidationError,
   type Check,
   type Experiment,
@@ -603,8 +603,9 @@ export function comparisonJson(change: Comparison, layout: Layout = "spaced"): s
   return pythonJson(comparisonValue(change), layout);
 }
 
-function poolJson(summary: Pool): string {
-  return pythonJson(
+function poolJson(summary: Pool, version: string): string {
+  return evidenceJson(
+    version,
     {
       runs: summary.runs,
       seeds: summary.seeds,
@@ -995,7 +996,8 @@ export function report(
   mkdirSync(directory, { recursive: true });
   const page = template("report.html");
   const document = after.document();
-  const embedded = pythonJson(
+  const embedded = evidenceJson(
+    after.apiVersion,
     {
       before: before === null ? null : before.document(),
       after: document,
@@ -1006,12 +1008,14 @@ export function report(
   const outputs = new Map([
     ["report.html", page.replace(PLACEHOLDER, () => embedded)],
     ["junit.xml", junit(after)],
-    ["stats.json", statisticsJson(statistics(after), "indented")],
+    ["stats.json", evidenceJson(after.apiVersion, statisticsValue(statistics(after)), "indented")],
   ]);
-  if (change !== null) outputs.set("comparison.json", comparisonJson(change, "indented"));
+  if (change !== null) {
+    outputs.set("comparison.json", evidenceJson(after.apiVersion, comparisonValue(change), "indented"));
+  }
   if (options.sarif !== undefined) outputs.set("report.sarif", sarif(runSarif(after), options.sarif));
   // The record goes last: it is the evidence the other files are derived from.
-  outputs.set("run.json", pythonJson(document, "compact"));
+  outputs.set("run.json", evidenceJson(after.apiVersion, document, "compact"));
   publish(directory, outputs);
 }
 
@@ -1030,22 +1034,24 @@ export function reportPool(
   const change = before === null ? null : comparison(before, after);
   claim(directory, "pool");
   mkdirSync(directory, { recursive: true });
-  const outputs = new Map([["pool.json", poolJson(summary)]]);
-  if (change !== null) outputs.set("comparison.json", comparisonJson(change, "indented"));
+  const version = (after[0] as Run).apiVersion;
+  const outputs = new Map([["pool.json", poolJson(summary, version)]]);
+  if (change !== null) outputs.set("comparison.json", evidenceJson(version, comparisonValue(change), "indented"));
   publish(directory, outputs);
   return summary;
 }
 
 /**
- * finding-N.json as run reads it: indented when the file, with the platform's
- * line ends, holds at most the 64 KiB a definition may take, else compact. A
- * finding that does not fit even compact is refused (#62).
+ * finding-N.json as run reads it: canonical for perturb.dev/v3alpha1; else
+ * indented when the file, with the platform's line ends, holds at most the
+ * 64 KiB a definition may take, else compact. A finding that does not fit even
+ * compact is refused (#62).
  */
 function findingJson(plan: Experiment, number: number): string {
   const definition = orderedDefinition(plan.definition());
-  const indented = pythonJson(definition, "indented");
+  const indented = evidenceJson(plan.apiVersion, definition, "indented");
   if (indented.length + (indented.split("\n").length - 1) * (EOL.length - 1) <= 65536) return indented;
-  const compact = pythonJson(definition, "compact");
+  const compact = evidenceJson(plan.apiVersion, definition, "compact");
   if (compact.length > 65536) {
     throw new ValidationError(
       `Finding ${number} takes ${compact.length} bytes even compact, and run reads a definition of at most 65,536; ` +
@@ -1061,9 +1067,9 @@ function findingJson(plan: Experiment, number: number): string {
  * reproduces each finding. Each file is replaced whole and finding files of an
  * earlier exploration are removed. A folder that holds a run record, a pool or
  * a semantic search is refused rather than mixed, and a finding that run could
- * not read is refused before anything is written. A perturb.dev/v3alpha1
- * explore.json is compact (#62). With options.sarif, explore.sarif states the
- * same with each result located at that path.
+ * not read is refused before anything is written. The JSON files of a
+ * perturb.dev/v3alpha1 exploration are canonical (ADR 0080). With options.sarif,
+ * explore.sarif states the same with each result located at that path.
  */
 export function reportExploration(exploration: Exploration, directory: string, options: SarifOptions = {}): void {
   claim(directory, "exploration");
@@ -1071,11 +1077,12 @@ export function reportExploration(exploration: Exploration, directory: string, o
   const outputs = new Map(exploration.findings.map((plan, n) => [`finding-${n + 1}.json`, findingJson(plan, n + 1)]));
   mkdirSync(directory, { recursive: true });
   const document = exploration.document();
-  const compact = pythonJson(document, "compact");
+  const version = exploration.design.apiVersion;
+  const compact = evidenceJson(version, document, "compact");
   outputs.set("explore.html", page.replace(PLACEHOLDER, () => compact.replaceAll("<", "\\u003c")));
   outputs.set("junit.xml", explorationJunit(exploration));
   if (options.sarif !== undefined) outputs.set("explore.sarif", sarif(explorationSarif(exploration), options.sarif));
-  outputs.set("explore.json", exploration.design.apiVersion === V3 ? compact : pythonJson(document, "indented"));
+  outputs.set("explore.json", evidenceJson(version, document, "indented"));
   const stale = readdirSync(directory)
     .filter((name) => /^finding-[0-9]+\.json$/.test(name) && !outputs.has(name))
     .map((name) => join(directory, name));
@@ -1108,6 +1115,7 @@ export interface SearchChange {
   readonly issues: readonly string[];
   readonly before: string;
   readonly after: string;
+  readonly earlier?: { readonly finding: number; readonly faults: readonly JsonObject[] };
   readonly by?: readonly number[];
 }
 
@@ -1147,6 +1155,7 @@ export interface SearchComparison {
   readonly verdict: Verdict;
   readonly new: readonly SearchChange[];
   readonly persisting: readonly SearchChange[];
+  readonly moved: readonly SearchChange[];
   readonly masked: readonly SearchChange[];
   readonly unsearched: readonly SearchChange[];
   readonly fixed: readonly SearchChange[];
@@ -1201,6 +1210,216 @@ function subset(part: ReadonlySet<string>, whole: ReadonlySet<string>): boolean 
 /** The checks a finding broke: its check-N and unhandled issues. */
 function broken(c: Candidate): Set<string> {
   return new Set(c.issues.filter((i) => i.startsWith("check-") || i === "unhandled"));
+}
+
+interface ControlCall {
+  readonly operation: string;
+  readonly agent: string;
+  readonly invocation: number;
+}
+
+interface CallPair {
+  readonly before: number;
+  readonly after: number;
+}
+
+interface CallAlignment {
+  readonly before: readonly ControlCall[];
+  readonly after: readonly ControlCall[];
+  readonly beforePositions: ReadonlyMap<string, number>;
+  readonly afterPositions: ReadonlyMap<string, number>;
+  readonly longest: number;
+  readonly gaps: Map<string, number>;
+}
+
+function controlCalls(e: Exploration): ControlCall[] | null {
+  const first = e.boundary?.baseline[0];
+  if (first === undefined) return null;
+  const calls: ControlCall[] = [];
+  const invocations = new Map<string, number>();
+  for (const event of first.events) {
+    if (event.kind !== "call") continue;
+    const key = JSON.stringify([event.name, event.agent]);
+    const invocation = (invocations.get(key) ?? 0) + 1;
+    invocations.set(key, invocation);
+    calls.push({ operation: event.name, agent: event.agent, invocation });
+  }
+  return calls;
+}
+
+function callKey(operation: string, agent: string, invocation: number): string {
+  return JSON.stringify([operation, agent, invocation]);
+}
+
+function callPositions(calls: readonly ControlCall[]): Map<string, number> {
+  return new Map(calls.map((call, position) => [callKey(call.operation, call.agent, call.invocation), position]));
+}
+
+function callAlignment(before: Exploration, after: Exploration): CallAlignment | null {
+  if (before.boundary === null || after.boundary === null) return null;
+  const left = controlCalls(before);
+  const right = controlCalls(after);
+  if (left === null || right === null) return null;
+  return {
+    before: left,
+    after: right,
+    beforePositions: callPositions(left),
+    afterPositions: callPositions(right),
+    longest: lcsLength(left, right),
+    gaps: new Map(),
+  };
+}
+
+function faultShape(fault: Fault): string {
+  return JSON.stringify([fault.operation, fault.kind, fault.agent, fault.ms, fault.value, fault.calls]);
+}
+
+function lcsLength(
+  before: readonly ControlCall[],
+  after: readonly ControlCall[],
+  leftStart = 0,
+  leftEnd = before.length,
+  rightStart = 0,
+  rightEnd = after.length,
+): number {
+  const row = new Uint32Array(rightEnd - rightStart + 1);
+  for (let i = leftStart; i < leftEnd; i += 1) {
+    const left = before[i] as ControlCall;
+    let diagonal = 0;
+    for (let j = 1; j <= rightEnd - rightStart; j += 1) {
+      const above = row[j] as number;
+      const right = after[rightStart + j - 1] as ControlCall;
+      row[j] =
+        left.operation === right.operation && left.agent === right.agent
+          ? diagonal + 1
+          : Math.max(above, row[j - 1] as number);
+      diagonal = above;
+    }
+  }
+  return row[rightEnd - rightStart] as number;
+}
+
+/**
+ * Whether the fault pairs can all occur in one longest common subsequence.
+ * Repeated faults on one call retain their multiplicity but share one
+ * position pair for the gap calculation.
+ */
+function fitsLcs(alignment: CallAlignment, pairs: readonly CallPair[]): boolean {
+  if (pairs.length === 0) return false;
+  const unique = new Map<string, CallPair>();
+  for (const pair of pairs) {
+    const left = alignment.before[pair.before];
+    const right = alignment.after[pair.after];
+    if (
+      left === undefined ||
+      right === undefined ||
+      left.operation !== right.operation ||
+      left.agent !== right.agent
+    ) {
+      return false;
+    }
+    unique.set(`${String(pair.before)}:${String(pair.after)}`, pair);
+  }
+  const ordered = [...unique.values()].sort((a, b) => a.before - b.before || a.after - b.after);
+  for (let i = 1; i < ordered.length; i += 1) {
+    const prior = ordered[i - 1] as CallPair;
+    const current = ordered[i] as CallPair;
+    if (current.before <= prior.before || current.after <= prior.after) return false;
+  }
+
+  let covered = 0;
+  let left = -1;
+  let right = -1;
+  for (const pair of ordered) {
+    const key = `${String(left + 1)}:${String(pair.before)}:${String(right + 1)}:${String(pair.after)}`;
+    let gap = alignment.gaps.get(key);
+    if (gap === undefined) {
+      gap = lcsLength(alignment.before, alignment.after, left + 1, pair.before, right + 1, pair.after);
+      alignment.gaps.set(key, gap);
+    }
+    covered += gap + 1;
+    left = pair.before;
+    right = pair.after;
+  }
+  const tailKey = `${String(left + 1)}:${String(alignment.before.length)}:${String(right + 1)}:${String(alignment.after.length)}`;
+  let tail = alignment.gaps.get(tailKey);
+  if (tail === undefined) {
+    tail = lcsLength(
+      alignment.before,
+      alignment.after,
+      left + 1,
+      alignment.before.length,
+      right + 1,
+      alignment.after.length,
+    );
+    alignment.gaps.set(tailKey, tail);
+  }
+  return covered + tail === alignment.longest;
+}
+
+function faultMultiset(candidate: Candidate): string {
+  return JSON.stringify(candidate.faults.map(faultShape).sort());
+}
+
+function movedAlignment(
+  earlier: Candidate,
+  later: Candidate,
+  alignment: CallAlignment,
+): boolean {
+  if (earlier.faults.length !== later.faults.length || earlier.faults.length === 0) return false;
+  const oldGroups = new Map<string, Fault[]>();
+  const newGroups = new Map<string, Fault[]>();
+  for (const fault of earlier.faults) oldGroups.set(faultShape(fault), [...(oldGroups.get(faultShape(fault)) ?? []), fault]);
+  for (const fault of later.faults) newGroups.set(faultShape(fault), [...(newGroups.get(faultShape(fault)) ?? []), fault]);
+  if (
+    oldGroups.size !== newGroups.size ||
+    [...oldGroups].some(([shape, faults]) => newGroups.get(shape)?.length !== faults.length)
+  ) {
+    return false;
+  }
+
+  const pairs: CallPair[] = [];
+  for (const [shape, oldFaults] of oldGroups) {
+    const newFaults = [...(newGroups.get(shape) as Fault[])];
+    const order = (a: Fault, b: Fault): number => (a.invocation ?? -1) - (b.invocation ?? -1);
+    const orderedOld = [...oldFaults].sort(order);
+    newFaults.sort(order);
+    for (let i = 0; i < orderedOld.length; i += 1) {
+      const oldFault = orderedOld[i] as Fault;
+      const newFault = newFaults[i] as Fault;
+      const oldPosition =
+        oldFault.invocation === null
+          ? undefined
+          : alignment.beforePositions.get(callKey(oldFault.operation, oldFault.agent ?? "", oldFault.invocation));
+      const newPosition =
+        newFault.invocation === null
+          ? undefined
+          : alignment.afterPositions.get(callKey(newFault.operation, newFault.agent ?? "", newFault.invocation));
+      if (
+        oldPosition === undefined ||
+        newPosition === undefined ||
+        oldFault.invocation === null ||
+        newFault.invocation === null
+      ) {
+        return false;
+      }
+      pairs.push({ before: oldPosition, after: newPosition });
+    }
+  }
+  return fitsLcs(alignment, pairs);
+}
+
+function invocationTuple(candidate: Candidate): number[] {
+  return candidate.faults.map((fault) => fault.invocation ?? 0);
+}
+
+function compareInvocationTuples(a: Candidate, b: Candidate): number {
+  const left = invocationTuple(a);
+  const right = invocationTuple(b);
+  for (let i = 0; i < Math.min(left.length, right.length); i += 1) {
+    if (left[i] !== right[i]) return (left[i] as number) - (right[i] as number);
+  }
+  return left.length - right.length;
 }
 
 function plural(n: number, one: string, many: string): string {
@@ -1287,37 +1506,106 @@ export function compareSearches(before: Exploration, after: Exploration): Search
 
   const fresh: SearchChange[] = [];
   const persisting: SearchChange[] = [];
+  const moved: SearchChange[] = [];
   const masked: SearchChange[] = [];
   const unsearched: SearchChange[] = [];
   const fixed: SearchChange[] = [];
   const unresolved: SearchChange[] = [];
+  const exactFindings = new Set<string>();
+  const laterViolations: { readonly candidate: Candidate; readonly number: number; readonly index: number }[] = [];
   let hidden = 0;
-  after.candidates
-    .filter((c) => c.verdict === "violation")
-    .forEach((c, i) => {
-      const set = faultKeys(c.faults);
-      const first = known.get(faultSet(c.faults));
-      const status = first === undefined ? "not run" : first.verdict;
-      if (first !== undefined && status === "violation") {
-        (subset(broken(c), broken(first)) ? persisting : fresh).push(change(i + 1, c, status, "violation"));
-        return;
+  let findingNumber = 0;
+  after.candidates.forEach((c, index) => {
+    if (c.verdict !== "violation") return;
+    findingNumber += 1;
+    const key = faultSet(c.faults);
+    const first = known.get(key);
+    const status = first === undefined ? "not run" : first.verdict;
+    if (first !== undefined && status === "violation") {
+      exactFindings.add(key);
+      (subset(broken(c), broken(first)) ? persisting : fresh).push(change(findingNumber, c, status, "violation"));
+    } else {
+      laterViolations.push({ candidate: c, number: findingNumber, index });
+    }
+  });
+
+  const laterBySignature = new Map<
+    string,
+    { readonly candidate: Candidate; readonly number: number; readonly index: number }[]
+  >();
+  for (const later of laterViolations) {
+    const signature = faultMultiset(later.candidate);
+    laterBySignature.set(signature, [...(laterBySignature.get(signature) ?? []), later]);
+  }
+  for (const candidates of laterBySignature.values()) {
+    candidates.sort(
+      (a, b) => compareInvocationTuples(a.candidate, b.candidate) || a.number - b.number,
+    );
+  }
+
+  let alignment: CallAlignment | null | undefined;
+  const claimedLater = new Set<number>();
+  const movedEarlier = new Set<string>();
+  for (const earlier of found) {
+    const earlierKey = faultSet(earlier.candidate.faults);
+    if (exactFindings.has(earlierKey)) continue;
+    const candidates = laterBySignature.get(faultMultiset(earlier.candidate)) ?? [];
+    let selected: (typeof laterViolations)[number] | undefined;
+    for (const later of candidates) {
+      if (
+        claimedLater.has(later.index) ||
+        !subset(broken(later.candidate), broken(earlier.candidate)) ||
+        faultSet(later.candidate.faults) === earlierKey
+      ) {
+        continue;
       }
-      const held = covered(c);
-      const by = first === undefined ? found.filter((f) => subset(f.set, held)).map((f) => f.number) : [];
-      if (by.length > 0) {
-        const hiddenBy = new Set(found.filter((f) => by.includes(f.number)).flatMap((f) => [...broken(f.candidate)]));
-        if (!subset(broken(c), hiddenBy)) hidden += 1;
-        masked.push({ ...change(i + 1, c, status, "violation"), by });
-      } else if ((status === "not run" || status === "incomplete") && uncovered(set, c)) {
-        unsearched.push(change(i + 1, c, status, "violation"));
-      } else {
-        fresh.push(change(i + 1, c, status, "violation"));
+      if (alignment === undefined) alignment = callAlignment(before, after);
+      if (alignment !== null && movedAlignment(earlier.candidate, later.candidate, alignment)) {
+        selected = later;
+        break;
       }
-    });
+    }
+    const later = selected;
+    if (later !== undefined) {
+      moved.push({
+        ...change(later.number, later.candidate, "violation", "violation"),
+        earlier: {
+          finding: earlier.number,
+          faults: earlier.candidate.faults.map(exact),
+        },
+      });
+      claimedLater.add(later.index);
+      movedEarlier.add(earlierKey);
+    }
+  }
+
+  for (const later of laterViolations) {
+    if (claimedLater.has(later.index)) continue;
+    const c = later.candidate;
+    const set = faultKeys(c.faults);
+    const first = known.get(faultSet(c.faults));
+    const status = first === undefined ? "not run" : first.verdict;
+    const held = covered(c);
+    const by = first === undefined ? found.filter((f) => subset(f.set, held)).map((f) => f.number) : [];
+    if (by.length > 0) {
+      const hiddenBy = new Set(found.filter((f) => by.includes(f.number)).flatMap((f) => [...broken(f.candidate)]));
+      if (!subset(broken(c), hiddenBy)) hidden += 1;
+      masked.push({ ...change(later.number, c, status, "violation"), by });
+    } else if ((status === "not run" || status === "incomplete") && uncovered(set, c)) {
+      unsearched.push(change(later.number, c, status, "violation"));
+    } else {
+      fresh.push(change(later.number, c, status, "violation"));
+    }
+  }
   for (const { number, candidate } of found) {
-    const status = now.get(faultSet(candidate.faults))?.verdict ?? "not run";
+    const key = faultSet(candidate.faults);
+    if (exactFindings.has(key) || movedEarlier.has(key)) continue;
+    const status = now.get(key)?.verdict ?? "not run";
     if (status === "passed") fixed.push(change(number, candidate, "violation", status));
     else if (status !== "violation") unresolved.push(change(number, candidate, "violation", status));
+  }
+  for (const category of [fresh, persisting, masked, unsearched]) {
+    category.sort((a, b) => a.finding - b.finding);
   }
 
   const prefixes = (e: Exploration): string[] => ["", ...e.candidates.map((c) => faultSet(c.faults))];
@@ -1384,6 +1672,7 @@ export function compareSearches(before: Exploration, after: Exploration): Search
     verdict,
     new: fresh,
     persisting,
+    moved,
     masked,
     unsearched,
     fixed,
@@ -1460,6 +1749,14 @@ function searchEntries(change: SearchComparison): [string, string][] {
   for (const c of change.persisting) {
     entries.push(["persisting", `persisting finding-${c.finding}: ${trigger(c.faults)}: ${c.issues.join(" ")}`]);
   }
+  for (const c of change.moved) {
+    const earlier = c.earlier as { finding: number; faults: readonly JsonObject[] };
+    entries.push([
+      "moved",
+      `moved finding-${c.finding}: ${trigger(c.faults)} ` +
+        `(from finding-${earlier.finding}: ${trigger(earlier.faults)}): ${c.issues.join(" ")}`,
+    ]);
+  }
   for (const c of change.masked) {
     entries.push([
       "masked",
@@ -1485,7 +1782,7 @@ export function searchLines(change: SearchComparison): string[] {
   const lines = [
     `${change.name} ${change.before.variant} to ${change.after.variant}: ${change.verdict}; ` +
       `${change.new.length} new, ${change.persisting.length} persisting, ` +
-      `${change.masked.length} masked, ${change.unsearched.length} unsearched, ` +
+      `${change.moved.length} moved, ${change.masked.length} masked, ${change.unsearched.length} unsearched, ` +
       `${change.fixed.length} fixed, ${change.unresolved.length} unresolved, ${change.lost.length} lost`,
   ];
   for (const [, text] of searchEntries(change)) lines.push(`  ${text}`);
@@ -1500,7 +1797,8 @@ export function searchLines(change: SearchComparison): string[] {
 /**
  * One testcase for the later search, one per finding and one per lost call: a
  * new finding fails, a persisting, masked or unresolved one is skipped, an
- * unsearched finding and a lost call are errors, and a fixed finding passes.
+ * unsearched finding and a lost call are errors, a moved finding is skipped,
+ * and a fixed finding passes.
  */
 function searchJunit(change: SearchComparison): string {
   const cases: [string, [string, string, string] | null][] = [];
@@ -1512,6 +1810,17 @@ function searchJunit(change: SearchComparison): string {
     cases.push([trigger(c.faults), ["failure", "new", `before: ${c.before}; ${c.issues.join(" ")}`]]);
   }
   for (const c of change.persisting) cases.push([trigger(c.faults), ["skipped", "persisting", c.issues.join(" ")]]);
+  for (const c of change.moved) {
+    const earlier = c.earlier as { finding: number; faults: readonly JsonObject[] };
+    cases.push([
+      trigger(c.faults),
+      [
+        "skipped",
+        "moved",
+        `from finding-${earlier.finding}: ${trigger(earlier.faults)}; ${c.issues.join(" ")}`,
+      ],
+    ]);
+  }
   for (const c of change.masked) {
     cases.push([trigger(c.faults), ["skipped", "masked", `by ${by(c)}; ${c.issues.join(" ")}`]]);
   }
@@ -1653,6 +1962,13 @@ const SARIF_RULES: readonly (readonly [string, string, string, string])[] = [
     "A run that declares independent sampling states whether its treatments rule out the failure rate the " +
       "definition tolerates. A warning means too few treatments or no tolerance; a note means the arms already " +
       "show the failure or the missing treatments.",
+  ],
+  [
+    "moved",
+    "note",
+    "A finding shifted from an earlier invocation",
+    "compare-search matched a finding to an earlier finding at shifted invocations: it is known and does not " +
+      "fail the comparison.",
   ],
 ];
 
@@ -1827,9 +2143,10 @@ export function reportSearchComparison(
   claim(directory, "comparison");
   const page = template("changes.html");
   mkdirSync(directory, { recursive: true });
-  const compact = pythonJson(change, "compact");
+  const version = after.design.apiVersion;
+  const compact = evidenceJson(version, change, "compact");
   const outputs = new Map([
-    ["changes.json", pythonJson(change, "indented")],
+    ["changes.json", evidenceJson(version, change, "indented")],
     ["changes.xml", searchJunit(change)],
     ["changes.html", page.replace(PLACEHOLDER, () => compact.replaceAll("<", "\\u003c"))],
   ]);

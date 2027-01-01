@@ -259,6 +259,8 @@ def gates(job=None, quick=False, gather=False):
     # The reference interpreter must still compute every vector; the suites
     # above already ran the three SDKs against them.
     yield [PY, "conformance/generate.py", "--check", "--oracle-only"]
+    if group == "checks" and not quick:
+        yield [PY, "conformance/mutations.py", "--common-mode"]
     yield [
         PY,
         "integrations/agents/table.py",
@@ -394,6 +396,9 @@ def split(group, shard):
                 "Release",
                 "--no-restore",
             ]
+        if part in ("tests", "hosts"):
+            # The tests run the TypeScript command line, and the hosts the
+            # Node.js host that its build compiles.
             yield from TYPESCRIPT[:2]
         yield [
             PY,
