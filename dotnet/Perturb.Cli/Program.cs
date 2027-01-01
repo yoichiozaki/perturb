@@ -30,7 +30,7 @@ namespace Perturb.Cli
     {
         // The usage of the Python command line's parsers, as the TypeScript command line prints it (ADR 0046).
         private const string Usage = """
-            usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,compare-campaign,pool,explore,verify-search,compare-search,plan-campaign,verify-campaign,migrate} ...
+            usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,compare-campaign,pool,explore,verify-search,compare-search,plan-campaign,verify-campaign,distill,migrate} ...
 
             Run Perturb experiments on the built-in simulations and read records. Options
             go before or after the paths, as --name value or --name=value; -h or --help
@@ -76,6 +76,8 @@ namespace Perturb.Cli
                                      predeclare the tasks, samples and failure rate gate
               verify-campaign PLAN RECORD [RECORD ...] --out DIR
                                      verify all planned cells and write campaign.json
+              distill PATH --trial N --out FILE [--model OP]
+                                     write an offline definition from a failed treatment in a run record
               migrate PATH [--check] [--out PATH]
                                      write definitions in a file or directory as
                                      perturb.dev/v3alpha1 and print each change that can
@@ -90,7 +92,7 @@ namespace Perturb.Cli
 
         private static readonly string[] Names =
             ["semantic", "init", "validate", "run", "replay", "report", "compare", "compare-campaign", "pool", "explore", "verify-search",
-                "compare-search", "plan-campaign", "verify-campaign", "migrate"];
+                "compare-search", "plan-campaign", "verify-campaign", "distill", "migrate"];
 
         /// <param name="stopRequested">Checked before each operation, as the CLI's first Ctrl+C.</param>
         public static async Task<int> ExecuteAsync(string[] args, CancellationToken token = default,
@@ -164,6 +166,16 @@ namespace Perturb.Cli
                         }
                     case "replay":
                         return Replay(LoadRun(options.Path));
+                    case "distill":
+                        {
+                            var text = Run.Distill(Read(options.Path, Run.ByteLimit), options.Integer("--trial")!.Value,
+                                options.Model ?? "model");
+                            token.ThrowIfCancellationRequested();
+                            using (var output = File.Open(options.Out!, FileMode.CreateNew, FileAccess.Write))
+                                output.Write(Encoding.UTF8.GetBytes(text));
+                            Console.WriteLine($"Created {options.Out}");
+                            return 0;
+                        }
                     case "verify-search":
                         {
                             var found = Exploration.Parse(Read(options.Path, Exploration.ByteLimit));
@@ -347,7 +359,7 @@ namespace Perturb.Cli
                 var (experiment, hosted, _) = Definition(options.Path);
                 var runner = new Runner(ScenarioRegistry.BuiltIns(), hosted,
                     stop: () => stopRequested?.Invoke() == true || (stopFile is not null && Path.Exists(stopFile)));
-                runner.Validate(experiment);
+                runner.ValidateExecution(experiment);
                 if (seed is { } chosen)
                     experiment = experiment.Derive(experiment.Faults, null, seed: chosen);
                 _ = Runner.Provenance(manifest);

@@ -23,6 +23,7 @@ from .model import (
     SLOTS,
     Experiment,
     Fault,
+    _read_definition,
     check_manifest,
     decode,
     integer,
@@ -34,6 +35,7 @@ from .reporting import (
     _trigger,
     claim,
     comparison,
+    distill,
     exit_code,
     explain,
     pool,
@@ -81,15 +83,10 @@ def _scaffold(agent: str) -> int:
 def _definition(path: Path) -> tuple[Experiment, dict[str, Intervention]]:
     """A definition of a built-in target, read with the custom kinds its host
     registers, and those kinds' handlers."""
-    # Experiment.load gives the errors of a file this cannot read.
-    try:
-        with path.open("rb") as stream:
-            raw = decode(stream.read(65536).decode("utf-8"))
-    except (OSError, ValueError):
-        raw = None
-    target = raw.get("target") if isinstance(raw, dict) else None
+    raw = _read_definition(path)
+    target = raw.get("target")
     hosted = kinds(target) if isinstance(target, str) else {}
-    return Experiment.load(path, custom=frozenset(hosted)), hosted
+    return Experiment.parse(raw, custom=frozenset(hosted)), hosted
 
 
 def _migrate(path: Path, check: bool, out: Path | None) -> int:
@@ -474,6 +471,15 @@ def main() -> int:
     verifying.add_argument(
         "--out", action=_Once, type=Path, required=True, metavar="FOLDER"
     )
+    distilling = commands.add_parser(
+        "distill",
+        allow_abbrev=False,
+        help="write an offline definition from a failed treatment in a run record",
+    )
+    distilling.add_argument("path", type=Path)
+    distilling.add_argument("--trial", action=_Once, type=_strict_int, required=True)
+    distilling.add_argument("--out", action=_Once, type=Path, required=True)
+    distilling.add_argument("--model", action=_Once, default="model", metavar="OP")
     migrating = commands.add_parser(
         "migrate",
         allow_abbrev=False,
@@ -524,12 +530,25 @@ def main() -> int:
             print(f"{comparison_result['name']} campaign comparison {paired_verdict}")
             print(args.out / "comparison.json")
             return EXIT[after_verdict]
+        if args.command == "distill":
+            plan = distill(args.path, args.trial, model=args.model)
+            definition = plan.definition()
+            definition["faults"] = [_exact(f) for f in plan.faults]
+            data = (json.dumps(definition, sort_keys=True, indent=2) + "\n").encode()
+            if len(data) > 65536:
+                raise ValueError("Distilled definition exceeds 64 KiB")
+            with args.out.open("xb") as stream:
+                stream.write(data)
+            print(f"Created {args.out}")
+            return 0
         if args.command == "migrate":
             return _migrate(args.path, args.check, args.out)
         if args.command == "explore":
             manifest = check_manifest(dict(_pair(item) for item in args.manifest))
             claim(args.out, "exploration")
             plan, hosted = _definition(args.path)
+            if plan.script is not None:
+                raise ValueError("Built-in scenarios cannot run a recorded script")
             workload, ops = builtin(plan.target, args.variant)
             found = _cooperatively(
                 lambda stop: explore(
@@ -647,6 +666,8 @@ def main() -> int:
             if not args.dry_run:
                 claim(args.out, "report")
             plan, hosted = _definition(args.path)
+            if plan.script is not None:
+                raise ValueError("Built-in scenarios cannot run a recorded script")
             if args.seed is not None:
                 plan = replace(plan, seed=integer(args.seed, 0, 1000000))
             workload, ops = builtin(plan.target, args.variant)

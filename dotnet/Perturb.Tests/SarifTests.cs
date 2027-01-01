@@ -12,7 +12,7 @@ namespace Perturb.Tests;
 public sealed class SarifTests : IDisposable
 {
     private static readonly string[] Rules =
-        ["violation", "finding", "new", "incomplete", "unsearched", "lost", "unresolved", "persisting", "masked", "assurance"];
+        ["violation", "finding", "new", "incomplete", "unsearched", "lost", "unresolved", "persisting", "masked", "assurance", "moved"];
 
     private readonly string root = Directory.CreateTempSubdirectory("perturb-sarif-").FullName;
 

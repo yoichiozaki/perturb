@@ -22,7 +22,10 @@ internal static class PythonJson
         Spaced,
 
         /// <summary><c>indent=2</c>, with <c>"\n"</c> line ends that a writer turns into the platform's.</summary>
-        Indented
+        Indented,
+
+        /// <summary><c>indent=2, sort_keys=True</c> for a distilled definition.</summary>
+        SortedIndented
     }
 
     // The members that are floats in Python. The canonical encoding (ADR 0080) writes their integral values as integers,
@@ -53,7 +56,9 @@ internal static class PythonJson
             case JsonValueKind.Object:
                 {
                     var members = value.EnumerateObject().ToList();
-                    if (order?.Invoke(path) is { } keys)
+                    if (layout == Layout.SortedIndented)
+                        members = [.. members.OrderBy(m => m.Name, StringComparer.Ordinal)];
+                    else if (order?.Invoke(path) is { } keys)
                         members = [.. members.OrderBy(m => Array.IndexOf(keys, m.Name) is var i && i < 0 ? keys.Length : i)];
                     Open(text, '{', '}', members.Count, layout, depth, (n, inner) =>
                     {
@@ -103,10 +108,10 @@ internal static class PythonJson
         for (int n = 0; n < count; n++)
         {
             if (n > 0) text.Append(layout == Layout.Spaced ? ", " : ",");
-            if (layout == Layout.Indented) text.Append('\n').Append(' ', 2 * (depth + 1));
+            if (layout is Layout.Indented or Layout.SortedIndented) text.Append('\n').Append(' ', 2 * (depth + 1));
             item(n, depth + 1);
         }
-        if (layout == Layout.Indented) text.Append('\n').Append(' ', 2 * depth);
+        if (layout is Layout.Indented or Layout.SortedIndented) text.Append('\n').Append(' ', 2 * depth);
         text.Append(close);
     }
 

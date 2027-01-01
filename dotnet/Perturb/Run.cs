@@ -38,7 +38,7 @@ public sealed record Result(int Trial, string Arm, string Outcome, IReadOnlyList
         Declared ? [.. Decisions.Select(Obligations.Stated.Of)] : null;
 }
 
-public sealed record Run(string ApiVersion, string Name, string Target, string Variant,
+public sealed partial record Run(string ApiVersion, string Name, string Target, string Variant,
     IReadOnlyList<Result> Results, JsonElement Design)
 {
     /// <summary>The most a reader reads of a record: all of it for an <see cref="Experiment.V3"/> record or exploration,
@@ -180,7 +180,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
     private static readonly string[] DesignFields =
     [
         "name", "target", "hypothesis", "faults", "checks", "facts", "trials", "seed", "max_calls", "deadline_ms",
-        "apiVersion", "profile", "sampling", "tolerance", "confidence", "domains"
+        "apiVersion", "profile", "sampling", "tolerance", "confidence", "domains", "script"
     ];
 
     internal static string[]? Order(string path) => path switch { "" => RecordFields, "design" => DesignFields, _ => null };
@@ -823,7 +823,8 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
     }
 
     /// <summary>Replays a v1 or v1alpha1 trace; returns what <see cref="Attempts"/> returns.</summary>
-    private static (bool Injected, bool Unfinished) Trace(Result row, Experiment plan, bool legacy)
+    private static (bool Injected, bool Unfinished) Trace(Result row, Experiment plan, bool legacy,
+        Dictionary<int, int>? sources = null)
     {
         int sequence = 0;
         TraceEvent? call = null;
@@ -839,6 +840,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         // The engine records a selected response_loss right after the commit it follows.
         bool owed = false;
         int? owedRule = null;
+        int committed = 0;
         foreach (var e in row.Events)
         {
             if (e == null || e.Seq != ++sequence || e.Kind is not ("call" or "commit" or "inject" or "mark" or "note")
@@ -888,6 +890,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                     if (held[n].Call.Name == e.Name && held[n].Call.Agent == e.Agent) candidates.Add(n);
                 if (same && (loss == wanted || !candidates.Any(n => held[n].Loss == wanted)))
                 {
+                    committed = call!.Seq;
                     call = null;
                     owedRule = loss;
                 }
@@ -897,6 +900,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                     if (match < 0) throw new FormatException("Commit without a matching dispatch.");
                     // An intervening non-deferred call must have finished before a held call resumed.
                     call = null;
+                    committed = held[match].Call.Seq;
                     owedRule = held[match].Loss;
                     held.RemoveAt(match);
                 }
@@ -913,6 +917,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 if (!eligible || source == null || rule.Kind != e.Name || e.Agent != source.Agent
                     || (afterCommit && source.Kind != "commit"))
                     throw new FormatException("Injection does not match schedule or phase.");
+                sources?.Add(e.Seq, afterCommit ? committed : source.Seq);
                 schedule.Applications[index]++;
                 if (afterCommit) (owed, owedRule) = (false, null);
                 if (rule.Kind == "defer") deferred = true;
@@ -943,11 +948,19 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             if (ok != true) expectedIssues.Add(ok == false ? $"check-{i + 1}" : $"missing-{i + 1}");
         }
         if (row.Arm == "treatment") expectedIssues.AddRange(Runner.RuleIssues(plan, row.Events));
+        if (plan.Script?.Diverged(row.Arm, row.Events) == true) expectedIssues.Add("diverged");
         var declared = new List<string>();
         bool seenMiss = false;
         int lastCheck = 0, lastMiss = 0;
         foreach (var issue in row.Issues)
         {
+            if (issue == "diverged")
+            {
+                if (row.Issues[^1] != issue) throw new FormatException("Divergence is the last issue.");
+                missing = true;
+                declared.Add(issue);
+                continue;
+            }
             if (issue == null || issue.Split('-') is not [var kind, var text] || text.StartsWith('0')
                 || !int.TryParse(text, System.Globalization.NumberStyles.None, null, out int n) || n <= 0)
                 throw new FormatException("Invalid issue.");

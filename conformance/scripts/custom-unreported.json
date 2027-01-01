@@ -1,0 +1,7 @@
+{
+  "name": "custom-unreported",
+  "operations": {"work": "call"},
+  "handlers": {"silent": {"effect": "continue"}},
+  "steps": [{"call": "work"}, {"mark": "done"}],
+  "metrics": {"errors": {"count": "errors"}}
+}

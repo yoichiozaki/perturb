@@ -47,7 +47,16 @@ from .engine import (
 from .engine import run as _run
 from .exploration import MAX_BUDGET, MAX_DEPTH, Exploration, _bounded
 from .exploration import explore as _explore
-from .model import V3, Capability, Check, Experiment, Fault, check_manifest, label
+from .model import (
+    V3,
+    Capability,
+    Check,
+    Experiment,
+    Fault,
+    _read_definition,
+    check_manifest,
+    label,
+)
 from .reporting import claim, report, report_exploration
 
 E = TypeVar("E")
@@ -1093,13 +1102,26 @@ class Harness(Generic[E, A]):
         nothing runs. With ``historical``, the definition's own checks judge
         the arms, as they were saved, and a rule it does not name is measured
         but not judged."""
+        # Discovering the custom fault kinds builds an agent. Reject a script
+        # before that can construct a live client, even for a file definition.
+        source = (
+            definition
+            if isinstance(definition, Experiment)
+            else _read_definition(definition)
+        )
+        scripted = (
+            source.script is not None
+            if isinstance(source, Experiment)
+            else "script" in source
+        )
+        if scripted:
+            raise ValueError("The attached agent cannot run a recorded script")
         capabilities = await self.capabilities()
-        if isinstance(definition, Experiment):
-            plan = definition
-        else:
-            plan = Experiment.load(
-                definition, custom=frozenset(self._interventions or {})
-            )
+        plan = (
+            source
+            if isinstance(source, Experiment)
+            else Experiment.parse(source, custom=frozenset(self._interventions))
+        )
         if plan.target != self.name:
             raise ValueError(
                 f"The definition tests {plan.target!r}, not this harness ({self.name!r})"
@@ -1356,7 +1378,20 @@ class Harness(Generic[E, A]):
                 if self._instrument is not None:
                     self._instrument(agent, wiring)
                 try:
-                    await self._send(agent, prompt)
+                    answer = self._send(agent, prompt)
+                    if not inspect.isawaitable(answer):
+                        raise HarnessError(
+                            "send must return an awaitable; wrap a synchronous one "
+                            "in perturb.adapters.sync.send"
+                        )
+                    if _unfinished(await answer):
+                        raise HarnessError(
+                            "send returned an awaitable or a generator, so the "
+                            "request never ran; await or consume it within send"
+                        )
+                except HarnessError:
+                    # The host's defect, not the agent's behavior.
+                    raise
                 except Exception as error:
                     # A fault the agent did not handle fails the arm as
                     # unhandled, however a framework wrapped it.
@@ -1458,7 +1493,9 @@ def attach(
     :func:`perturb.adapters.transport.wire_model` and plain tool functions with
     :func:`perturb.adapters.tools.wire_tools`, unless a framework adapter's
     ``instrument`` wires them. ``send(agent, prompt)`` runs
-    one request. ``commits`` gives each tool that writes a probe that reads the
+    one request on the event loop and returns an awaitable; wrap a synchronous one
+    in :func:`perturb.adapters.sync.send` to run it in a worker thread.
+    ``commits`` gives each tool that writes a probe that reads the
     version of the system of record; ``reads`` names tools that only read;
     ``stale`` gives a read the stale answer it returns under a ``replace``
     fault. Every other tool is an opaque call. An environment may be a context
@@ -1490,6 +1527,17 @@ def attach(
 
 async def _value(value: object) -> Any:
     return await value if inspect.isawaitable(value) else value
+
+
+def _unfinished(result: object) -> bool:
+    """Whether a function returned before its work ran."""
+    if inspect.iscoroutine(result):
+        result.close()  # Never awaited, by design.
+    return (
+        inspect.isawaitable(result)
+        or inspect.isgenerator(result)
+        or inspect.isasyncgen(result)
+    )
 
 
 def _goal(rule: Rule) -> Callable[[Observation], bool | None]:

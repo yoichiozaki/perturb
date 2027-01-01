@@ -6,6 +6,22 @@ A scenario is one isolated run of your agent ([the guide](../api.md) explains th
 
 Install the wheel with the extras you need: `perturb-agents[agent-framework]` adds Microsoft Agent Framework, and `perturb-agents[http]` adds `httpx2` for the HTTP adapter. The core has no runtime dependencies. The public API is in `perturb`; adapters are in `perturb.adapters`, and record files are handled by `perturb.reporting`.
 
+A synchronous scenario can be passed as `perturb.adapters.sync.scenario(fn)`.
+It runs `fn(session)` in a daemon thread of the arm's own, with a copy of the current
+context; it must return the metrics dictionary, not an awaitable or a generator. This adapter
+does not make the session's asynchronous operations synchronous: those still
+need an asynchronous caller on the owning event loop. The plain-tool and HTTP
+adapters support synchronous tools and clients from the worker. For
+[`attach`](attach.md), wrap a synchronous `send` in `perturb.adapters.sync.send(fn)`;
+it runs the same way.
+
+A deadline or caller cancellation abandons the worker, not the underlying
+thread. Isolate its external state per arm: the worker can still produce
+external effects after the arm ends, while later requests to the ended session
+are refused. Neither later arms nor the end of `asyncio.run` waits for an
+abandoned worker, and the exit of the process stops it wherever it is, without
+running its `finally` blocks.
+
 ### Run an experiment
 
 ```python
@@ -76,7 +92,7 @@ async def scenario(session: Session) -> dict[str, int]:
 - `@session.instrument(name)` decorates an async function as a `call` operation.
 - One arm runs one operation at a time. Concurrent operations wait for each other; outside a gather they go in the order they arrive.
 - An armed fault raises `Injected`, with `kind` set to the fault kind. Catch it where your application would handle a dependency failure.
-- `session.mark(name)` records a state that rules (`after`) and built-in checks refer to, such as `handoff` or `replied`. `session.note(name)` records a diagnostic that rules and built-in checks ignore (`within` windows do not count notes); host-registered evaluators still receive the full event tuple including notes.
+- `session.mark(name)` records a state that rules (`after`) and built-in checks refer to, such as `handoff` or `replied`. `session.note(name)` records a diagnostic that rules and built-in checks ignore (`within` windows do not count notes); host-registered evaluators still receive the full event tuple including notes. `mark`, `note` and `observe` can be called from any thread while the arm runs; a report made after the arm ended is refused.
 - `session.spawn(factory)` starts managed child work. Await it before returning. Raw tasks and threads are invisible to Perturb and are not cancelled at the deadline.
 - `await session.gather(*factories)` runs work at once, such as parallel tool calls, with Perturb choosing the order of its operations, and returns the results in order ([concurrent calls](#concurrent-calls)).
 - `session.stop()` ends the arm as Aborted. It raises `ExperimentStopped`, a `BaseException`, so a framework that turns `Exception` into a tool error cannot swallow it. If something swallows it anyway, the arm still ends Aborted.

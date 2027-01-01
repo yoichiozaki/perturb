@@ -32,6 +32,7 @@
     "Perturb.Adapters.ScriptStep: System.ValueType System.IEquatable`1[Perturb.Adapters.ScriptStep]",
     "Perturb.Adapters.ScriptedModel.Int32 Requests read:True write:",
     "Perturb.Adapters.ScriptedModel.Int32 get_Requests()",
+    "Perturb.Adapters.ScriptedModel.Perturb.Adapters.ScriptedModel Recorded(Perturb.RecordedScript, System.Func`2[System.String,System.Text.Json.Nodes.JsonObject], System.String) script,arguments,arm",
     "Perturb.Adapters.ScriptedModel.Void .ctor(System.Func`2[Perturb.Adapters.Turn,Perturb.Adapters.ScriptStep], System.String) script,model=scripted",
     "Perturb.Adapters.ScriptedModel: System.Net.Http.HttpMessageHandler System.IDisposable",
     "Perturb.Adapters.ToolCall.System.String Name read:True write:True",
@@ -170,6 +171,10 @@
     "Perturb.Domain.System.String Name read:True write:True",
     "Perturb.Domain.Void .ctor(System.String, System.Collections.Generic.IReadOnlyList`1[System.String]) Name,Operations",
     "Perturb.Domain: System.Object System.IEquatable`1[Perturb.Domain]",
+    "Perturb.EarlierFinding.Int32 Finding read:True write:True",
+    "Perturb.EarlierFinding.System.Collections.Generic.IReadOnlyList`1[Perturb.Fault] Faults read:True write:True",
+    "Perturb.EarlierFinding.Void .ctor(Int32, System.Collections.Generic.IReadOnlyList`1[Perturb.Fault]) Finding,Faults",
+    "Perturb.EarlierFinding: System.Object System.IEquatable`1[Perturb.EarlierFinding]",
     "Perturb.Entry.Int32 Actor read:True write:True",
     "Perturb.Entry.Int32 Amount read:True write:True",
     "Perturb.Entry.Int32 CommittedAt read:True write:True",
@@ -199,6 +204,7 @@
     "Perturb.Experiment.Perturb.Experiment Parse(System.ReadOnlyMemory`1[System.Byte], System.Collections.Generic.IReadOnlySet`1[System.String]) utf8,customFaults=",
     "Perturb.Experiment.Perturb.Experiment Parse(System.String, System.Collections.Generic.IReadOnlySet`1[System.String]) json,customFaults=",
     "Perturb.Experiment.Perturb.ProfileCase Profile read:True write:",
+    "Perturb.Experiment.Perturb.RecordedScript Script read:True write:",
     "Perturb.Experiment.System.Collections.Generic.IReadOnlyList`1[Perturb.Check] Checks read:True write:",
     "Perturb.Experiment.System.Collections.Generic.IReadOnlyList`1[Perturb.Declaration] Facts read:True write:",
     "Perturb.Experiment.System.Collections.Generic.IReadOnlyList`1[Perturb.Domain] Domains read:True write:",
@@ -487,6 +493,15 @@
     "Perturb.Receipt`1[T].T Value read:True write:True",
     "Perturb.Receipt`1[T].Void .ctor(T, Boolean) Value,Committed",
     "Perturb.Receipt`1[T]: System.ValueType System.IEquatable`1[Perturb.Receipt`1[T]]",
+    "Perturb.RecordedScript.System.Collections.Generic.IReadOnlyList`1[Perturb.RecordedTurn] Control read:True write:",
+    "Perturb.RecordedScript.System.Collections.Generic.IReadOnlyList`1[Perturb.RecordedTurn] Treatment read:True write:",
+    "Perturb.RecordedScript.System.String Operation read:True write:",
+    "Perturb.RecordedScript: System.Object ",
+    "Perturb.RecordedTurn.Boolean ProviderError read:True write:True",
+    "Perturb.RecordedTurn.Boolean Unordered read:True write:True",
+    "Perturb.RecordedTurn.System.Collections.Generic.IReadOnlyList`1[System.String] Tools read:True write:True",
+    "Perturb.RecordedTurn.Void .ctor(System.Collections.Generic.IReadOnlyList`1[System.String], Boolean) Tools,Unordered",
+    "Perturb.RecordedTurn: System.Object System.IEquatable`1[Perturb.RecordedTurn]",
     "Perturb.Registered.Boolean Equals(Perturb.Registered) other",
     "Perturb.Registered.Boolean Equals(System.Object) obj",
     "Perturb.Registered.Int32 GetHashCode()",
@@ -560,6 +575,7 @@
     "Perturb.Run.System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.String] Manifest read:True write:True",
     "Perturb.Run.System.Collections.Generic.IReadOnlyList`1[Perturb.Result] Results read:True write:True",
     "Perturb.Run.System.String ApiVersion read:True write:True",
+    "Perturb.Run.System.String Distill(System.ReadOnlySpan`1[System.Byte], Int32, System.String) utf8,trial,model=model",
     "Perturb.Run.System.String Name read:True write:True",
     "Perturb.Run.System.String Target read:True write:True",
     "Perturb.Run.System.String ToJson()",
@@ -580,6 +596,7 @@
     "Perturb.ScenarioRegistry.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.FaultHandler] Kinds(System.String) target",
     "Perturb.ScenarioRegistry.Void .ctor()",
     "Perturb.ScenarioRegistry.Void Register(System.String, System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind], System.Func`2[System.String,Perturb.IScenario]) target,operations,factory",
+    "Perturb.ScenarioRegistry.Void RegisterRecorded(System.String, System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind], System.Func`3[System.String,Perturb.RecordedScript,Perturb.IScenario]) target,operations,factory",
     "Perturb.ScenarioRegistry: System.Object ",
     "Perturb.Search.Boolean Complete read:True write:",
     "Perturb.Search.Boolean Passed read:True write:",
@@ -599,6 +616,7 @@
     "Perturb.Search.Void AssertPassed()",
     "Perturb.Search: System.Object ",
     "Perturb.SearchChange.Int32 Finding read:True write:True",
+    "Perturb.SearchChange.Perturb.EarlierFinding Earlier read:True write:True",
     "Perturb.SearchChange.System.Collections.Generic.IReadOnlyList`1[Perturb.Fault] Faults read:True write:True",
     "Perturb.SearchChange.System.Collections.Generic.IReadOnlyList`1[System.Int32] By read:True write:True",
     "Perturb.SearchChange.System.Collections.Generic.IReadOnlyList`1[System.String] Issues read:True write:True",
@@ -616,6 +634,7 @@
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.ManifestChange] Manifest read:True write:True",
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] Fixed read:True write:True",
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] Masked read:True write:True",
+    "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] Moved read:True write:True",
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] New read:True write:True",
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] Persisting read:True write:True",
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] Unresolved read:True write:True",
@@ -910,7 +929,8 @@
       "tolerance: int | None = None",
       "confidence: int | None = None",
       "profile: ProfileCase | None = None",
-      "domains: tuple[Domain, ...] = ()"
+      "domains: tuple[Domain, ...] = ()",
+      "script: RecordedScript | None = None"
     ],
     "Experiment.definition": "def definition(self, version: str | None=None) -> dict[str, object]",
     "Experiment.load": "@classmethod\ndef load(cls, path: str | Path, *, custom: frozenset[str]=frozenset()) -> Self",
@@ -1022,6 +1042,18 @@
     ],
     "Receipt.failed": "@staticmethod\ndef failed(error: Exception, committed: bool | None) -> Receipt[Any]",
     "Receipt.unknown": "@classmethod\ndef unknown(cls, value: T) -> Receipt[T]",
+    "RecordedScript": [
+      "operation: str",
+      "control: tuple[RecordedTurn, ...]",
+      "treatment: tuple[RecordedTurn, ...]"
+    ],
+    "RecordedScript.document": "def document(self) -> dict[str, object]",
+    "RecordedScript.parse": "@classmethod\ndef parse(cls, value: object) -> Self",
+    "RecordedTurn": [
+      "tools: tuple[str, ...]",
+      "unordered: bool = False",
+      "error: Literal['provider'] | None = None"
+    ],
     "Registered": [
       "operations: Mapping[str, Capability]",
       "kinds: Mapping[str, CustomPhase]"
@@ -1181,23 +1213,32 @@
     "adapters.mcp.operations": "def operations(tools: object, *, registered: Mapping[str, Capability] | None=None) -> dict[str, Capability]",
     "adapters.pytest_plugin.perturb_report": "@pytest.fixture\ndef perturb_report(request: pytest.FixtureRequest, tmp_path: Path) -> Callable[..., Path]",
     "adapters.pytest_plugin.pytest_addoption": "def pytest_addoption(parser: pytest.Parser) -> None",
+    "adapters.scripted.RecordedModel.__init__": "def __init__(self, script: RecordedScript, arguments: Callable[[str], Mapping[str, object]], *, arm: Literal['control', 'treatment']) -> None",
     "adapters.scripted.ScriptedModel.__init__": "def __init__(self, script: Script, *, model: str='scripted') -> None",
     "adapters.scripted.ScriptedModel.aclose": "async def aclose(self) -> None",
+    "adapters.scripted.ScriptedModel.close": "def close(self) -> None",
     "adapters.scripted.ScriptedModel.handle_async_request": "async def handle_async_request(self, request: Any) -> Any",
+    "adapters.scripted.ScriptedModel.handle_request": "def handle_request(self, request: Any) -> Any",
     "adapters.scripted.Turn.called": "def called(self, tool: str) -> int",
     "adapters.scripted.Turn.last": "@property\ndef last(self) -> tuple[str, str] | None",
+    "adapters.sync.scenario": "def scenario(fn: Callable[[Session], dict[str, int]]) -> Scenario",
+    "adapters.sync.send": "def send(fn: Callable[[AgentT, str], object]) -> Callable[[AgentT, str], Awaitable[object]]",
     "adapters.tools.instrument": "def instrument(session: Session, tools: Iterable[Tool], *, commits: Mapping[str, Probe] | None=None, fixtures: Mapping[str, Fixture] | None=None, agent: str='agent') -> list[Tool]",
     "adapters.tools.wire_tools": "def wire_tools(wiring: Wiring[Any], functions: Iterable[Tool], *, agent: str | None=None) -> list[Tool]",
     "adapters.transport.AsyncTransport.aclose": "async def aclose(self) -> None",
     "adapters.transport.AsyncTransport.handle_async_request": "async def handle_async_request(self, request: RequestT) -> ResponseT",
-    "adapters.transport.FaultTransport.__init__": "def __init__(self, session: Session, inner: AsyncTransport[Req, Resp], *, operation: str='model', agent: str='agent', error_note: str | None=None, proposal: ProposalSwap | None=None, retry_after: bool=True)",
+    "adapters.transport.FaultTransport.__init__": "def __init__(self, session: Session, inner: AsyncTransport[Req, Resp] | SyncTransport[Req, Resp], *, operation: str='model', agent: str='agent', error_note: str | None=None, proposal: ProposalSwap | None=None, retry_after: bool=True)",
     "adapters.transport.FaultTransport.aclose": "async def aclose(self) -> None",
+    "adapters.transport.FaultTransport.close": "def close(self) -> None",
     "adapters.transport.FaultTransport.handle_async_request": "async def handle_async_request(self, request: Req) -> Resp",
+    "adapters.transport.FaultTransport.handle_request": "def handle_request(self, request: Req) -> Resp",
     "adapters.transport.INTERVENTIONS": "Mapping[str, Intervention]",
     "adapters.transport.PROPOSAL_INTERVENTIONS": "Mapping[str, Intervention]",
     "adapters.transport.ProposalSwap.__init__": "def __init__(self, tape: Tape, *, function: str, subject_field: str, amount_field: str, requested: str, substitute: str, amount: int) -> None",
     "adapters.transport.STATUS": "Mapping[str, int]",
-    "adapters.transport.wire_model": "def wire_model(wiring: Wiring[Any], inner: AsyncTransport[Req, Resp], *, operation: str='model', retry_after: bool=True) -> AsyncTransport[Req, Resp]",
+    "adapters.transport.SyncTransport.close": "def close(self) -> None",
+    "adapters.transport.SyncTransport.handle_request": "def handle_request(self, request: RequestT) -> ResponseT",
+    "adapters.transport.wire_model": "def wire_model(wiring: Wiring[Any], inner: AsyncTransport[Req, Resp] | SyncTransport[Req, Resp], *, operation: str='model', retry_after: bool=True) -> AsyncTransport[Req, Resp] | SyncTransport[Req, Resp]",
     "attach": "def attach(agent: Factory[E, A], *, environment: Callable[[], object], send: Send[A], instrument: Instrument[A, E] | None=None, name: str='agent', framework: str='custom', reads: Iterable[str]=(), commits: Mapping[str, Callable[[E], object]] | None=None, stale: Mapping[str, Callable[[E, Mapping[str, Any]], object]] | None=None, calls: Iterable[str]=(), trials: int=1, seed: int=0, max_calls: int=64, deadline_ms: int=300000, answers: bool=True, manifest: Mapping[str, str] | None=None) -> Harness[E, A]",
     "evaluate": "def evaluate(plan: Experiment, events: tuple[Event, ...], metrics: Mapping[str, int], *, treatment: bool, trial: int=1, evaluators: Mapping[str, Evaluator] | None=None, facts: tuple[Fact, ...]=(), control: tuple[Fact, ...] | None=None) -> tuple[Outcome, tuple[str, ...]]",
     "explore": "async def explore(plan: Experiment, scenario: Scenario, *, target: str, operations: Mapping[str, Capability], variant: str='custom', depth: int=2, budget: int=256, stop: Callable[[], bool]=lambda: False, evaluators: Mapping[str, Evaluator] | None=None, interventions: Mapping[str, Intervention] | None=None, manifest: Mapping[str, str] | None=None, alone: Iterable[str]=(), progress: Callable[[int], None] | None=None) -> Exploration",
@@ -1231,6 +1272,8 @@
       "Port",
       "ProfileCase",
       "Receipt",
+      "RecordedScript",
+      "RecordedTurn",
       "Registered",
       "ReplicaView",
       "RevisionConflict",
@@ -1269,6 +1312,7 @@
     "reporting.claim": "def claim(directory: Path, output: Output) -> None",
     "reporting.compare_searches": "def compare_searches(before: Exploration, after: Exploration) -> SearchComparison",
     "reporting.comparison": "def comparison(before: Run | Sequence[Run], after: Run | Sequence[Run]) -> dict[str, object]",
+    "reporting.distill": "def distill(path: Path, trial: int, *, model: str='model') -> Experiment",
     "reporting.exit_code": "def exit_code(run: Run | Exploration) -> int",
     "reporting.explain": "def explain(row: Trial, design: Experiment) -> str",
     "reporting.pool": "def pool(runs: Sequence[Run], *, bound: int | None=None, confidence: int=9500) -> Pool",
@@ -1280,7 +1324,7 @@
     "reporting.report_search_comparison": "def report_search_comparison(before: Exploration, after: Exploration, directory: Path, *, sarif: str | os.PathLike[str] | None=None) -> SearchComparison",
     "reporting.search_lines": "def search_lines(change: SearchComparison) -> list[str]",
     "reporting.statistics": "def statistics(run: Run) -> Statistics",
-    "run": "async def run(plan: Experiment, scenario: Scenario, *, target: str, operations: Mapping[str, Capability], variant: str='custom', stop: Callable[[], bool]=lambda: False, evaluators: Mapping[str, Evaluator] | None=None, interventions: Mapping[str, Intervention] | None=None, manifest: Mapping[str, str] | None=None) -> Run",
+    "run": "async def run(plan: Experiment, scenario: Scenario, *, target: str, operations: Mapping[str, Capability], variant: str='custom', stop: Callable[[], bool]=lambda: False, evaluators: Mapping[str, Evaluator] | None=None, interventions: Mapping[str, Intervention] | None=None, manifest: Mapping[str, str] | None=None, recorded: RecordedScript | None=None) -> Run",
     "run_semantic": "async def run_semantic(plan: SemanticPlan, *, variant: str='fixed', scenario: ScenarioFn | None=None, interventions: Mapping[str, Intervention] | None=None, stop: Callable[[], bool]=lambda: False) -> SemanticRun",
     "scenarios.builtin": "def builtin(target: str, variant: str) -> tuple[Scenario, dict[str, Capability]]"
   },
@@ -1352,7 +1396,7 @@
       "export declare class Event { readonly seq: number; readonly kind: string; readonly name: string; readonly agent: string; readonly rule: number; readonly call: number; readonly stop: boolean | null; readonly exposure: string | null; readonly gather: boolean; readonly time: number | null; constructor(seq: number, kind: string, name: string, agent: string, rule?: number, call?: number, stop?: boolean | null, exposure?: string | null, gather?: boolean, time?: number | null); with(changes: { stop?: boolean; exposure?: string; }): Event; document(attempts?: boolean): JsonObject; }"
     ],
     "Experiment": [
-      "export declare class Experiment { readonly name: string; readonly target: string; readonly hypothesis: string; readonly faults: readonly Fault[]; readonly checks: readonly Check[]; readonly trials: number; readonly seed: number; readonly maxCalls: number; readonly deadlineMs: number; readonly apiVersion: string; readonly sampling: Sampling | null; readonly tolerance: number | null; readonly confidence: number | null; readonly facts: readonly Declaration[]; readonly domains: readonly Domain[]; readonly profile: ProfileCase | null; constructor(name: string, target: string, hypothesis: string, faults: readonly Fault[], checks: readonly Check[], trials?: number, seed?: number, maxCalls?: number, deadlineMs?: number, apiVersion?: string, sampling?: Sampling | null, tolerance?: number | null, confidence?: number | null, facts?: readonly Declaration[], domains?: readonly Domain[], profile?: ProfileCase | null); get timed(): boolean; static load(path: string, options?: { custom?: ReadonlySet<string>; }): Experiment; static parse(value: unknown, options?: { custom?: ReadonlySet<string>; }): Experiment; withHypothesis(hypothesis: string): Experiment; definition(version?: string): JsonObject; validate(target: string, operations: ReadonlyMap<string, Capability>, options?: ValidateOptions): void; }"
+      "export declare class Experiment { readonly name: string; readonly target: string; readonly hypothesis: string; readonly faults: readonly Fault[]; readonly checks: readonly Check[]; readonly trials: number; readonly seed: number; readonly maxCalls: number; readonly deadlineMs: number; readonly apiVersion: string; readonly sampling: Sampling | null; readonly tolerance: number | null; readonly confidence: number | null; readonly facts: readonly Declaration[]; readonly domains: readonly Domain[]; readonly profile: ProfileCase | null; readonly script: RecordedScript | null; constructor(name: string, target: string, hypothesis: string, faults: readonly Fault[], checks: readonly Check[], trials?: number, seed?: number, maxCalls?: number, deadlineMs?: number, apiVersion?: string, sampling?: Sampling | null, tolerance?: number | null, confidence?: number | null, facts?: readonly Declaration[], domains?: readonly Domain[], profile?: ProfileCase | null, script?: RecordedScript | null); get timed(): boolean; static load(path: string, options?: { custom?: ReadonlySet<string>; }): Experiment; static parse(value: unknown, options?: { custom?: ReadonlySet<string>; }): Experiment; withHypothesis(hypothesis: string): Experiment; definition(version?: string): JsonObject; validate(target: string, operations: ReadonlyMap<string, Capability>, options?: ValidateOptions): void; }"
     ],
     "ExperimentStopped": [
       "export declare class ExperimentStopped extends Error { name: string; constructor(); }"
@@ -1471,6 +1515,12 @@
     "Receipt": [
       "export declare class Receipt<T> { readonly value: T; readonly committed: boolean | null; readonly error?: Error | undefined; constructor(value: T, committed: boolean | null, error?: Error | undefined); static unknown<T>(value: T): Receipt<T>; static failed<T = never>(error: Error, committed: boolean | null): Receipt<T>; }"
     ],
+    "RecordedScript": [
+      "export interface RecordedScript { readonly operation: string; readonly control: readonly RecordedTurn[]; readonly treatment: readonly RecordedTurn[]; }"
+    ],
+    "RecordedTurn": [
+      "export type RecordedTurn = readonly string[] | { readonly unordered: readonly string[]; } | { readonly error: \"provider\"; };"
+    ],
     "Registered": [
       "export declare class Registered { readonly operations: ReadonlyMap<string, Capability>; readonly kinds: ReadonlyMap<string, CustomPhase>; constructor(operations: ReadonlyMap<string, Capability>, kinds: ReadonlyMap<string, CustomPhase>); document(): JsonObject; equals(other: Registered): boolean; }"
     ],
@@ -1493,7 +1543,7 @@
       "export declare class Run { readonly name: string; readonly target: string; readonly variant: string; readonly results: readonly Trial[]; readonly design: Experiment; readonly manifest: Readonly<Record<string, string>>; readonly apiVersion: string; readonly registered: Registered | null; constructor(name: string, target: string, variant: string, results: readonly Trial[], design: Experiment, manifest?: Readonly<Record<string, string>>, apiVersion?: string, registered?: Registered | null); document(): JsonObject; get assurance(): Assurance | null; get verdict(): Verdict; get passed(): boolean; assertPassed(): void; }"
     ],
     "RunOptions": [
-      "export interface RunOptions { readonly target: string; readonly operations: ReadonlyMap<string, Capability> | Readonly<Record<string, Capability>>; readonly variant?: string; readonly stop?: () => boolean; readonly evaluators?: ReadonlyMap<string, Evaluator> | Readonly<Record<string, Evaluator>>; readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>; readonly manifest?: Readonly<Record<string, string>>; readonly signal?: AbortSignal; }"
+      "export interface RunOptions { readonly target: string; readonly operations: ReadonlyMap<string, Capability> | Readonly<Record<string, Capability>>; readonly variant?: string; readonly stop?: () => boolean; readonly evaluators?: ReadonlyMap<string, Evaluator> | Readonly<Record<string, Evaluator>>; readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>; readonly manifest?: Readonly<Record<string, string>>; readonly signal?: AbortSignal; readonly recorded?: RecordedScript | null; }"
     ],
     "SDK_VERSION": [
       "export declare const SDK_VERSION = \"1.20.0-preview\";"
@@ -1508,10 +1558,10 @@
       "export type Scenario = (session: Session) => Promise<MetricsLike> | MetricsLike;"
     ],
     "SearchChange": [
-      "export interface SearchChange { readonly finding: number; readonly faults: readonly JsonObject[]; readonly issues: readonly string[]; readonly before: string; readonly after: string; readonly by?: readonly number[]; }"
+      "export interface SearchChange { readonly finding: number; readonly faults: readonly JsonObject[]; readonly issues: readonly string[]; readonly before: string; readonly after: string; readonly earlier?: { readonly finding: number; readonly faults: readonly JsonObject[]; }; readonly by?: readonly number[]; }"
     ],
     "SearchComparison": [
-      "export interface SearchComparison { readonly name: string; readonly target: string; readonly before: SearchSide; readonly after: SearchSide; readonly verdict: Verdict; readonly new: readonly SearchChange[]; readonly persisting: readonly SearchChange[]; readonly masked: readonly SearchChange[]; readonly unsearched: readonly SearchChange[]; readonly fixed: readonly SearchChange[]; readonly unresolved: readonly SearchChange[]; readonly lost: readonly LostCall[]; readonly reasons: readonly string[]; readonly registered: RegisteredChange; readonly manifest: readonly ManifestChange[]; }"
+      "export interface SearchComparison { readonly name: string; readonly target: string; readonly before: SearchSide; readonly after: SearchSide; readonly verdict: Verdict; readonly new: readonly SearchChange[]; readonly persisting: readonly SearchChange[]; readonly moved: readonly SearchChange[]; readonly masked: readonly SearchChange[]; readonly unsearched: readonly SearchChange[]; readonly fixed: readonly SearchChange[]; readonly unresolved: readonly SearchChange[]; readonly lost: readonly LostCall[]; readonly reasons: readonly string[]; readonly registered: RegisteredChange; readonly manifest: readonly ManifestChange[]; }"
     ],
     "SearchSide": [
       "export interface SearchSide { readonly variant: string; readonly depth: number; readonly budget: number; readonly control: Verdict; readonly complete: boolean; readonly verdict: Verdict; readonly candidates: number; readonly findings: number; }"
@@ -1621,6 +1671,9 @@
     "decode": [
       "export declare function decode(source: string): JsonObject;"
     ],
+    "distill": [
+      "export declare function distill(path: string, trial: number, operation?: string): Experiment;"
+    ],
     "evaluate": [
       "export declare function evaluate(plan: Experiment, events: readonly Event[], metrics: Metrics, options: EvaluateOptions): [Outcome, string[]];"
     ],
@@ -1719,6 +1772,27 @@
     ],
     "runSemantic": [
       "export declare function runSemantic(plan: SemanticPlan, options?: SemanticOptions): Promise<SemanticRun>;"
+    ],
+    "scripted.RecordedModel": [
+      "export declare class RecordedModel { #private; constructor(script: ScriptArms, args: (name: string) => Readonly<Record<string, unknown>>, options: { readonly arm: \"control\" | \"treatment\"; readonly model?: string; }); get requests(): number; readonly fetch: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; }"
+    ],
+    "scripted.Script": [
+      "export type Script = (turn: Turn) => Step;"
+    ],
+    "scripted.ScriptedModel": [
+      "export declare class ScriptedModel { #private; constructor(script: Script, options?: ScriptedModelOptions); get requests(): number; readonly fetch: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; }"
+    ],
+    "scripted.ScriptedModelOptions": [
+      "export interface ScriptedModelOptions { readonly model?: string; }"
+    ],
+    "scripted.Step": [
+      "export type Step = ToolCall | readonly ToolCall[] | string;"
+    ],
+    "scripted.ToolCall": [
+      "export interface ToolCall { readonly name: string; readonly arguments?: Readonly<Record<string, unknown>>; }"
+    ],
+    "scripted.Turn": [
+      "export declare class Turn { readonly instructions: string; readonly prompt: string; readonly results: readonly (readonly [string, string])[]; readonly tools: readonly string[]; constructor(instructions: string, prompt: string, results: readonly (readonly [string, string])[], tools: readonly string[]); called(tool: string): number; get last(): readonly [string, string] | null; }"
     ],
     "searchLines": [
       "export declare function searchLines(change: SearchComparison): string[];"

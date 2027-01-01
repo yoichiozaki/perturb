@@ -1,0 +1,10 @@
+{
+  "name": "custom-fail",
+  "operations": {"work": "call"},
+  "handlers": {"throttle": {"effect": "fail"}},
+  "steps": [
+    {"try": [{"call": "work"}], "catch": [{"count": "errors"}]},
+    {"mark": "done"}
+  ],
+  "metrics": {"errors": {"count": "errors"}}
+}

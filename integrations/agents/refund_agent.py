@@ -2,7 +2,9 @@
 
 ``--model scripted`` replays deterministic model responses through the real SDK stack
 with no network, on Chat Completions or, with ``--api responses``, on a stateful
-Responses API stand-in. Any other value is an Azure OpenAI deployment reached with
+Responses API stand-in. A definition with ``script`` selects the recorded model
+instead, offline only, with synthetic function arguments. Without a script,
+deployment names select Azure OpenAI reached with
 Microsoft Entra ID (``PERTURB_AZURE_OPENAI_ENDPOINT``, for example
 ``https://<account>.openai.azure.com/openai/v1/``). ``--api responses`` uses the
 Responses API instead of Chat Completions; some reasoning models accept function tools
@@ -65,6 +67,7 @@ from perturb import (
     Experiment,
     FaultContext,
     Injected,
+    RecordedScript,
     Session,
     explore,
     fingerprint,
@@ -76,6 +79,7 @@ from perturb.adapters.a2a import WireTransport as DelegationTransport
 from perturb.adapters.agent_framework import PerturbMiddleware
 from perturb.adapters.mcp import INTERVENTIONS as WIRE
 from perturb.adapters.mcp import WireTransport, operations
+from perturb.adapters.scripted import RecordedModel
 from perturb.adapters.tools import instrument
 from perturb.adapters.transport import INTERVENTIONS, FaultTransport
 from perturb.model import check_manifest
@@ -714,13 +718,33 @@ Factory = Callable[
 ]
 
 
+def refund_arguments(name: str) -> dict[str, object]:
+    arguments: dict[str, object] = {"order_id": "order-1"}
+    if name == "issue_refund":
+        arguments["amount_cents"] = ORDERS["order-1"]["amount_cents"]
+    return arguments
+
+
 def client_factory(
-    model: str, api: str = "chat", *, script: Script = decide
+    model: str,
+    api: str = "chat",
+    *,
+    script: Script = decide,
+    recorded: RecordedScript | None = None,
 ) -> Factory:
     if model == "scripted":
 
-        def inner() -> httpx2.AsyncBaseTransport:
+        def inner(session: Session) -> httpx2.AsyncBaseTransport:
             # A fresh model per arm: the Responses stand-in keeps server-side state.
+            if recorded is not None:
+                return cast(
+                    httpx2.AsyncBaseTransport,
+                    RecordedModel(
+                        recorded,
+                        refund_arguments,
+                        arm="treatment" if session.treatment else "control",
+                    ),
+                )
             return httpx2.MockTransport(
                 functools.partial(scripted_model, script=script)
                 if api == "chat"
@@ -730,7 +754,7 @@ def client_factory(
         base_url, api_key = "https://offline.invalid/v1/", "offline"
         token: str | Callable[[], Awaitable[str]] = api_key
     else:
-        if script is not decide:
+        if script is not decide or recorded is not None:
             raise ValueError("A scripted fixture cannot use a live client.")
         from azure.identity.aio import AzureCliCredential, get_bearer_token_provider
 
@@ -738,14 +762,16 @@ def client_factory(
         token = get_bearer_token_provider(
             AzureCliCredential(), "https://cognitiveservices.azure.com/.default"
         )
-        inner = httpx2.AsyncHTTPTransport
+
+        def inner(session: Session) -> httpx2.AsyncBaseTransport:
+            return httpx2.AsyncHTTPTransport()
 
     def create(
         session: Session,
     ) -> tuple[
         OpenAIChatClient | OpenAIChatCompletionClient, Meter, openai.AsyncOpenAI
     ]:
-        meter = Meter(inner())
+        meter = Meter(inner(session))
         # FaultTransport is structurally an async transport for httpx and httpx2.
         transport = cast(
             httpx2.AsyncBaseTransport,
@@ -1001,6 +1027,21 @@ async def main() -> int:
     served = OPERATIONS if args.tools != "mcp" else await served_operations()
     try:
         plan = Experiment.load(args.experiment, custom=frozenset(KINDS))
+        if plan.script is not None and (
+            args.model != "scripted"
+            or args.tools != "function"
+            or args.transcript is not None
+            or args.explore
+            or plan.script.operation != "model"
+            or any(
+                "model" in turn.tools
+                for turn in plan.script.control + plan.script.treatment
+            )
+        ):
+            raise ValueError(
+                "A recorded script requires an offline function-tool run "
+                "with model as the model operation and no transcript."
+            )
         # A definition this registration refuses, such as two effects in one
         # phase of one call, exits 2 before any arm runs, as the CLIs do.
         plan.validate(
@@ -1014,7 +1055,7 @@ async def main() -> int:
         return 2
     arm = scenario(
         args.variant,
-        client_factory(args.model, args.api),
+        client_factory(args.model, args.api, recorded=plan.script),
         args.tools,
         args.instrument,
         args.transport,
@@ -1045,7 +1086,7 @@ async def main() -> int:
         return exit_code(found)
     tools = json.dumps(sorted(served.items()))
     manifest = {
-        "model": args.model,
+        "model": "recorded" if plan.script is not None else args.model,
         "api": args.api,
         "prompt": fingerprint(PROMPTS[args.variant]),
         "tools": fingerprint(tools),
@@ -1085,6 +1126,7 @@ async def main() -> int:
         operations=served,
         variant=args.variant,
         interventions=KINDS,
+        recorded=plan.script,
         manifest=manifest,
     )
     report(result, args.out)

@@ -2,7 +2,7 @@
 /**
  * The perturb command line of the TypeScript SDK: semantic, init, validate,
  * run, replay, report, compare, pool, explore, verify-search, compare-search
- * and campaign commands and migrate, with the output and exit codes of the Python and .NET
+ * and campaign commands, distill and migrate, with the output and exit codes of the Python and .NET
  * command lines (0 passed, 1 a check was violated, 2 invalid input, 3 evidence
  * incomplete).
  */
@@ -11,7 +11,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rea
 import { EOL } from "node:os";
 import { basename, dirname, join, parse as parsePath, resolve, sep } from "node:path";
 
-import { assurance, assuranceText, phaseOf, required, run, type Intervention, type Run } from "./engine.js";
+import { assurance, assuranceText, phaseOf, required, requireRunnable, run, type Intervention, type Run } from "./engine.js";
 import {
   SEMANTIC_LIMIT,
   SemanticPlan,
@@ -30,6 +30,7 @@ import {
   checkManifest,
   decode,
   integer,
+  isObject,
   ordered,
   utf8,
   SDK_VERSION,
@@ -39,7 +40,7 @@ import {
   type Phase,
 } from "./model.js";
 import { DECIDED } from "./obligations.js";
-import { planCampaign, readCampaignResult, readExploration, readRecord, verifyCampaign } from "./reader.js";
+import { distill, planCampaign, readCampaignResult, readExploration, readRecord, verifyCampaign } from "./reader.js";
 import {
   MAX_POOL,
   campaignComparisonJson,
@@ -65,7 +66,7 @@ import {
 } from "./report.js";
 import { builtin, kinds } from "./targets.js";
 
-const USAGE = `usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,compare-campaign,pool,explore,verify-search,compare-search,plan-campaign,verify-campaign,migrate} ...
+const USAGE = `usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,compare-campaign,pool,explore,verify-search,compare-search,plan-campaign,verify-campaign,distill,migrate} ...
 
 Run Perturb experiments on the built-in simulations and read records. Options
 go before or after the paths, as --name value or --name=value; -h or --help
@@ -108,6 +109,8 @@ after any command prints this text, and --version prints the version.
                          predeclare the tasks, samples and failure rate gate
   verify-campaign PLAN RECORD [RECORD ...] --out DIR
                          verify all planned cells and write campaign.json
+  distill PATH --trial N --out FILE [--model OP]
+                         write an offline definition from a failed treatment in a run record
   migrate PATH [--check] [--out PATH]
                          write definitions in a file or directory as
                          perturb.dev/v3alpha1 and print each change that can
@@ -134,6 +137,7 @@ const COMMANDS = [
   "compare-search",
   "plan-campaign",
   "verify-campaign",
+  "distill",
   "migrate",
 ];
 
@@ -157,6 +161,8 @@ interface Options {
   readonly dataset: string | null;
   readonly version: string | null;
   readonly seed: string | null;
+  readonly trial: string | null;
+  readonly model: string;
   readonly depth: string | null;
   readonly budget: string | null;
   readonly bound: string | null;
@@ -180,7 +186,7 @@ function value(arg: string | undefined): boolean {
 }
 
 /** The integer options, which take an optional minus sign and ASCII digits only. */
-const INTEGERS = ["--seed", "--depth", "--budget", "--bound", "--confidence", "--replicates"];
+const INTEGERS = ["--seed", "--trial", "--depth", "--budget", "--bound", "--confidence", "--replicates"];
 
 /** Space, tab, line feed, vertical tab, form feed and carriage return: what a blank --stop-file holds. */
 const BLANK = /^[ \t\n\v\f\r]*$/;
@@ -196,6 +202,7 @@ function parse(command: string, args: readonly string[]): Options {
     init: [],
     validate: [],
     replay: [],
+    distill: ["--trial", "--out", "--model"],
     "verify-search": [],
     report: ["--out", "--sarif"],
     compare: ["--out", "--sarif"],
@@ -300,6 +307,7 @@ function parse(command: string, args: readonly string[]): Options {
   };
   const required = (names: string[], count: number): void => {
     const missing = names.slice(count);
+    if (command === "distill") missing.push(...["--trial", "--out"].filter((key) => !values.has(key)));
     if (command === "plan-campaign" || command === "verify-campaign") {
       missing.push(...known.filter((name) => name === "--task" ? tasks.length === 0 : !values.has(name)));
     }
@@ -344,6 +352,8 @@ function parse(command: string, args: readonly string[]): Options {
     dataset: values.get("--dataset") ?? null,
     version: values.get("--version") ?? null,
     seed: values.get("--seed") ?? null,
+    trial: values.get("--trial") ?? null,
+    model: values.get("--model") ?? "model",
     depth: values.get("--depth") ?? null,
     budget: values.get("--budget") ?? null,
     bound: values.get("--bound") ?? null,
@@ -359,6 +369,13 @@ function say(stream: NodeJS.WriteStream, text: string): void {
 
 function print(...parts: unknown[]): void {
   say(process.stdout, parts.map(String).join(" "));
+}
+
+/** A definition's keys in ordinal order, including the nested checks and faults. */
+function sortedKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortedKeys);
+  if (!isObject(value)) return value;
+  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortedKeys(value[key])]));
 }
 
 /** The --manifest KEY=VALUE entries, checked as a run's manifest is. */
@@ -823,6 +840,16 @@ async function main(argv: readonly string[]): Promise<number> {
       print(output);
       return after.verdict === "passed" ? 0 : after.verdict === "violation" ? 1 : 3;
     }
+    if (command === "distill") {
+      const plan = distill(args.path, Number(args.trial), args.model);
+      const doc = { ...plan.definition(), faults: plan.faults.map(exact) };
+      const text = `${pythonJson(sortedKeys(doc), "indented")}\n`;
+      if (text.length > 65536) throw new ValidationError("Distilled definition exceeds 64 KiB");
+      const path = pathlib(args.out!);
+      writeFileSync(path, text, { encoding: "utf8", flag: "wx" });
+      print(`Created ${path}`);
+      return 0;
+    }
     if (command === "pool") {
       const records = args.positional;
       const sides = args.before === null ? [records] : [records, args.before];
@@ -851,6 +878,7 @@ async function main(argv: readonly string[]): Promise<number> {
       const out = args.out ?? "perturb-explore";
       claim(out, "exploration");
       const [plan, hosted] = definition(args.path);
+      requireRunnable(plan);
       const [scenario, ops] = builtin(plan.target, args.variant);
       const found = await cooperatively(
         (stop) =>
@@ -950,6 +978,7 @@ async function main(argv: readonly string[]): Promise<number> {
       const manifest = manifestOf(args.manifest);
       if (!args.dryRun) claim(args.out ?? "perturb-out", "report");
       const [loaded, hosted] = definition(args.path);
+      requireRunnable(loaded);
       let plan = loaded;
       if (args.seed !== null) plan = withSeed(plan, integer(Number(args.seed), 0, 1000000));
       const [scenario, ops] = builtin(plan.target, args.variant);

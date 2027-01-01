@@ -29,6 +29,7 @@ from .engine import (
     _evaluable,
     _exhausted,
     _Facts,
+    _model_turns,
     _Schedule,
     evaluate,
 )
@@ -73,6 +74,8 @@ from .model import (
     Experiment,
     Fault,
     Outcome,
+    RecordedScript,
+    RecordedTurn,
     Registered,
     _fields,
     _items,
@@ -616,11 +619,16 @@ _ENDS = {
 }
 
 
-def _trace(row: Trial, plan: Experiment) -> tuple[bool, bool]:
-    """Replay a v1 or v1alpha1 trace; returns what ``_attempts`` returns."""
+def _trace(
+    row: Trial, plan: Experiment, owners: dict[int, int] | None = None
+) -> tuple[bool, bool]:
+    """Replay a v1 or v1alpha1 trace; returns what ``_attempts`` returns.
+    For distillation, also identify the call of each injection, including a
+    lost response of a deferred write."""
     schedule = _Schedule(plan, row.trial, row.arm == "treatment")
     reads = frozenset(f.operation for f in plan.faults if f.kind == "replace")
     call = None
+    committed_call = None
     last_commit = None
     pending: list[int] = []
     loss = None
@@ -690,6 +698,7 @@ def _trace(row: Trial, plan: Experiment) -> tuple[bool, bool]:
             if same and (
                 loss == wanted or not any(held[n][1] == wanted for n in candidates)
             ):
+                committed_call = call
                 call, owed_rule = None, loss
             else:
                 match = next(
@@ -700,7 +709,7 @@ def _trace(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                     raise ValueError("Commit must match a call")
                 # An intervening non-deferred call must have finished before a held call resumed.
                 call = None
-                _, owed_rule = held.pop(match)
+                committed_call, owed_rule = held.pop(match)
             owed_loss = owed_rule is not None
         elif event.kind == "inject":
             index = integer(event.rule, 1, len(plan.faults)) - 1
@@ -718,6 +727,11 @@ def _trace(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                 or fault.kind != event.name
             ):
                 raise ValueError("Injection does not match schedule or phase")
+            if owners is not None:
+                owner = committed_call if fault.kind == "response_loss" else call
+                if owner is None:
+                    raise ValueError("Injection has no call")
+                owners[event.seq] = owner.seq
             schedule.hits[index] += 1
             injected = True
             if fault.kind == "response_loss":
@@ -749,7 +763,10 @@ def _verdict(
     seen_miss = False
     last_check = 0
     last_miss = 0
-    for issue in row.issues:
+    for position, issue in enumerate(row.issues, 1):
+        if issue == "diverged" and position == len(row.issues):
+            declared.append(issue)
+            continue
         kind, _, suffix = issue.partition("-")
         if kind not in ("miss", "unexposed", "check", "missing"):
             raise ValueError("Unrecognized issue")
@@ -777,7 +794,7 @@ def _verdict(
         "Failed"
         if any(i.startswith("check-") for i in row.issues)
         else "Inconclusive"
-        if any(i.startswith("missing-") for i in row.issues)
+        if any(i.startswith("missing-") or i == "diverged" for i in row.issues)
         else "Not Exercised"
         if row.issues
         else "Passed"
@@ -798,13 +815,19 @@ def _within_structure(data: bytes) -> None:
     # decisions of at most 4.
     declared = 32 * 6 + 32 * 4
     facts, decisions = 64, 32
-    objects = 64 + 32 + text + rows * (events + 2 + facts + decisions)
-    arrays = 64 + declared + text + rows * 4
+    # A script adds an array and up to 256 unordered groups or errors per arm.
+    script = 2 * (1 + 256)
+    objects = 64 + 32 + text + script + rows * (events + 2 + facts + decisions)
+    arrays = 64 + declared + text + script + rows * 4
     # Per row: 9 per event (8 between the fields of a timed v3alpha1 injection,
-    # 1 after it), 7 between fields, 47 between at most 48 issues, 255 between
+    # 1 after it), 7 between fields, 48 between at most 49 issues, 255 between
     # metrics, and 10 per fact and 4 per decision.
     values = (
-        8192 + 32 * 64 + text + rows * (events * 9 + 322 + facts * 10 + decisions * 4)
+        8192
+        + 32 * 64
+        + text
+        + script * 16
+        + rows * (events * 9 + 323 + facts * 10 + decisions * 4)
     )
     if (
         data.count(b"{") > objects
@@ -842,6 +865,101 @@ def read_record(path: Path) -> Run:
     return _read_document(document)
 
 
+def _recorded_turns(events: tuple[Event, ...], model: str) -> tuple[RecordedTurn, ...]:
+    turns = []
+    for tools in _model_turns(events, model):
+        if tools is None:
+            turns.append(RecordedTurn((), error="provider"))
+            continue
+        unordered = any(tool.gather for tool in tools)
+        names = tuple(tool.name for tool in tools)
+        turns.append(
+            RecordedTurn(tuple(sorted(names)) if unordered else names, unordered)
+        )
+    return tuple(turns)
+
+
+def distill(path: Path, trial: int, *, model: str = "model") -> Experiment:
+    """Verify a run record and distill a non-passing treatment into an offline
+    definition. Keep only the redacted design, exact treatment fault sites
+    and the model decisions of both arms."""
+    record = read_record(path)
+    if record.api_version not in (VERSION, V3):
+        raise ValueError("Distillation needs a v1 or v3alpha1 run record")
+    plan = record.design
+    integer(trial, 1, plan.trials)
+    label(model)
+    row = next(
+        (r for r in record.results if r.trial == trial and r.arm == "treatment"),
+        None,
+    )
+    if (
+        row is None
+        or row.outcome not in ("Failed", "Inconclusive")
+        or row.issues == ("unhandled",)
+        or row.issues[-1:] == ("exhausted",)
+        or any(i.startswith(("miss-", "unexposed-")) for i in row.issues)
+    ):
+        raise ValueError(
+            "Distill a non-passing treatment that reached a decision with "
+            "every rule applied"
+        )
+    events = row.events
+    if record.api_version == VERSION:
+        owners: dict[int, int] = {}
+        _trace(row, plan, owners)
+        events = tuple(
+            replace(e, call=owners[e.seq]) if e.kind == "inject" else e for e in events
+        )
+    counts: dict[tuple[str, str], int] = {}
+    invocations: dict[int, int] = {}
+    faults = []
+    for event in events:
+        if event.kind == "call":
+            key = (event.name, event.agent)
+            counts[key] = counts.get(key, 0) + 1
+            invocations[event.seq] = counts[key]
+        elif event.kind == "inject" and event.exposure in (None, "applied"):
+            fault = plan.faults[event.rule - 1]
+            if fault.kind == "outage":
+                raise ValueError("An outage cannot be placed on one invocation")
+            call = events[event.call - 1]
+            faults.append(
+                Fault(
+                    call.name,
+                    fault.kind,
+                    call.agent,
+                    invocation=invocations[call.seq],
+                    ms=fault.ms,
+                    value=fault.value,
+                    calls=fault.calls,
+                )
+            )
+    if not 1 <= len(faults) <= 16:
+        raise ValueError("Distill a treatment with 1..16 applied injections")
+    turns = _recorded_turns(events, model)
+    if not any(turn.error is None for turn in turns):
+        raise ValueError("The treatment has no answered model request")
+    control = next(r for r in record.results if r.trial == trial and r.arm == "control")
+    distilled = replace(
+        plan,
+        api_version=V3,
+        trials=1,
+        faults=tuple(faults),
+        sampling="scripted",
+        tolerance=None,
+        confidence=None,
+        script=RecordedScript(model, _recorded_turns(control.events, model), turns),
+    )
+    if record.registered is not None:
+        _fits(distilled, record.registered)
+    else:
+        Experiment.parse(
+            distilled.definition(), custom=frozenset(f.kind for f in faults)
+        )
+    return distilled
+
+
 def _read_document(
     document: dict[str, object],
     controls: bool = False,
@@ -870,7 +988,9 @@ def _read_document(
         obj["design"],
         "apiVersion name target hypothesis seed trials faults checks max_calls"
         + ("" if legacy else " deadline_ms"),
-        "facts profile sampling tolerance confidence domains" if attempts else "",
+        "facts profile sampling tolerance confidence domains script"
+        if attempts
+        else "",
     )
     # A v3alpha1 design may name only the custom kinds its record registered.
     kinds = (
@@ -991,7 +1111,7 @@ def _read_document(
             or any(
                 not isinstance(i, str)
                 or not re.fullmatch(
-                    r"(?:check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure|exhausted",
+                    r"(?:check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure|exhausted|diverged",
                     i,
                 )
                 for i in issues
@@ -1130,11 +1250,10 @@ def _fits(plan: Experiment, registered: Registered) -> None:
 
 def _within_exploration(data: bytes) -> None:
     """Reject input with more JSON containers or values than a valid
-    exploration of its size has, before decoding. Every object of one takes at
-    least 32 bytes; arrays are a few per candidate, one per searched call and
-    two per row, which takes more than 64 bytes."""
+    exploration of its size has, before decoding. Allow for the 256 possible
+    small unordered groups or errors per arm in addition to the search itself."""
     if (
-        data.count(b"{") > len(data) // 32 + 64
+        data.count(b"{") > len(data) // 32 + 64 + 2 * 256
         or data.count(b"[") > 8 * MAX_BUDGET + 128 + len(data) // 32
         or data.count(b",") > len(data) // 4 + 2 * MAX_BUDGET + 64
     ):
@@ -1272,7 +1391,7 @@ def _read_extension(
 
 _ISSUE = re.compile(
     r"(check|missing|miss|unexposed)-([1-9][0-9]*)|unhandled|aborted|deadline|infrastructure"
-    r"|exhausted"
+    r"|exhausted|diverged"
 )
 
 
@@ -1341,7 +1460,9 @@ def _read_candidate(
     issues = tuple(
         i
         for i in listed
-        if isinstance(i, str) and _issue(i, len(plan.checks), len(faults))
+        if isinstance(i, str)
+        and _issue(i, len(plan.checks), len(faults))
+        and (i != "diverged" or plan.script is not None)
     )
     if len(set(issues)) != len(listed) or bool(issues) == (verdict == "passed"):
         raise ValueError("A candidate lists the issues of its arms that did not pass")
@@ -1493,7 +1614,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
         obj["design"],
         "apiVersion name target hypothesis seed trials faults checks max_calls "
         "deadline_ms",
-        "facts profile sampling tolerance confidence domains",
+        "facts profile sampling tolerance confidence domains script",
     )
     plan = Experiment.parse(design, custom=frozenset(kinds))
     if plan.sampling == "independent":
@@ -2237,6 +2358,24 @@ class MaskedChange(SearchChange):
     by: list[int]
 
 
+class MovedSource(TypedDict):
+    """The earlier finding whose aligned fault moved to another invocation."""
+
+    finding: int
+    faults: list[dict[str, object]]
+
+
+class MovedChange(TypedDict):
+    """A later finding aligned with an earlier finding at a moved invocation."""
+
+    finding: int
+    faults: list[dict[str, object]]
+    issues: list[str]
+    before: Literal["violation"]
+    after: Literal["violation"]
+    earlier: MovedSource
+
+
 class LostCall(TypedDict):
     """A call the earlier search placed faults on after ``faults`` (none for
     the control) that the later search made in only ``trials`` of its arms
@@ -2271,6 +2410,7 @@ class SearchComparison(TypedDict):
     verdict: Verdict
     new: list[SearchChange]
     persisting: list[SearchChange]
+    moved: list[MovedChange]
     masked: list[MaskedChange]
     unsearched: list[SearchChange]
     fixed: list[SearchChange]
@@ -2313,6 +2453,128 @@ def _fault_set(faults: Sequence[Fault]) -> frozenset[tuple[object, ...]]:
     )
 
 
+def _baseline_calls(e: Exploration) -> tuple[tuple[str, str, int], ...]:
+    """The first control's calls, with invocation numbers per operation/agent."""
+    if e.boundary is None or not e.boundary.baseline:
+        return ()
+    counts: dict[tuple[str, str], int] = {}
+    calls: list[tuple[str, str, int]] = []
+    for event in e.boundary.baseline[0].events:
+        if event.kind != "call":
+            continue
+        key = (event.name, event.agent)
+        counts[key] = counts.get(key, 0) + 1
+        calls.append((*key, counts[key]))
+    return tuple(calls)
+
+
+def _call_lcs_length(
+    left: Sequence[tuple[str, str]], right: Sequence[tuple[str, str]]
+) -> int:
+    """The length of an LCS of two control call streams."""
+    lengths = [0] * (len(right) + 1)
+    for a in left:
+        previous = 0
+        for j, b in enumerate(right, 1):
+            old = lengths[j]
+            lengths[j] = previous + 1 if a == b else max(lengths[j], lengths[j - 1])
+            previous = old
+    return lengths[-1]
+
+
+class _CallAlignment:
+    """Cached LCS evidence for two bounded control call streams."""
+
+    def __init__(
+        self,
+        left: Sequence[tuple[str, str, int]],
+        right: Sequence[tuple[str, str, int]],
+    ) -> None:
+        self.left = tuple((op, agent) for op, agent, _ in left)
+        self.right = tuple((op, agent) for op, agent, _ in right)
+        self.length = _call_lcs_length(self.left, self.right)
+        self.left_positions = {site: i for i, site in enumerate(left)}
+        self.right_positions = {site: i for i, site in enumerate(right)}
+        self._gaps: dict[tuple[int, int, int, int], int] = {}
+
+    def _gap(self, i: int, end_i: int, j: int, end_j: int) -> int:
+        key = (i, end_i, j, end_j)
+        if key not in self._gaps:
+            self._gaps[key] = _call_lcs_length(self.left[i:end_i], self.right[j:end_j])
+        return self._gaps[key]
+
+    def supports(self, anchors: Sequence[tuple[int, int]]) -> bool:
+        """Whether one maximum LCS contains every paired call position."""
+        if not anchors or not self.length:
+            return False
+        previous_i = previous_j = -1
+        covered = 0
+        for i, j in anchors:
+            if i <= previous_i or j <= previous_j or self.left[i] != self.right[j]:
+                return False
+            covered += self._gap(previous_i + 1, i, previous_j + 1, j) + 1
+            previous_i, previous_j = i, j
+        covered += self._gap(
+            previous_i + 1,
+            len(self.left),
+            previous_j + 1,
+            len(self.right),
+        )
+        return covered == self.length
+
+
+def _move_identity(fault: Fault) -> tuple[object, ...]:
+    """What a moved fault must keep: all but its invocation (ADR 0059)."""
+    return (
+        fault.operation,
+        fault.kind,
+        fault.agent or "",
+        fault.ms or 0,
+        fault.value or "",
+        fault.calls or 0,
+    )
+
+
+def _moved_alignment(
+    earlier: Candidate,
+    later: Candidate,
+    alignment: _CallAlignment,
+) -> bool:
+    """Whether equal fault sets differing only by invocation share a control LCS."""
+    if len(earlier.faults) != len(later.faults):
+        return False
+    if any(fault.invocation is None for fault in (*earlier.faults, *later.faults)):
+        return False
+
+    earlier_faults = sorted(
+        earlier.faults, key=lambda f: (*_move_identity(f), f.invocation or 0)
+    )
+    later_faults = sorted(
+        later.faults, key=lambda f: (*_move_identity(f), f.invocation or 0)
+    )
+    aligned = list(zip(earlier_faults, later_faults, strict=True))
+    if any(_move_identity(a) != _move_identity(b) for a, b in aligned):
+        return False
+    if not any(a.invocation != b.invocation for a, b in aligned):
+        return False
+
+    anchors = set[tuple[int, int]]()
+    for a, b in aligned:
+        if (
+            a.agent is None
+            or b.agent is None
+            or a.invocation is None
+            or b.invocation is None
+        ):
+            return False
+        i = alignment.left_positions.get((a.operation, a.agent, a.invocation))
+        j = alignment.right_positions.get((b.operation, b.agent, b.invocation))
+        if i is None or j is None:
+            return False
+        anchors.add((i, j))
+    return alignment.supports(sorted(anchors))
+
+
 def _broken(c: Candidate) -> frozenset[str]:
     """The checks a finding broke: its ``check-N`` and ``unhandled`` issues."""
     return frozenset(i for i in c.issues if i.startswith("check-") or i == "unhandled")
@@ -2324,8 +2586,8 @@ def _plural(n: int, one: str, many: str) -> str:
 
 def compare_searches(before: Exploration, after: Exploration) -> SearchComparison:
     """The findings of ``after`` against those of ``before``, two explorations
-    of the same executable definition, matched by their exact fault sets
-    (ADR 0039, #53).
+    of the same executable definition, matched first by exact fault sets
+    (ADR 0039, #53), then by a supported move in their control call streams.
 
     A finding of ``after`` whose fault set violated a check in ``before`` is
     ``persisting`` when it breaks no check the earlier finding did not, and
@@ -2336,10 +2598,14 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
     is ``unsearched`` when ``before`` could not cover it:
     the set has more faults than its depth or a kind it did not register, a
     budget or a stop ended it, or one of its incomplete candidates is the set
-    or a part of it. Any other finding of ``after`` is ``new``. A finding of
-    ``before`` is ``fixed`` when ``after`` ran its fault set and passed, and
-    ``unresolved`` when ``after`` left it incomplete or ineffective or did not
-    run it. A call that ``before`` placed faults on after some fault set (or
+    or a part of it. A finding whose fault set differs only by invocation can
+    be ``moved`` when it breaks no new check and one LCS of the first control
+    trials' calls contains all corresponding call positions. Exact identities
+    take precedence, and each earlier finding claims at most one later finding.
+    Any other finding of ``after`` is ``new``. A finding of ``before`` is
+    ``fixed`` when ``after`` ran its fault set and passed, and ``unresolved``
+    when ``after`` left it incomplete or ineffective or did not run it. A
+    call that ``before`` placed faults on after some fault set (or
     after none) is ``lost`` when ``after`` made it in only some of its arms
     after the same set, so it explored it no more; a call ``after`` no longer
     makes at all is not lost.
@@ -2351,8 +2617,8 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
     ended it or a candidate did not finish; a masked finding broke a check its
     earlier findings did not; a finding was unsearched; a call was lost), and
     ``passed`` otherwise. A placement that changed nothing is no reason by
-    itself. A persisting or masked finding is known, so it does not fail the
-    comparison; ``after``'s own verdict still does.
+    itself. A persisting, moved or masked finding is known, so it does not fail
+    the comparison; ``after``'s own verdict still does.
     """
 
     def design(e: Exploration) -> dict[str, object]:
@@ -2424,19 +2690,97 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
 
     new: list[SearchChange] = []
     persisting: list[SearchChange] = []
+    moved: list[MovedChange] = []
     masked: list[MaskedChange] = []
     unsearched: list[SearchChange] = []
     fixed: list[SearchChange] = []
     unresolved: list[SearchChange] = []
     hidden = 0
-    later = (c for c in after.candidates if c.verdict == "violation")
-    for n, c in enumerate(later, 1):
+    later = list(
+        enumerate((c for c in after.candidates if c.verdict == "violation"), 1)
+    )
+    source_numbers: dict[frozenset[tuple[object, ...]], int] = {}
+    for n, key, _ in found:
+        source_numbers.setdefault(key, n)
+    exact_finding_keys = set(source_numbers)
+    exact_sources: set[int] = set()
+    for _, c in later:
+        first = known.get(_fault_set(c.faults))
+        if first is not None and first.verdict == "violation":
+            exact_source_number = source_numbers.get(_fault_set(first.faults))
+            if exact_source_number is not None:
+                exact_sources.add(exact_source_number)
+
+    left_calls, right_calls = _baseline_calls(before), _baseline_calls(after)
+    alignment: _CallAlignment | None = None
+    claimed_sources = set(exact_sources)
+    claimed_later: set[int] = set()
+    moved_sources: dict[int, tuple[int, Candidate]] = {}
+
+    def fault_pattern(candidate: Candidate) -> tuple[tuple[object, ...], ...]:
+        return tuple(sorted(_move_identity(fault) for fault in candidate.faults))
+
+    later_by_pattern: dict[
+        tuple[tuple[object, ...], ...], list[tuple[int, Candidate]]
+    ] = {}
+    for later_n, candidate in later:
+        later_by_pattern.setdefault(fault_pattern(candidate), []).append(
+            (later_n, candidate)
+        )
+    for candidates in later_by_pattern.values():
+        candidates.sort(
+            key=lambda pair: (
+                # Preserve the canonical candidate-fault order for tie-breaking.
+                tuple(fault.invocation or 0 for fault in pair[1].faults),
+                pair[0],
+            )
+        )
+
+    for source_n, key, source in found:
+        if source_n in exact_sources or known.get(key) is not source:
+            continue
+        if not left_calls or not right_calls:
+            break
+        for later_n, candidate in later_by_pattern.get(fault_pattern(source), ()):
+            later_key = _fault_set(candidate.faults)
+            if (
+                later_n in claimed_later
+                or later_key in exact_finding_keys
+                or not _broken(candidate) <= _broken(source)
+            ):
+                continue
+            if alignment is None:
+                alignment = _CallAlignment(left_calls, right_calls)
+            if not _moved_alignment(source, candidate, alignment):
+                continue
+            moved_sources[later_n] = (source_n, source)
+            claimed_sources.add(source_n)
+            claimed_later.add(later_n)
+            break
+
+    for n, c in later:
         key = _fault_set(c.faults)
         first = known.get(key)
         status = "not run" if first is None else first.verdict
         if first is not None and status == "violation":
             (persisting if _broken(c) <= _broken(first) else new).append(
                 change(n, c, status, "violation")
+            )
+            continue
+        if n in moved_sources:
+            earlier_n, earlier_candidate = moved_sources[n]
+            moved.append(
+                {
+                    "finding": n,
+                    "faults": [_exact(f) for f in c.faults],
+                    "issues": list(c.issues),
+                    "before": "violation",
+                    "after": "violation",
+                    "earlier": {
+                        "finding": earlier_n,
+                        "faults": [_exact(f) for f in earlier_candidate.faults],
+                    },
+                }
             )
             continue
         held = covered(c)
@@ -2452,6 +2796,8 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
         else:
             new.append(change(n, c, status, "violation"))
     for n, key, c in found:
+        if n in claimed_sources:
+            continue
         later_first = now.get(key)
         status = "not run" if later_first is None else later_first.verdict
         if status == "passed":
@@ -2524,6 +2870,7 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
         if reasons
         else "passed"
     )
+    moved.sort(key=lambda item: item["earlier"]["finding"])
     return {
         "name": after.design.name,
         "target": after.design.target,
@@ -2532,6 +2879,7 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
         "verdict": verdict,
         "new": new,
         "persisting": persisting,
+        "moved": moved,
         "masked": masked,
         "unsearched": unsearched,
         "fixed": fixed,
@@ -2614,6 +2962,15 @@ def _search_entries(change: SearchComparison) -> list[tuple[str, str]]:
     ]
     entries += [
         (
+            "moved",
+            f"moved finding-{move['finding']}: {_trigger(move['faults'])} "
+            f"(from finding-{move['earlier']['finding']}: "
+            f"{_trigger(move['earlier']['faults'])}): {' '.join(move['issues'])}",
+        )
+        for move in change["moved"]
+    ]
+    entries += [
+        (
             "masked",
             f"masked finding-{m['finding']}: {_trigger(m['faults'])} "
             f"(by {', '.join(f'finding-{n}' for n in m['by'])} before): "
@@ -2654,7 +3011,8 @@ def search_lines(change: SearchComparison) -> list[str]:
         f"{change['name']} {change['before']['variant']} to "
         f"{change['after']['variant']}: {change['verdict']}; "
         f"{len(change['new'])} new, {len(change['persisting'])} persisting, "
-        f"{len(change['masked'])} masked, {len(change['unsearched'])} unsearched, "
+        f"{len(change['moved'])} moved, {len(change['masked'])} masked, "
+        f"{len(change['unsearched'])} unsearched, "
         f"{len(change['fixed'])} fixed, {len(change['unresolved'])} unresolved, "
         f"{len(change['lost'])} lost"
     ]
@@ -2688,6 +3046,13 @@ def _search_junit(change: SearchComparison) -> str:
         cases.append(
             (_trigger(c["faults"]), ("skipped", "persisting", " ".join(c["issues"])))
         )
+    for move in change["moved"]:
+        earlier = move["earlier"]
+        text = (
+            f"from finding-{earlier['finding']}: "
+            f"{_trigger(earlier['faults'])}; {' '.join(move['issues'])}"
+        )
+        cases.append((_trigger(move["faults"]), ("skipped", "moved", text)))
     for m in change["masked"]:
         by = ", ".join(f"finding-{n}" for n in m["by"])
         text = f"by {by}; {' '.join(m['issues'])}"
@@ -2873,6 +3238,13 @@ _SARIF_RULES: tuple[tuple[str, str, str, str], ...] = (
         "treatments rule out the failure rate the definition tolerates. A "
         "warning means too few treatments or no tolerance; a note means the "
         "arms already show the failure or the missing treatments.",
+    ),
+    (
+        "moved",
+        "note",
+        "A finding shifted from an earlier invocation",
+        "compare-search matched a finding to an earlier finding at shifted "
+        "invocations: it is known and does not fail the comparison.",
     ),
 )
 _SARIF_INDEX = {rule[0]: n for n, rule in enumerate(_SARIF_RULES)}
