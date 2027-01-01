@@ -511,9 +511,12 @@ public sealed class AttemptTests
     private static async Task<JsonNode> AloneAsync(int members)
     {
         var definition = Cases().First(c => c!["valid"]!.GetValue<bool>())!["definition"]!.DeepClone();
+        // The forked call must queue while the held call sleeps. Its continuation needs a thread-pool thread,
+        // which a runner busy with parallel test processes can give it late, so the sleep is longer than the
+        // 200 ms of the Python and TypeScript tests; the traces do not depend on it.
         definition["faults"] = JsonNode.Parse("""
             [{"operation":"hold","kind":"defer","agent":"member"},
-             {"operation":"hold","kind":"delay","ms":200,"agent":"member"}]
+             {"operation":"hold","kind":"delay","ms":1000,"agent":"member"}]
             """);
         definition["checks"] = JsonNode.Parse("""[{"kind":"max","metric":"postings","limit":3}]""");
         var registry = new ScenarioRegistry();
