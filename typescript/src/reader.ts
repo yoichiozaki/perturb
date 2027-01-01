@@ -23,8 +23,10 @@ import {
   Exploration,
   Exposure,
   Extension,
+  HALT_ERROR,
   MAX_BUDGET,
   MAX_DEPTH,
+  MAX_WORK,
   PROFILED,
   SAMPLED,
   Search,
@@ -33,6 +35,7 @@ import {
   Treatments,
   VariedCall,
   blockers,
+  bounded,
   boundaryOf,
   effects,
   exposedCount,
@@ -1920,10 +1923,19 @@ export function readExplorationDocument(document: JsonObject): Exploration {
   if (get(document, "apiVersion") !== V3) {
     refuse(`Only ${V3} explorations record a boundary a reader can verify`);
   }
+  const work = has(document, "work") ? bounded("work", document["work"], MAX_WORK) : null;
+  if (has(document, "halt") && typeof document["halt"] !== "string") refuse(HALT_ERROR);
+  const cursor = get(document, "stoppedAt");
+  if (has(document, "stoppedAt") &&
+      (typeof cursor !== "number" || !Number.isInteger(cursor) || cursor < 1 || cursor > 999_999_999)) {
+    refuse(HALT_ERROR);
+  }
+  const stoppedAt = typeof cursor === "number" ? cursor : null;
   const obj = fields(
     document,
     "apiVersion name target variant depth budget control complete verdict " +
       "candidates findings varied boundary design registered manifest",
+    "work halt stoppedAt",
   );
   const registered = readRegistered(obj["registered"]);
   const kinds = [...registered.kinds.keys()];
@@ -2068,7 +2080,7 @@ export function readExplorationDocument(document: JsonObject): Exploration {
     }
   }
 
-  const search = new Search(effects(plan, kinds, registered.kinds), single);
+  const search = new Search(effects(plan, kinds, registered.kinds), single, work);
   const frontier = (n: number, prefix: readonly Fault[]): void => {
     const listed = listedSites.get(n);
     if (listed === undefined) return;
@@ -2091,28 +2103,34 @@ export function readExplorationDocument(document: JsonObject): Exploration {
     );
   };
   if (control === "passed") frontier(0, []);
-  let ran = 0;
-  let pending = 0;
-  for (let proposal = search.next(); proposal !== null; proposal = search.next()) {
-    if (ran === candidates.length) {
-      pending = search.drain(proposal);
-      break;
-    }
-    const candidate = candidates[ran] as Candidate;
+  for (const [ran, candidate] of candidates.entries()) {
+    const proposal = search.next();
+    if (proposal === null) refuse(search.cut !== null ? HALT_ERROR : `The search proposes no candidate ${ran + 1}`);
     if (!sameFaults(candidate.faults, proposal)) {
       refuse(`Candidate ${ran + 1} is not the fault set the search proposes next`);
     }
     search.ran(candidate.faults, candidate.verdict);
-    ran += 1;
-    if (extends_(ran)) frontier(ran, candidate.faults);
+    if (extends_(ran + 1)) frontier(ran + 1, candidate.faults);
   }
-  if (ran !== candidates.length) refuse(`The search proposes no candidate ${ran + 1}`);
+  if (stoppedAt !== null && (stoppedAt < search.examined || (work !== null && stoppedAt >= work))) {
+    refuse(HALT_ERROR);
+  }
+  const pending = search.drain(undefined, stoppedAt);
   const over = candidates.length >= budget;
   // A stop and the size of the record end a search alike; the document says
   // which (#62).
   const omitted = boundary["omitted"];
   const stated = isObject(omitted) ? get(omitted, "size") : undefined;
   const sized = !over && typeof stated === "number" && Number.isSafeInteger(stated) && stated > 0;
+  const halt = search.halt(control, baseline, pending, over, sized);
+  const complete = control === "passed" && halt === null;
+  if (
+    (stoppedAt !== null) !== (search.cut === "stop") ||
+    (get(obj, "halt") ?? null) !== halt ||
+    obj["complete"] !== complete
+  ) {
+    refuse(HALT_ERROR);
+  }
   const exploration = new Exploration(
     plan,
     variant,
@@ -2120,7 +2138,7 @@ export function readExplorationDocument(document: JsonObject): Exploration {
     budget,
     control,
     candidates,
-    control === "passed" && !pending,
+    complete,
     varied,
     boundaryOf(
       baseline,
@@ -2137,10 +2155,15 @@ export function readExplorationDocument(document: JsonObject): Exploration {
     [],
     registered,
     manifest,
+    work,
+    halt,
+    stoppedAt,
+    search.examined,
   );
   // Compare the documents as canonical text, not as values: 7.0, true and 7
   // are not the integers the contract requires.
   if (!same(exploration.document(), document)) {
+    if (search.cut !== null) refuse(HALT_ERROR);
     refuse(
       "The exploration's boundary, completeness, verdict or findings " +
         "differ from what its candidates show",

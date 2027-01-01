@@ -1242,6 +1242,57 @@ def across(folders):
     return [(cli, folders[(i + 1) % len(THREE)]) for i, (_, cli) in enumerate(THREE)]
 
 
+def verify_search_halt():
+    """A work limit cuts the drain too. The CLI readers verify the cut, not its label."""
+    vector = json.loads(Path("conformance/search-halt.json").read_bytes())
+    plan = Path(vector["plan"])
+    case = next(c for c in vector["cases"] if c["name"] == "work-drain")
+    options = ("--depth", str(vector["depth"]), "--parallel", "8")
+    cut, folders = explore_all(
+        plan,
+        "fixed",
+        *options,
+        "--budget",
+        str(case["budget"]),
+        "--work",
+        str(case["work"]),
+    )
+    assert cut["halt"] == case["halt"] and cut["work"] == case["work"]
+    assert cut["boundary"]["omitted"]["budget"] == case["pending"]
+    assert cut["boundary"]["omitted"]["incompatible"] == case["incompatible"]
+    printed = []
+    for cli, folder in across(folders):
+        printed.append(
+            invoke(cli, "verify-search", folder / "explore.json", expected=3)
+        )
+        edited = folder / "wrong-halt.json"
+        edited.write_bytes(json.dumps({**cut, "halt": "budget"}).encode())
+        for args, message in [
+            (["verify-search", edited], vector["haltError"]),
+            (
+                ["explore", plan, "--work", "1000001", "--out", folder / "bad"],
+                vector["rangeError"],
+            ),
+        ]:
+            refusal = subprocess.run([*cli, *args], capture_output=True, timeout=60)
+            assert (
+                refusal.returncode == 2
+                and refusal.stderr.decode().strip() == f"perturb: {message}"
+            ), refusal
+        edited.unlink()
+    assert printed[0] == printed[1] == printed[2], printed
+    for variant, refunds in (("broken", 2), ("fixed", 1)):
+        found, _ = explore_all(plan, variant, *options, "--work", "7")
+        assert found["halt"] == "work" and not found["complete"]
+        assert found["verdict"] == ("violation" if refunds == 2 else "incomplete")
+        last = found["candidates"][-1]
+        assert last["exposed"] == 1 and last["faults"][0]["kind"] == "response_loss"
+        assert last["evidence"][-1]["metrics"]["refunds"] == refunds
+    print(
+        "Verified work-limited searches, the interrupted drain and a forged halt in all three CLIs"
+    )
+
+
 def verify_parallel_resume_search():
     """A real cut resumes to the same search, independent of worker count."""
     vector = json.loads(Path("conformance/parallel-search.json").read_bytes())
@@ -4941,6 +4992,7 @@ def main():
     verify_bounds()
     verify_explorations()
     verify_parallel_resume_search()
+    verify_search_halt()
     verify_attempt_exploration()
     verify_search_boundary()
     verify_record_bounds()

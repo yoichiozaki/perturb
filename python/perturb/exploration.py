@@ -50,17 +50,24 @@ from .obligations import decision_document, fact_document
 # A candidate's verdict adds ``ineffective`` to an exploration's: a placement
 # that changed nothing in any treatment (#50).
 CandidateVerdict = Literal["passed", "violation", "incomplete", "ineffective"]
+SearchHalt = Literal["budget", "stop", "work", "size"]
 
 MAX_DEPTH = 16
 MAX_BUDGET = 10000
+MAX_WORK = 1_000_000
 MAX_PARALLEL = 64
+# A stop already latched at a cut finishes at most the current accounting
+# page. Speculation never crosses that page ahead of an uncommitted result.
+_PAGE = 128
+_HALT_ERROR = "The exploration's halt or work differs from its replay"
 # The most a reader reads of a record: a perturb.dev/v3alpha1 record or
 # explore.json may take all of it, a v1 or v1alpha1 record 96 MiB (#74). A
 # v3alpha1 search stops before a candidate would take its compact
 # explore.json past it (#62).
 RECORD_LIMIT = 128 * 1024 * 1024
-# Room for the digits of the boundary's fourteen counts, which the size a
-# search tracks takes as zeros.
+# Keep the original size cut: six counts add at most four digits each,
+# six more add eight each, and two pending counts stay zero. That leaves
+# 54 bytes for halt and stoppedAt, which together take at most 38.
 _DIGITS = 14 * 9
 # Signals every boundary can raise; the definition's own effects follow them.
 _SIGNALS = ("fail", "timeout", "response_loss")
@@ -232,9 +239,11 @@ class Exploration:
     """The fault sets ``explore`` ran, in order, and what they found.
 
     ``control`` is the verdict of the definition's control arms, which must pass
-    before any fault runs. ``complete`` is false when the budget, a stop or the
-    size of the record ended the search before every candidate up to ``depth``
-    faults ran. ``varied``
+    before any fault runs. In v3 ``halt`` names a cut by the candidate budget,
+    a stop, the proposal budget ``work`` or the record size. ``examined`` is
+    the replayable count of proposals, including pruned ones and the drain.
+    ``stopped_at`` records the cursor only when a stop truncated that count.
+    ``varied``
     lists the calls the search did not explore because only some trials made
     them. ``boundary`` is the searched space in perturb.dev/v3alpha1 and None
     in v1. ``baseline`` holds the rows of the definition's control arms, the
@@ -256,6 +265,10 @@ class Exploration:
     baseline: tuple[Trial, ...] = field(default=(), compare=False, repr=False)
     registered: Registered | None = field(default=None, compare=False)
     manifest: Mapping[str, str] = field(default_factory=dict, compare=False)
+    work: int | None = None
+    halt: SearchHalt | None = None
+    stopped_at: int | None = None
+    examined: int = field(default=0, compare=False)
 
     @property
     def verdict(self) -> Verdict:
@@ -293,8 +306,15 @@ class Exploration:
             "variant": self.variant,
             "depth": self.depth,
             "budget": self.budget,
+            **({"work": self.work} if v3 and self.work is not None else {}),
             "control": self.control,
             "complete": self.complete,
+            **({"halt": self.halt} if v3 and self.halt is not None else {}),
+            **(
+                {"stoppedAt": self.stopped_at}
+                if v3 and self.stopped_at is not None
+                else {}
+            ),
             "verdict": self.verdict,
             "candidates": [_candidate(c, v3, facts) for c in self.candidates],
             "findings": [
@@ -895,15 +915,21 @@ class _Search:
     so they cannot disagree about the boundary."""
 
     def __init__(
-        self, effects: Sequence[_Effect], alone: frozenset[str] = frozenset()
+        self,
+        effects: Sequence[_Effect],
+        alone: frozenset[str] = frozenset(),
+        work: int | None = None,
     ) -> None:
         self._effects = effects
         self._alone = alone
+        self.work = work
+        self.examined = 0
+        self.cut: Literal["work", "stop"] | None = None
         self._combined: set[frozenset[Fault]] = set()
         self._frontiers: deque[tuple[tuple[Fault, ...], Sequence[_Site]]] = deque()
-        self._proposals: Iterator[tuple[tuple[Fault, ...], frozenset[Fault]]] | None = (
-            None
-        )
+        self._proposals: (
+            Iterator[tuple[tuple[Fault, ...], _Site, _Effect, frozenset[Fault]]] | None
+        ) = None
         self._exhausted = False
         self._seen: set[frozenset[Fault]] = set()
         self._reserved: set[frozenset[Fault]] = set()
@@ -925,7 +951,7 @@ class _Search:
 
     def _propose(
         self,
-    ) -> Iterator[tuple[tuple[Fault, ...], frozenset[Fault]]]:
+    ) -> Iterator[tuple[tuple[Fault, ...], _Site, _Effect, frozenset[Fault]]]:
         while self._frontiers:
             prefix, sites = self._frontiers.popleft()
             base = frozenset(prefix)
@@ -937,44 +963,56 @@ class _Search:
                         and PHASES.index(e.phase) <= PHASES.index(site.phase)
                     ):
                         continue
-                    fault = e.fault(site)
-                    proposal = (*prefix, fault)
-                    if not e.fits(site):
-                        self._incompatible.add(frozenset(proposal))
-                    elif prefix and e.lone(site, self._alone):
-                        self._combined.add(frozenset(proposal))
-                    else:
-                        contained = (
-                            {
-                                Fault(
-                                    site.operation,
-                                    e.kind,
-                                    agent=site.agent,
-                                    invocation=site.invocation,
-                                )
-                            }
-                            if e.lasts
-                            else set()
-                        )
-                        yield proposal, covered | {fault} | contained
+                    yield prefix, site, e, covered
 
-    def next(self) -> tuple[Fault, ...] | None:
-        """The next fault set to run, or None when no frontier has one."""
+    @property
+    def _page_end(self) -> bool:
+        return self.examined > 0 and self.examined % _PAGE == 0
+
+    def next(
+        self, *, speculative: bool = False, poll: Callable[[], bool] | None = None
+    ) -> tuple[Fault, ...] | None:
+        """The next fitting fault set. Peek only for existence at an exact limit."""
         while True:
-            if self._exhausted:
+            if self._exhausted or self.cut or (speculative and self._page_end):
                 return None
             if self._proposals is None:
                 self._proposals = self._propose()
             try:
-                proposal, covered = next(self._proposals)
+                prefix, site, effect, base = next(self._proposals)
             except StopIteration:
                 self._proposals = None
                 self._exhausted = True
                 return None
+            if self.examined == self.work:
+                self.cut = "work"
+                return None
+            if poll is not None and poll():
+                self.cut = "stop"
+                return None
+            self.examined += 1
+            fault = effect.fault(site)
+            proposal = (*prefix, fault)
             key = frozenset(proposal)
+            if not effect.fits(site):
+                self._incompatible.add(key)
+                continue
+            if prefix and effect.lone(site, self._alone):
+                self._combined.add(key)
+                continue
             self._fitting.add(key)
             if key in self._seen or key in self._reserved:
                 continue
+            covered = base | {fault}
+            if effect.lasts:
+                covered |= {
+                    Fault(
+                        site.operation,
+                        effect.kind,
+                        agent=site.agent,
+                        invocation=site.invocation,
+                    )
+                }
             if any(f <= covered for f in self._found):
                 self._superset.add(key)
                 self._seen.add(key)
@@ -1000,14 +1038,42 @@ class _Search:
         self._superset.add(key)
         return True
 
-    def drain(self) -> int:
+    def drain(
+        self,
+        stop: Callable[[], bool] | None = None,
+        *,
+        stopped_at: int | None = None,
+    ) -> int:
         """Count pending proposals, including lookahead, against committed
         findings only. No buffered outcome can add a finding or frontier."""
         for key in self._reserved.copy():
             self.discard(tuple(key))
-        while self.next() is not None:
+        latched = stop is not None and stop()
+
+        def interrupted() -> bool:
+            if stopped_at is not None:
+                return self.examined == stopped_at
+            return self._page_end if latched else stop is not None and stop()
+
+        while self.next(poll=interrupted) is not None:
             pass
         return len(self._reserved)
+
+    def halt(
+        self,
+        control: Verdict,
+        baseline: Sequence[Trial],
+        pending: int,
+        over: bool,
+        sized: bool,
+    ) -> SearchHalt | None:
+        if control == "incomplete" and any(r.issues == ("aborted",) for r in baseline):
+            return "stop"
+        if self.cut:
+            return self.cut
+        if pending:
+            return "budget" if over else "size" if sized else "stop"
+        return None
 
     @property
     def superset(self) -> int:
@@ -1022,7 +1088,7 @@ class _Search:
         return len(self._combined)
 
 
-def _bounded(name: str, value: int, maximum: int) -> int:
+def _bounded(name: str, value: object, maximum: int) -> int:
     try:
         return integer(value, 1, maximum)
     except ValueError:
@@ -1037,6 +1103,7 @@ def validate_resume(
     registered: Registered | None,
     depth: int,
     budget: int,
+    work: int | None,
     alone: tuple[str, ...],
     resume: Exploration,
 ) -> None:
@@ -1057,6 +1124,8 @@ def validate_resume(
         raise ValueError("Resume depth differs from the saved exploration")
     if budget < len(resume.candidates):
         raise ValueError("Resume budget cannot be below the saved candidate count")
+    if work is not None and work < resume.examined:
+        raise ValueError("Resume work cannot be below the saved proposal count")
     if tuple(alone) != resume.boundary.alone:
         raise ValueError("Resume alone settings differ from the saved exploration")
 
@@ -1079,10 +1148,11 @@ def _restore_search(
     exploration: Exploration,
     effects: Sequence[_Effect],
     alone: frozenset[str],
+    work: int | None,
 ) -> _Search:
     """Replay the verified proposal prefix without running any saved candidate."""
     assert exploration.boundary is not None
-    search = _Search(effects, alone)
+    search = _Search(effects, alone, work)
     calls: dict[int, list[SearchedCall]] = {}
     for call in exploration.boundary.calls:
         calls.setdefault(call.after, []).append(call)
@@ -1130,11 +1200,7 @@ def _first(exploration: Exploration, count: int) -> Exploration:
 def _baseline_stopped(exploration: Exploration) -> bool:
     """Whether an abort left the control undecided. A record does not say who
     aborted an arm, so the call cap and a scenario's own stop count too."""
-    return (
-        exploration.control == "incomplete"
-        and exploration.boundary is not None
-        and any(row.issues == ("aborted",) for row in exploration.boundary.baseline)
-    )
+    return exploration.control == "incomplete" and exploration.halt == "stop"
 
 
 async def _settle(tasks: Sequence[asyncio.Task[_Outcome]]) -> None:
@@ -1165,6 +1231,7 @@ async def _explore(
     variant: str = "custom",
     depth: int = 2,
     budget: int = 256,
+    work: int | None = None,
     parallel: int = 1,
     _resume: Exploration | None = None,
     stop: Callable[[], bool] = lambda: False,
@@ -1193,7 +1260,8 @@ async def _explore(
     (#76). A candidate that passes is extended, up to ``depth`` faults,
     by the calls every one of its treatments made after its last injection. Calls
     that only some arms made are recorded in ``varied`` instead. At most
-    ``budget`` candidates run; supersets of a violation are skipped. A
+    ``budget`` candidates run; supersets of a violation are skipped. ``work``
+    bounds proposals in v3, including pruned proposals and the drain. A
     perturb.dev/v3alpha1 search also ends before it records a candidate that
     would take its compact explore.json past ``RECORD_LIMIT``, which a reader
     reads at most; that candidate and the sets after it are omitted by size.
@@ -1233,6 +1301,12 @@ async def _explore(
         )
     depth = _bounded("depth", depth, MAX_DEPTH)
     budget = _bounded("budget", budget, MAX_BUDGET)
+    if work is not None:
+        work = _bounded("work", work, MAX_WORK)
+        if plan.api_version != V3:
+            raise ValueError(f"Only a {V3} exploration records a work budget")
+    elif _resume is not None:
+        work = _resume.work
     parallel = _bounded("parallel", parallel, MAX_PARALLEL)
     if plan.sampling == "independent":
         raise ValueError(_SAMPLED)
@@ -1255,6 +1329,7 @@ async def _explore(
             registered=stated,
             depth=depth,
             budget=budget,
+            work=work,
             alone=tuple(sorted(lone)),
             resume=_resume,
         )
@@ -1391,6 +1466,7 @@ async def _explore(
             empty,
             registered=stated,
             manifest=provenance,
+            work=work,
         )
         used = _size(skeleton.document()) - 1 + _DIGITS
         if resume is not None:
@@ -1425,45 +1501,41 @@ async def _explore(
     calls: list[SearchedCall] = []
     extended: list[Extension] = []
     if resume is None:
-        search = _Search(effects, lone)
+        search = _Search(effects, lone, work)
     else:
         assert resume.boundary is not None
-        search = _restore_search(resume, effects, lone)
+        search = _restore_search(resume, effects, lone, work)
         candidates.extend(resume.candidates)
         varied.extend(resume.varied)
         calls.extend(resume.boundary.calls)
         extended.extend(resume.boundary.extended)
+        if outgrown:
+            # An uninterrupted search examined the first proposal it could not record.
+            search.next()
     if complete and resume is None:
         every, found, others = frontier(0, controls)
         used += parts(found, others)
         extend((), every, found, others)
-    budget_pending, stopped_pending, size_pending = 0, 0, 0
-    if outgrown:
-        size_pending = search.drain()
-        complete = False
     # The proposals that started and are not recorded yet, in proposal order.
     window: deque[tuple[tuple[Fault, ...], asyncio.Task[_Outcome]]] = deque()
     try:
-        while complete:
-            if len(candidates) >= budget:
-                budget_pending = search.drain()
-                complete = not budget_pending
-                break
+        while complete and not outgrown and len(candidates) < budget:
             # The next candidate's turn, which a serial search would start now.
             # What already ran ahead of it is speculative, so a stop drops it.
             if halted():
-                stopped_pending = search.drain()
-                complete = not stopped_pending
                 break
             while len(window) < min(parallel, budget - len(candidates)):
-                if halted() or (proposal := search.next()) is None:
+                if halted():
                     break
-                work = execute(replace(plan, faults=proposal))
-                window.append((proposal, asyncio.create_task(work)))
+                proposal = search.next(
+                    speculative=v3 and bool(window),
+                    poll=lambda: v3 and search._page_end and halted(),
+                )
+                if proposal is None:
+                    break
+                execution = execute(replace(plan, faults=proposal))
+                window.append((proposal, asyncio.create_task(execution)))
             if not window:
-                # Nothing is left, or a stop came before anything started.
-                stopped_pending = search.drain()
-                complete = not stopped_pending
                 break
             faults, head = window[0]
             while not head.done():
@@ -1479,8 +1551,6 @@ async def _explore(
             if search.discard(faults):
                 continue
             if outcome.stopped:
-                stopped_pending = search.drain()
-                complete = False
                 break
             rows = outcome.rows
             treatments = _treatments(rows, len(faults), blockers)
@@ -1528,8 +1598,7 @@ async def _explore(
             if v3:
                 added = growth(number, candidate, found, others, later)
                 if used + added > RECORD_LIMIT:
-                    size_pending = search.drain()
-                    complete = False
+                    outgrown = True
                     break
                 used += added
             candidates.append(candidate)
@@ -1542,6 +1611,10 @@ async def _explore(
                 progress(len(candidates))
     finally:
         await _settle([task for _, task in window])
+    over = len(candidates) >= budget
+    pending = search.drain(halted if v3 else None) if complete else 0
+    halt = search.halt(control, baseline, pending, over, outgrown)
+    complete = complete and halt is None
     boundary = None
     if v3:
         boundary = _boundary_of(
@@ -1551,9 +1624,9 @@ async def _explore(
             tuple(candidates),
             search,
             len(varied),
-            budget_pending,
-            stopped_pending,
-            size_pending,
+            pending if over else 0,
+            0 if over or outgrown else pending,
+            pending if outgrown else 0,
             alone=tuple(sorted(lone)),
         )
     return Exploration(
@@ -1569,6 +1642,10 @@ async def _explore(
         baseline,
         stated,
         provenance if v3 else {},
+        work,
+        halt if v3 else None,
+        search.examined if search.cut == "stop" else None,
+        search.examined,
     )
 
 

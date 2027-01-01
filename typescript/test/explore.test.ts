@@ -44,9 +44,141 @@ import { ROOT } from "./support.js";
 const SAFETY = Experiment.load(join(ROOT, "experiments/explore/refund.json"));
 const ORDERS = Experiment.load(join(ROOT, "experiments/explore/cart.json"));
 
+interface HaltCase {
+  name: string;
+  budget?: number;
+  work?: number;
+  limit?: number;
+  stop?: number;
+  stopPoll?: number;
+  stoppedAt?: number;
+  halt?: string;
+  attempted: number;
+  incompatible: number;
+  pending: number;
+}
+
+const HALT = JSON.parse(readFileSync(join(ROOT, "conformance/search-halt.json"), "utf8")) as {
+  plan: string;
+  depth: number;
+  cases: HaltCase[];
+  longStop: { reads: number; stoppedAt: number; pending: number; incompatible: number };
+  forgeries: { case: string; set?: JsonObject; remove?: string }[];
+  invalidWork: unknown[];
+  haltError: string;
+  rangeError: string;
+  resumeError: string;
+};
+
+test("parallel search halt, bounded drain and resume are replayable", async () => {
+  const plan = Experiment.load(join(ROOT, HALT.plan));
+  const [scenario, operations] = builtin(plan.target, "fixed");
+  const settings = { target: plan.target, operations, variant: "fixed", depth: HALT.depth };
+  const runCase = (item: HaltCase, parallel: number): Promise<Exploration> => {
+    let recorded = 0;
+    let polls = 0;
+    return explore(plan, scenario, {
+      ...settings,
+      parallel,
+      budget: item.budget ?? 256,
+      ...(item.work !== undefined ? { work: item.work } : {}),
+      progress: (n) => { recorded = n; },
+      stop: () => recorded === item.stop || (recorded > 0 && ++polls === item.stopPoll),
+    });
+  };
+  const limit = SEARCH_LIMIT.bytes;
+  const documents = new Map<string, JsonObject>();
+  const bytes = (found: Exploration): string => pythonJson(found.document(), "compact");
+  const whole = await explore(plan, scenario, { ...settings, work: 8 });
+  for (const item of HALT.cases) {
+    let found: Exploration;
+    try {
+      SEARCH_LIMIT.bytes = item.limit ?? limit;
+      const serial = await runCase(item, 1);
+      found = await runCase(item, 8);
+      assert.equal(bytes(found), bytes(serial), item.name);
+    } finally {
+      SEARCH_LIMIT.bytes = limit;
+    }
+    documents.set(item.name, found.document());
+    assert.equal(found.halt, item.halt ?? null, item.name);
+    assert.equal(found.complete, item.halt === undefined);
+    assert.equal(found.work, item.work ?? null);
+    assert.equal(found.stoppedAt, item.stoppedAt ?? null);
+    const b = found.boundary;
+    assert.ok(b !== null);
+    assert.deepStrictEqual([b.attempted, b.incompatible], [item.attempted, item.incompatible]);
+    assert.deepStrictEqual([b.budget, b.size, b.stopped], [
+      item.budget !== undefined ? item.pending : 0,
+      item.limit !== undefined ? item.pending : 0,
+      item.stop !== undefined ? item.pending : 0,
+    ]);
+    assert.equal(b.eligible, b.attempted + item.pending);
+    const saved = reread(found);
+    assert.equal(bytes(saved), bytes(found));
+    assert.equal(saved.examined, found.examined);
+    if (!found.complete) {
+      const resumed = await exploreVerified(plan, scenario, {
+        ...settings, resume: saved, parallel: 8, ...(found.work === 8 ? {} : { work: 8 }),
+      });
+      assert.equal(bytes(resumed), bytes(whole), item.name);
+    }
+    if (item.name === "work") {
+      assert.equal(bytes(await exploreVerified(plan, scenario, { ...settings, resume: saved })), bytes(found));
+      await assert.rejects(exploreVerified(plan, scenario, { ...settings, resume: saved, work: 3 }), {
+        message: HALT.resumeError,
+      });
+    }
+  }
+  for (const edit of HALT.forgeries) {
+    const document = { ...documents.get(edit.case), ...edit.set };
+    if (edit.remove !== undefined) delete document[edit.remove];
+    assert.throws(() => readExplorationDocument(document), { message: HALT.haltError });
+  }
+  for (const work of HALT.invalidWork) {
+    assert.throws(() => readExplorationDocument({ ...documents.get("exact"), work }), { message: HALT.rangeError });
+    await assert.rejects(explore(plan, scenario, { ...settings, work: work as number }), { message: HALT.rangeError });
+  }
+  await assert.rejects(search(SAFETY, "fixed", { work: 1 }), /Only a perturb.dev\/v3alpha1 exploration/);
+});
+
+test("parallel search halt does not hide a duplicate refund", async () => {
+  const plan = Experiment.load(join(ROOT, HALT.plan));
+  for (const [variant, refunds] of [["broken", 2], ["fixed", 1]] as const) {
+    const early = await search(plan, variant, { depth: 1, work: 6 });
+    assert.deepStrictEqual([early.halt, early.verdict, early.findings.length], ["work", "incomplete", 0]);
+    const found = await search(plan, variant, { depth: 1, work: 7, parallel: 8 });
+    const last = found.candidates.at(-1);
+    assert.deepStrictEqual(
+      [last?.faults[0]?.kind, last?.exposed, last?.evidence.at(-1)?.metrics.get("refunds")],
+      ["response_loss", 1, refunds],
+    );
+    assert.equal(found.halt, "work");
+    assert.equal(found.verdict, refunds === 2 ? "violation" : "incomplete");
+    assert.equal((await search(plan, variant, { depth: 1, work: 8 })).verdict, refunds === 2 ? "violation" : "passed");
+  }
+});
+
+test("parallel search halt bounds an already stopped drain", async () => {
+  const item = HALT.longStop;
+  const stopped = (parallel: number): Promise<Exploration> => {
+    let recorded = 0;
+    return explore(looks(), async (s) => {
+      for (let i = 0; i < item.reads; i += 1) await tolerate(() => s.call("get", value));
+      return { lost: 0 };
+    }, { ...LOOKS, parallel, progress: (n) => { recorded = n; }, stop: () => recorded > 0 });
+  };
+  const found = await stopped(8);
+  assert.deepStrictEqual(found.document(), (await stopped(1)).document());
+  assert.deepStrictEqual([found.halt, found.stoppedAt], ["stop", item.stoppedAt]);
+  assert.deepStrictEqual([found.boundary?.stopped, found.boundary?.incompatible], [item.pending, item.incompatible]);
+  assert.deepStrictEqual(reread(found).document(), found.document());
+});
+
 interface Settings {
   readonly depth?: number;
   readonly budget?: number;
+  readonly work?: number;
   readonly parallel?: number;
   readonly resume?: string;
   readonly alone?: readonly string[];
@@ -62,6 +194,7 @@ function search(plan: Experiment, variant: string, settings: Settings = {}): Pro
     variant,
     ...(settings.depth !== undefined ? { depth: settings.depth } : {}),
     ...(settings.budget !== undefined ? { budget: settings.budget } : {}),
+    ...(settings.work !== undefined ? { work: settings.work } : {}),
     ...(settings.parallel !== undefined ? { parallel: settings.parallel } : {}),
     ...(settings.resume !== undefined ? { resume: settings.resume } : {}),
     ...(settings.alone !== undefined ? { alone: settings.alone } : {}),

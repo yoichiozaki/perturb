@@ -227,7 +227,7 @@ public static partial class PerturbHost
         var found = await harness.ExploreAsync(null, options.Integer("--budget") ?? 256,
             options.Integer("--depth") ?? 2, null, options.Variant, cases,
             () => stopRequested?.Invoke() == true || (stopFile is not null && Path.Exists(stopFile)), minutes,
-            manifest, Report, cancellationToken, options.Integer("--parallel") ?? 1, options.Resume)
+            manifest, Report, cancellationToken, options.Integer("--parallel") ?? 1, options.Resume, options.Integer("--work"))
             .ConfigureAwait(false);
         if (command == "explore")
         {
@@ -371,7 +371,7 @@ public static partial class PerturbHost
                   [--out DIR]        (default perturb-out)
 
               every command: {choice}
-              explore, accept, gate: [--case NAME] (repeatable) [--depth N] [--budget N]
+              explore, accept, gate: [--case NAME] (repeatable) [--depth N] [--budget N] [--work N]
                   [--parallel N] [--minutes M] [--stop-file PATH] [--manifest KEY=VALUE]
               explore, accept: [--resume PATH] with exactly one case
 

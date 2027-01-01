@@ -50,6 +50,7 @@ from .exploration import (
     MAX_BUDGET,
     MAX_DEPTH,
     MAX_PARALLEL,
+    MAX_WORK,
     Exploration,
     _bounded,
     _explore,
@@ -846,6 +847,10 @@ def _ended(e: Exploration) -> str:
     how many discovered candidates still pending."""
     if e.complete:
         return "complete"
+    if e.halt == "work":
+        return "incomplete: the proposal budget ran out"
+    if e.stopped_at is not None:
+        return "incomplete: the search was stopped while counting proposals"
     b = e.boundary
     for pending, cause in (
         (0 if b is None else b.budget, "the budget ran out"),
@@ -1169,6 +1174,7 @@ class Harness(Generic[E, A]):
         prompt: str | None = None,
         *,
         budget: int = 256,
+        work: int | None = None,
         depth: int = 2,
         parallel: int = 1,
         resume: str | Path | None = None,
@@ -1184,7 +1190,7 @@ class Harness(Generic[E, A]):
         the agent made, at most ``budget`` candidates, and report each minimal
         fault set that broke a rule. Without ``prompt``, explore every case the
         harness states, or only ``cases``, one search each, every one with its
-        own ``budget``.
+        own ``budget`` and optional proposal limit ``work`` (1 to 1000000).
 
         Each search is one ``perturb.dev/v3alpha1`` search, breadth before
         depth, with one control and one boundary. It tries every fault alone
@@ -1218,6 +1224,8 @@ class Harness(Generic[E, A]):
             )
         depth = _bounded("depth", depth, MAX_DEPTH)
         budget = _bounded("budget", budget, MAX_BUDGET)
+        if work is not None:
+            work = _bounded("work", work, MAX_WORK)
         parallel = _bounded("parallel", parallel, MAX_PARALLEL)
         if parallel > 1:
             async with self._open() as environment:
@@ -1290,6 +1298,7 @@ class Harness(Generic[E, A]):
                     registered=registrations(operations, self._interventions or None),
                     depth=depth,
                     budget=budget,
+                    work=work,
                     alone=tuple(sorted(capabilities.seams)),
                     resume=saved,
                 )
@@ -1301,6 +1310,7 @@ class Harness(Generic[E, A]):
                 variant=variant,
                 depth=depth,
                 budget=budget,
+                work=work,
                 parallel=parallel,
                 _resume=saved,
                 stop=lambda: stopped() or (parallel > 1 and bool(broken)),

@@ -57,11 +57,13 @@ export {
   Extension,
   MAX_BUDGET,
   MAX_DEPTH,
+  MAX_WORK,
   SearchedCall,
   Treatments,
   VariedCall,
   type CandidateVerdict,
   type ExploreOptions,
+  type SearchHalt,
 } from "./exploration.js";
 export {
   Capabilities,

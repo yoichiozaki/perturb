@@ -172,6 +172,15 @@ test("a decision is cited only for the check it decides", async () => {
   assert.match(view.decided(data.design.checks[1] as Json, 1, row), /^: /);
 });
 
+test("the boundary distinguishes partial proposal counts from complete coverage", async () => {
+  const plan = Experiment.load(join(ROOT, "experiments/explore/refund-gate.json"));
+  const [scenario, operations] = builtin(plan.target, "fixed");
+  const found = await explore(plan, scenario, { target: plan.target, operations, depth: 1, work: 4 });
+  const data = found.document();
+  assert.match(page(data).boundaryText(data["boundary"] as Json),
+    /^Proposal budget reached after 4 proposals\. Counts cover only the proposals examined\. Ran 2 of 2/);
+});
+
 test("the boundary names the operations tried alone and the sets they left out", async () => {
   // #72: only a search that tried some faults alone says so.
   const alone = await search("experiments/stock/hold.json", "fixed", 2, ["stock"]);

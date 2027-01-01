@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-ir8TvT1UJlXbNitoMmSBmN0HKorbyWyQPQLp7L6L67Y='; style-src 'sha256-+Sz0W60Vypf+K5wXMO4XH1D3LmcTzxxui03G6cpW2EA='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-vP+cbVHpj7hTPmbKsO3WHccZOpAcTy78mmlcIaKPK9c='; style-src 'sha256-+Sz0W60Vypf+K5wXMO4XH1D3LmcTzxxui03G6cpW2EA='">
 <title>Search changes · Perturb</title>
 <!--
 The colors, font families and corner radii follow the Fluent 2 design system (https://fluent2.microsoft.design/):
@@ -129,7 +129,7 @@ li { margin: 4px 0; }
     </div>
     <p class="faults" id="summary"></p>
     <table>
-      <thead><tr><th scope="col">Search</th><th scope="col">Variant</th><th class="number" scope="col">Depth</th><th class="number" scope="col">Budget</th><th scope="col">Control</th><th scope="col">Complete</th><th scope="col">Verdict</th><th class="number" scope="col">Candidates</th><th class="number" scope="col">Findings</th></tr></thead>
+      <thead><tr><th scope="col">Search</th><th scope="col">Variant</th><th class="number" scope="col">Depth</th><th class="number" scope="col">Budget</th><th class="number" scope="col">Work</th><th scope="col">Control</th><th scope="col">Complete</th><th scope="col">Verdict</th><th class="number" scope="col">Candidates</th><th class="number" scope="col">Findings</th></tr></thead>
       <tbody id="sides"></tbody>
     </table>
   </section>
@@ -241,13 +241,13 @@ for (const [label, side] of [["Earlier", data.before], ["Later", data.after]]) {
   header.scope = "row";
   row.append(header);
   row.insertCell().textContent = side.variant;
-  for (const value of [side.depth, side.budget]) {
+  for (const value of [side.depth, side.budget, side.work ?? "Unlimited"]) {
     const cell = row.insertCell();
     cell.textContent = String(value);
     cell.className = "number";
   }
   row.insertCell().textContent = side.control;
-  row.insertCell().textContent = side.complete ? "Yes" : "No";
+  row.insertCell().textContent = side.complete ? "Yes" : side.halt ? `No (${side.halt})` : "No";
   row.insertCell().textContent = side.verdict;
   for (const value of [side.candidates, side.findings]) {
     const cell = row.insertCell();

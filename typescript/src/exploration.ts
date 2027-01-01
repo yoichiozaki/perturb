@@ -47,15 +47,19 @@ import {
 
 export const MAX_DEPTH = 16;
 export const MAX_BUDGET = 10000;
+export const MAX_WORK = 1_000_000;
 export const MAX_PARALLEL = 64;
+export const HALT_ERROR = "The exploration's halt or work differs from its replay";
+export type SearchHalt = "budget" | "stop" | "work" | "size";
 /**
  * The most a reader reads of a record (RECORD_LIMIT). A v3alpha1 search stops
  * before a candidate would take its compact explore.json past it (#62); only
  * tests lower it.
  */
 export const SEARCH_LIMIT = { bytes: RECORD_LIMIT };
-// Room for the digits of the boundary's fourteen counts, which the size a
-// search tracks takes as zeros.
+// Six counts add at most four digits each, six more add eight each, and two
+// pending counts stay zero. That leaves 54 bytes for halt and stoppedAt (at
+// most 38) without moving the original size cut.
 const DIGITS = 14 * 9;
 // Signals every boundary can raise; the definition's own effects follow them.
 const SIGNALS: readonly string[] = ["fail", "timeout", "response_loss"];
@@ -270,6 +274,12 @@ export class Exploration {
     readonly baseline: readonly Trial[] = [],
     readonly registered: Registered | null = null,
     readonly manifest: Readonly<Record<string, string>> = {},
+    readonly work: number | null = null,
+    readonly halt: SearchHalt | null = null,
+    /** The cursor of a stop that interrupted the proposal count. */
+    readonly stoppedAt: number | null = null,
+    /** Proposals examined, including pruned ones and the drain. Derived on replay. */
+    readonly examined: number = 0,
   ) {}
 
   /**
@@ -305,8 +315,11 @@ export class Exploration {
       variant: this.variant,
       depth: this.depth,
       budget: this.budget,
+      ...(v3 && this.work !== null ? { work: this.work } : {}),
       control: this.control,
       complete: this.complete,
+      ...(v3 && this.halt !== null ? { halt: this.halt } : {}),
+      ...(v3 && this.stoppedAt !== null ? { stoppedAt: this.stoppedAt } : {}),
       verdict: this.verdict,
       candidates: this.candidates.map((c) => candidateDocument(c, v3, facts)),
       findings: this.candidates.flatMap((c, n) => (c.verdict === "violation" ? [n + 1] : [])),
@@ -934,7 +947,9 @@ export function sameFaults(a: readonly Fault[], b: readonly Fault[]): boolean {
  */
 export class Search {
   private readonly frontiers: [readonly Fault[], readonly Site[]][] = [];
-  private current: Generator<[Fault[], ReadonlySet<string>], void, undefined> | null = null;
+  private current: Generator<[readonly Fault[], Site, Effect, ReadonlySet<string>], void, undefined> | null = null;
+  examined = 0;
+  cut: "work" | "stop" | null = null;
   private readonly seen = new Set<string>();
   private readonly queued = new Map<string, readonly Fault[]>();
   private readonly found: string[][] = [];
@@ -949,14 +964,23 @@ export class Search {
   constructor(
     private readonly effects: readonly Effect[],
     private readonly alone: ReadonlySet<string> = new Set(),
+    private readonly work: number | null = null,
   ) {
+  }
+
+  // A latched stop finishes at most this accounting page. Speculation must
+  // not enter another page while this one has uncommitted proposals.
+  get pageEnd(): boolean {
+    return this.examined > 0 && this.examined % 128 === 0;
   }
 
   add(prefix: readonly Fault[], sites: readonly Site[]): void {
     this.frontiers.push([prefix, sites]);
   }
 
-  private *propose(prefix: readonly Fault[], sites: readonly Site[]): Generator<[Fault[], ReadonlySet<string>], void, undefined> {
+  private *propose(
+    prefix: readonly Fault[], sites: readonly Site[],
+  ): Generator<[readonly Fault[], Site, Effect, ReadonlySet<string>], void, undefined> {
     const covered = this.covers.get(setKey(prefix)) ?? new Set(prefix.map(faultKey));
     for (const site of sites) {
       for (const e of this.effects) {
@@ -966,22 +990,15 @@ export class Search {
         ) {
           continue;
         }
-        const fault = e.fault(site);
-        const proposal = [...prefix, fault];
-        if (!e.fits(site)) this.unfit.add(setKey(proposal));
-        else if (prefix.length > 0 && e.lone(site, this.alone)) this.combinations.add(setKey(proposal));
-        else {
-          const holds = new Set([...covered, faultKey(fault)]);
-          if (e.lasts) holds.add(faultKey(new Fault(site.operation, e.kind, site.agent, null, site.invocation)));
-          yield [proposal, holds];
-        }
+        yield [prefix, site, e, covered];
       }
     }
   }
 
   /** The next fault set to run, or null when no frontier has one. */
-  next(): Fault[] | null {
+  next(speculative = false, poll?: () => boolean): Fault[] | null {
     while (true) {
+      if (this.cut !== null || (speculative && this.pageEnd)) return null;
       if (this.current === null) {
         const frontier = this.frontiers.shift();
         if (frontier === undefined) return null;
@@ -992,10 +1009,32 @@ export class Search {
         this.current = null;
         continue;
       }
-      const [proposal, covered] = step.value;
+      // Peek only for existence at an exact limit.
+      if (this.examined === this.work) {
+        this.cut = "work";
+        return null;
+      }
+      if (poll?.()) {
+        this.cut = "stop";
+        return null;
+      }
+      this.examined += 1;
+      const [prefix, site, e, basis] = step.value;
+      const fault = e.fault(site);
+      const proposal = [...prefix, fault];
       const key = setKey(proposal);
+      if (!e.fits(site)) {
+        this.unfit.add(key);
+        continue;
+      }
+      if (prefix.length > 0 && e.lone(site, this.alone)) {
+        this.combinations.add(key);
+        continue;
+      }
       this.fitting.add(key);
       if (this.seen.has(key) || this.queued.has(key)) continue;
+      const covered = new Set([...basis, faultKey(fault)]);
+      if (e.lasts) covered.add(faultKey(new Fault(site.operation, e.kind, site.agent, null, site.invocation)));
       if (!this.covers.has(key)) this.covers.set(key, covered);
       if (this.found.some((f) => f.every((k) => covered.has(k)))) {
         this.supersets.add(key);
@@ -1034,19 +1073,23 @@ export class Search {
     return true;
   }
 
-  /**
-   * The distinct fault sets still pending when the search ends with proposal
-   * in hand: it and every later proposal the discovered frontiers make.
-   */
-  drain(proposal: readonly Fault[]): number {
+  /** Count pending proposals against committed findings only. */
+  drain(stop?: () => boolean, stoppedAt: number | null = null): number {
     // Lookahead predates some committed findings. Recheck those proposals
     // without using their results, then enumerate the remaining frontiers.
-    this.queued.set(setKey(proposal), proposal);
     for (const faults of this.queued.values()) this.discardIfSuperset(faults);
-    while (this.next() !== null) {
+    const latched = stop?.() === true;
+    const interrupted = (): boolean =>
+      stoppedAt !== null ? this.examined === stoppedAt : latched ? this.pageEnd : stop?.() === true;
+    while (this.next(false, interrupted) !== null) {
       // next queues each distinct eligible set.
     }
     return this.queued.size;
+  }
+
+  halt(control: Verdict, baseline: readonly Trial[], pending: number, over: boolean, sized: boolean): SearchHalt | null {
+    if (control === "incomplete" && baseline.some((r) => r.issues.length === 1 && r.issues[0] === "aborted")) return "stop";
+    return this.cut ?? (pending === 0 ? null : over ? "budget" : sized ? "size" : "stop");
   }
 
   get superset(): number {
@@ -1115,6 +1158,8 @@ export interface ExploreOptions {
   readonly depth?: number;
   /** Run at most this many candidates, 1 to 10000 (default 256). */
   readonly budget?: number;
+  /** Examine at most this many proposals in v3, including the drain (1 to 1000000, otherwise unlimited). */
+  readonly work?: number;
   /** Run this many proposals concurrently, 1 to 64 (default 1). */
   readonly parallel?: number;
   /** Path to a reader-verified v3 exploration to continue without re-running its candidates. */
@@ -1192,6 +1237,9 @@ export function validateExplorationResume(
   if (budget < resume.candidates.length) {
     throw new ValidationError(`Resume budget ${budget} is below its ${resume.candidates.length} candidates`);
   }
+  if (options.work !== undefined && bounded("work", options.work, MAX_WORK) < resume.examined) {
+    throw new ValidationError("Resume work cannot be below the saved proposal count");
+  }
 }
 
 /**
@@ -1199,10 +1247,7 @@ export function validateExplorationResume(
  * aborted an arm, so the call cap and a scenario's own stop count too.
  */
 function interrupted(found: Exploration): boolean {
-  return (
-    found.control === "incomplete" &&
-    (found.boundary?.baseline ?? []).some((row) => row.issues.length === 1 && row.issues[0] === "aborted")
-  );
+  return found.control === "incomplete" && found.halt === "stop";
 }
 
 /** Items by the candidate that showed them, in order. */
@@ -1258,6 +1303,10 @@ export async function exploreVerified(
   }
   const depth = bounded("depth", options.depth ?? 2, MAX_DEPTH);
   const budget = bounded("budget", options.budget ?? 256, MAX_BUDGET);
+  const work = options.work === undefined ? (options.resume?.work ?? null) : bounded("work", options.work, MAX_WORK);
+  if (work !== null && plan.apiVersion !== V3) {
+    throw new ValidationError(`Only a ${V3} exploration records a work budget`);
+  }
   const parallel = bounded("parallel", options.parallel ?? 1, MAX_PARALLEL);
   if (plan.sampling === "independent") throw new ValidationError(SAMPLED);
   if (plan.profile !== null) throw new ValidationError(PROFILED);
@@ -1330,7 +1379,7 @@ export async function exploreVerified(
   // The phases of the registered kinds, which a perturb.dev/v3alpha1 search
   // uses to put a second effect on a call that its last one continued.
   const phases = stated !== null ? stated.kinds : null;
-  const search = new Search(effects(plan, kinds, phases), single);
+  const search = new Search(effects(plan, kinds, phases), single, work);
   const varied: VariedCall[] = [];
   const calls: SearchedCall[] = [];
   const extended: Extension[] = [];
@@ -1360,7 +1409,6 @@ export async function exploreVerified(
   const blocked = blockers(plan);
   const facts = plan.facts.length > 0;
   const candidates: Candidate[] = [];
-  let complete = control === "passed";
   // The compact explore.json the search has recorded so far, with its counts
   // at their widest: a v3alpha1 search stops before a candidate would take it
   // past what a reader reads (#62).
@@ -1380,6 +1428,7 @@ export async function exploreVerified(
       [],
       stated,
       provenance,
+      work,
     );
     used = sizeOf(skeleton.document()) - 1 + DIGITS;
   }
@@ -1396,9 +1445,8 @@ export async function exploreVerified(
     (candidate.verdict === "violation" ? sizeOf(number) : 0) +
     parts(found, others) +
     (later !== null ? sizeOf(extensionDocument(later, facts)) : 0);
-  let pending = 0;
   let sized = false;
-  if (resume === undefined && complete) {
+  if (resume === undefined && control === "passed") {
     const [every, found, others] = frontier(0, controls);
     used += parts(found, others);
     extend([], every, found, others);
@@ -1438,9 +1486,7 @@ export async function exploreVerified(
       // The budget is part of the record: with more digits, the uninterrupted
       // search can end before a candidate that the saved one had room for.
       if (used + size > SEARCH_LIMIT.bytes) {
-        complete = false;
         sized = true;
-        pending = search.drain(proposal);
         break;
       }
       used += size;
@@ -1480,41 +1526,26 @@ export async function exploreVerified(
   // completes, and its place is filled without waiting for the others.
   const flights: Flight[] = [];
   try {
-    while (complete) {
+    while (control === "passed" && !sized && candidates.length < budget) {
       settings.signal?.throwIfAborted();
       // The next candidate's turn, which a serial search would start now. What
       // already ran ahead of it is speculative, so a stop drops it.
       const ahead = flights[0];
-      if (ahead !== undefined && stop()) {
-        pending = search.drain(ahead.faults);
-        complete = pending === 0;
-        break;
-      }
+      if (ahead !== undefined && stop()) break;
       while (flights.length < Math.min(parallel, budget - candidates.length) && !stop()) {
-        const proposal = search.next();
+        const proposal = search.next(v3 && flights.length > 0, () => v3 && search.pageEnd && stop());
         if (proposal === null) break;
         flights.push({ faults: proposal, result: start(proposal) });
       }
       const flight = flights[0];
-      if (flight === undefined) {
-        const proposal = search.next();
-        if (proposal !== null) {
-          complete = false;
-          pending = search.drain(proposal);
-        }
-        break;
-      }
+      if (flight === undefined) break;
       const result = await flight.result;
       settings.signal?.throwIfAborted();
       if (failure !== null) throw (failure as { readonly error: unknown }).error;
       flights.shift();
       const faults = flight.faults;
       if (search.discardIfSuperset(faults)) continue;
-      if (result === null || result === undefined) {
-        complete = false;
-        pending = search.drain(faults);
-        break;
-      }
+      if (result === null || result === undefined) break;
       const [outcome, rows, ran] = result;
       const treatments = treatmentsOf(rows, faults.length, blocked);
       const verdict: CandidateVerdict =
@@ -1553,9 +1584,7 @@ export async function exploreVerified(
       if (v3) {
         const size = added(candidate, number, found, others, later);
         if (used + size > SEARCH_LIMIT.bytes) {
-          complete = false;
           sized = true;
-          pending = search.drain(faults);
           break;
         }
         used += size;
@@ -1577,6 +1606,9 @@ export async function exploreVerified(
   }
   settings.signal?.throwIfAborted();
   const over = candidates.length >= budget;
+  const pending = control === "passed" ? search.drain(v3 ? stop : undefined) : 0;
+  const halt = search.halt(control, baseline, pending, over, sized);
+  const complete = control === "passed" && halt === null;
   const boundary = v3
     ? boundaryOf(
         baseline,
@@ -1604,5 +1636,9 @@ export async function exploreVerified(
     baseline,
     stated,
     v3 ? provenance : {},
+    work,
+    v3 ? halt : null,
+    search.cut === "stop" ? search.examined : null,
+    search.examined,
   );
 }

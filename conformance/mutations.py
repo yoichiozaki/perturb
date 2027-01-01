@@ -256,6 +256,7 @@ ORACLE = "|".join(
         "ResumeReplaysANonemptyCutWithoutRerunningSavedCandidates",
         "AStopSeenOnceByARunningCandidateStopsTheSearch",
         "ResumeMeasuresTheCompactFormOfACheckpoint",
+        "ExploreTests.SearchHalt",
         "ParallelTests",
         "UnchangedTests",
         "DistillTests",
@@ -559,6 +560,38 @@ def check():
     # Parallel and resumed searches (ADR 0074). Keep the faults paired with
     # their results when committing in actual completion order.
     search_cases = [
+        # Search halt and proposal work (ADR 0086): relax the range, give
+        # incompatible proposals away, lose the drain's work cut, ignore a
+        # new or a latched stop, trust the halt, forget the saved limit or
+        # allow a resume below the verified proposal count.
+        ("exploration.py", "MAX_WORK = 1_000_000", "MAX_WORK = 1_000_001"),
+        (
+            "exploration.py",
+            "self.examined += 1",
+            "self.examined += int(effect.fits(site))",
+        ),
+        (
+            "exploration.py",
+            "while self.next(poll=interrupted) is not None:",
+            "while self.examined != self.work and self.next(poll=interrupted) is not None:",
+        ),
+        (
+            "exploration.py",
+            "return self._page_end if latched else stop is not None and stop()",
+            "return self._page_end if latched else False",
+        ),
+        (
+            "exploration.py",
+            "return self._page_end if latched else stop is not None and stop()",
+            "return False if latched else stop is not None and stop()",
+        ),
+        (
+            "reporting.py",
+            "halt = search.halt(control, baseline, pending, over, sized)",
+            'halt = obj.get("halt")',
+        ),
+        ("exploration.py", "work = _resume.work", "work = None"),
+        ("exploration.py", "work < resume.examined", "work < len(resume.candidates)"),
         (
             "exploration.py",
             "            faults, head = window[0]\n",
@@ -1054,8 +1087,8 @@ def check():
         ),
         (
             "exploration.py",
-            "                            if e.lasts\n",
-            "                            if e.lasts and e.limit < 0\n",
+            "            if effect.lasts:\n",
+            "            if effect.lasts and effect.limit < 0:\n",
         ),
         (
             "exploration.py",
@@ -1182,8 +1215,8 @@ def check():
         ),
         (
             "exploration.py",
-            "elif prefix and e.lone(site, self._alone):",
-            "elif prefix and e.lone(site, self._alone) and site.invocation < 0:",
+            "if prefix and effect.lone(site, self._alone):",
+            "if prefix and effect.lone(site, self._alone) and site.invocation < 0:",
         ),
         (
             "reporting.py",
@@ -5784,11 +5817,40 @@ DISTILL_DOTNET = [
 
 def check_dotnet():
     cases = [
+        # Search halt and proposal work (ADR 0086), as in Python.
+        ("Exploration.cs", "MaxWork = 1_000_000", "MaxWork = 1_000_001"),
+        (
+            "Exploration.cs",
+            "Examined++;",
+            "if (current.Current.Effect.Fits(current.Current.Site)) Examined++;",
+        ),
+        (
+            "Exploration.cs",
+            "while (Next(poll: Interrupted) is not null)",
+            "while (Examined != work && Next(poll: Interrupted) is not null)",
+        ),
+        (
+            "Exploration.cs",
+            "latched ? PageEnd : stop?.Invoke() == true;",
+            "latched ? PageEnd : false;",
+        ),
+        (
+            "Exploration.cs",
+            "latched ? PageEnd : stop?.Invoke() == true;",
+            "latched ? false : stop?.Invoke() == true;",
+        ),
+        (
+            "ExplorationReader.cs",
+            "string? halt = search.Halt(control, baseline, pending, over, sized);",
+            "string? halt = doc.Halt;",
+        ),
+        ("Exploration.cs", "work ??= resume.Work;", ""),
+        ("Exploration.cs", "work < resume.Examined", "work < resume.Candidates.Count"),
         # Parallel and resumed searches (ADR 0074). Reorder whole candidate
         # tasks, not just their results, as each worker finishes.
         (
             "Exploration.cs",
-            "                var (faults, work) = flight.Peek();\n",
+            "                var (faults, execution) = flight.Peek();\n",
             "                if (flight.Count > 1)\n"
             "                {\n"
             "                    var done = await Task.WhenAny(flight.Select(f => f.Work)).ConfigureAwait(false);\n"
@@ -5796,7 +5858,7 @@ def check_dotnet():
             "                    flight.Clear();\n"
             "                    foreach (var item in order) flight.Enqueue(item);\n"
             "                }\n"
-            "                var (faults, work) = flight.Peek();\n",
+            "                var (faults, execution) = flight.Peek();\n",
         ),
         (
             "Exploration.cs",
@@ -6264,8 +6326,8 @@ def check_dotnet():
         ),
         (
             "Exploration.cs",
-            "                        if (effect.Lasts)\n",
-            "                        if (effect.Lasts && effect.Limit < 0)\n",
+            "                if (effect.Lasts)\n",
+            "                if (effect.Lasts && effect.Limit < 0)\n",
         ),
         (
             "Exploration.cs",
@@ -6310,8 +6372,8 @@ def check_dotnet():
         ),
         (
             "Exploration.cs",
-            "new HashSet<string>(StringComparer.Ordinal) { Key(proposal) };",
-            "new HashSet<string>(StringComparer.Ordinal) { };",
+            "            return pending;\n",
+            "            return Math.Max(0, pending - 1);\n",
         ),
         (
             "ExplorationReader.cs",
@@ -6392,8 +6454,8 @@ def check_dotnet():
         ),
         (
             "Exploration.cs",
-            "else if (frontier.Prefix.Length > 0 && effect.Lone(site, alone))",
-            "else if (frontier.Prefix.Length > 0 && effect.Lone(site, alone) && site.Invocation < 0)",
+            "if (prefix.Length > 0 && effect.Lone(site, alone))",
+            "if (prefix.Length > 0 && effect.Lone(site, alone) && site.Invocation < 0)",
         ),
         (
             "ExplorationReader.cs",
@@ -10670,8 +10732,8 @@ TYPESCRIPT = [
     ),
     (
         "exploration.ts",
-        "else if (prefix.length > 0 && e.lone(site, this.alone))",
-        "else if (prefix.length > 0 && e.lone(site, this.alone) && site.invocation < 0)",
+        "if (prefix.length > 0 && e.lone(site, this.alone))",
+        "if (prefix.length > 0 && e.lone(site, this.alone) && site.invocation < 0)",
     ),
     (
         "reader.ts",
@@ -11010,8 +11072,8 @@ TYPESCRIPT = [
     ("exploration.ts", "  if (plan.apiVersion !== V3) return placed;\n", ""),
     (
         "exploration.ts",
-        "if (e.lasts) holds.add(",
-        "if (e.lasts && e.limit < 0) holds.add(",
+        "if (e.lasts) covered.add(",
+        "if (e.lasts && e.limit < 0) covered.add(",
     ),
     (
         "exploration.ts",
@@ -11058,8 +11120,8 @@ TYPESCRIPT = [
     ),
     (
         "exploration.ts",
-        "this.queued.set(setKey(proposal), proposal);",
-        "this.queued.delete(setKey(proposal));",
+        "return this.queued.size;",
+        "return Math.max(0, this.queued.size - 1);",
     ),
     # Call budgets (#77): a calls check counts the calls of its operation (and
     # agent), needs v3alpha1, max 0..256 and a registered operation; the call
@@ -13923,8 +13985,8 @@ TYPESCRIPT = [
     ("arguments.ts", "const BLANK = /^[ \\t\\n\\v\\f\\r]*$/;", "const BLANK = /^$/;"),
     (
         "arguments.ts",
-        'explore: ["--variant", "--depth", "--budget", "--parallel", "--resume", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],',
-        'explore: ["--variant", "--depth", "--budget", "--parallel", "--resume", "--out", "--manifest", "--alone", "--sarif"],',
+        'explore: ["--variant", "--depth", "--budget", "--work", "--parallel", "--resume", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],',
+        'explore: ["--variant", "--depth", "--budget", "--work", "--parallel", "--resume", "--out", "--manifest", "--alone", "--sarif"],',
     ),
     (
         "arguments.ts",
@@ -14757,6 +14819,35 @@ TYPESCRIPT = [
         '    if (result.status === "rejected") throw result.reason;\n  }\n  return done.map(',
         "    void result;\n  }\n  return done.map(",
     ),
+    # Search halt and proposal work (ADR 0086), as in Python.
+    ("exploration.ts", "MAX_WORK = 1_000_000", "MAX_WORK = 1_000_001"),
+    (
+        "exploration.ts",
+        "this.examined += 1;",
+        "if (step.value[2].fits(step.value[1])) this.examined += 1;",
+    ),
+    (
+        "exploration.ts",
+        "while (this.next(false, interrupted) !== null)",
+        "while (this.examined !== this.work && this.next(false, interrupted) !== null)",
+    ),
+    (
+        "exploration.ts",
+        "latched ? this.pageEnd : stop?.() === true;",
+        "latched ? this.pageEnd : false;",
+    ),
+    (
+        "exploration.ts",
+        "latched ? this.pageEnd : stop?.() === true;",
+        "latched ? false : stop?.() === true;",
+    ),
+    (
+        "reader.ts",
+        "const halt = search.halt(control, baseline, pending, over, sized);",
+        'const halt = (get(obj, "halt") ?? null) as Exploration["halt"];',
+    ),
+    ("exploration.ts", "(options.resume?.work ?? null)", "null"),
+    ("exploration.ts", "< resume.examined)", "< resume.candidates.length)"),
     # Parallel and resumed searches (#85 Part A): commit order stays tied to
     # proposal order, limits and resume identity are enforced, and a superset
     # is discarded only after its earlier candidate commits.

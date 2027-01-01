@@ -24,6 +24,159 @@ ORDERS = Experiment.load(ROOT / "experiments/explore/cart.json")
 # The exploration of the varying agent below; the .NET tests compare theirs to it.
 VARIED = ROOT / "conformance/explore-varied.json"
 PARALLEL_SEARCH = ROOT / "conformance/parallel-search.json"
+HALT = json.loads((ROOT / "conformance/search-halt.json").read_bytes())
+
+
+def test_parallel_search_halt(tmp_path, monkeypatch):
+    import perturb.exploration as implementation
+
+    plan = Experiment.load(ROOT / HALT["plan"])
+    limit = implementation.RECORD_LIMIT
+    documents = {}
+
+    def run_case(case, parallel):
+        recorded = []
+        polls = 0
+
+        def stop():
+            nonlocal polls
+            if recorded:
+                polls += 1
+            return len(recorded) == case.get("stop") or polls == case.get("stopPoll")
+
+        return search(
+            plan,
+            "fixed",
+            depth=HALT["depth"],
+            budget=case.get("budget", 256),
+            work=case.get("work"),
+            parallel=parallel,
+            progress=recorded.append,
+            stop=stop,
+        )
+
+    whole = search(plan, "fixed", depth=1, work=8)
+    for case in HALT["cases"]:
+        name = case["name"]
+        monkeypatch.setattr(implementation, "RECORD_LIMIT", case.get("limit", limit))
+        serial, found = (run_case(case, n) for n in (1, 8))
+        assert found.document() == serial.document(), name
+        doc = documents[name] = found.document()
+        assert doc.get("halt") == case.get("halt"), name
+        assert found.complete == ("halt" not in case)
+        assert found.work == case.get("work")
+        assert found.stopped_at == case.get("stoppedAt")
+        b = found.boundary
+        assert (b.attempted, b.incompatible) == (
+            case["attempted"],
+            case["incompatible"],
+        )
+        pending = case["pending"]
+        assert (b.budget, b.size, b.stopped) == (
+            pending if "budget" in case else 0,
+            pending if "limit" in case else 0,
+            pending if "stop" in case else 0,
+        )
+        assert b.eligible == b.attempted + pending
+        path = tmp_path / name / "explore.json"
+        report_exploration(found, path.parent)
+        saved = read_exploration(path)
+        assert saved.document() == doc
+        assert saved.examined == found.examined
+        monkeypatch.setattr(implementation, "RECORD_LIMIT", limit)
+        if not found.complete:
+            resumed = search(
+                plan,
+                "fixed",
+                depth=1,
+                parallel=8,
+                resume=path,
+                work=None if found.work == 8 else 8,
+            )
+            assert resumed.document() == whole.document(), name
+        if name == "work":
+            assert search(plan, "fixed", depth=1, resume=path).document() == doc
+            try:
+                search(plan, "fixed", depth=1, resume=path, work=3)
+            except ValueError as error:
+                assert str(error) == HALT["resumeError"]
+            else:
+                raise AssertionError("Resumed below the verified proposal count")
+
+    def refused(document, message):
+        path = tmp_path / "edited.json"
+        path.write_bytes(json.dumps(document).encode())
+        try:
+            read_exploration(path)
+        except ValueError as error:
+            assert str(error) == message
+        else:
+            raise AssertionError(f"Accepted a forged {document.get('halt')} cut")
+
+    for edit in HALT["forgeries"]:
+        document = {**documents[edit["case"]], **edit.get("set", {})}
+        if "remove" in edit:
+            del document[edit["remove"]]
+        refused(document, HALT["haltError"])
+    for invalid in HALT["invalidWork"]:
+        refused({**documents["exact"], "work": invalid}, HALT["rangeError"])
+        if invalid is not None:
+            with pytest.raises(ValueError) as error:
+                search(plan, "fixed", work=invalid)
+            assert str(error.value) == HALT["rangeError"]
+    with pytest.raises(ValueError, match="Only a perturb.dev/v3alpha1 exploration"):
+        search(SAFETY, "fixed", work=1)
+
+
+def test_parallel_search_halt_does_not_hide_a_duplicate_refund():
+    plan = Experiment.load(ROOT / HALT["plan"])
+    for variant, refunds in (("broken", 2), ("fixed", 1)):
+        early = search(plan, variant, depth=1, work=6)
+        assert (early.halt, early.verdict, early.findings) == ("work", "incomplete", ())
+        found = search(plan, variant, depth=1, work=7, parallel=8)
+        last = found.candidates[-1]
+        assert last.faults[0].kind == "response_loss" and last.exposed == 1
+        assert last.evidence[-1].metrics["refunds"] == refunds
+        assert found.halt == "work"
+        assert found.verdict == ("violation" if refunds == 2 else "incomplete")
+        assert search(plan, variant, depth=1, work=8).verdict == (
+            "violation" if refunds == 2 else "passed"
+        )
+
+
+def test_parallel_search_halt_bounds_an_already_stopped_drain(tmp_path):
+    case = HALT["longStop"]
+
+    async def reads(s):
+        for _ in range(case["reads"]):
+            try:
+                await s.read("get", lambda: asyncio.sleep(0, "ok"))
+            except Injected:
+                pass
+        return {"count": 0}
+
+    def stopped(parallel):
+        seen = []
+        return asyncio.run(
+            v3_search(
+                reads,
+                plan=replace(V3_READS, max_calls=64),
+                depth=1,
+                parallel=parallel,
+                progress=seen.append,
+                stop=lambda: bool(seen),
+            )
+        )
+
+    found = stopped(8)
+    assert found.document() == stopped(1).document()
+    assert (found.halt, found.stopped_at) == ("stop", case["stoppedAt"])
+    assert (found.boundary.stopped, found.boundary.incompatible) == (
+        case["pending"],
+        case["incompatible"],
+    )
+    report_exploration(found, tmp_path)
+    assert read_exploration(tmp_path / "explore.json").document() == found.document()
 
 
 def test_changed_requires_observation_even_for_a_failed_treatment():

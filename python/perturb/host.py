@@ -145,6 +145,13 @@ def _parser(variants: list[str]) -> argparse.ArgumentParser:
                 help="run at most N candidates per case (1 to 10000)",
             )
             child.add_argument(
+                "--work",
+                action=_Once,
+                type=_strict_int,
+                metavar="N",
+                help="examine at most N proposals per case (1 to 1000000)",
+            )
+            child.add_argument(
                 "--parallel",
                 action=_Once,
                 type=_strict_int,
@@ -245,6 +252,7 @@ def _search(harness: Harness[Any, Any], args: argparse.Namespace) -> int:
     found = _cooperatively(
         lambda stop: harness.explore(
             budget=args.budget,
+            work=args.work,
             depth=args.depth,
             parallel=args.parallel,
             resume=resume,

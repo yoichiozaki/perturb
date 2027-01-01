@@ -105,6 +105,18 @@ public sealed record Boundary(IReadOnlyList<Result> Baseline,
 public sealed partial record Exploration(Experiment Design, string Variant, int Depth, int Budget, string Control,
     IReadOnlyList<Candidate> Candidates, bool Complete, IReadOnlyList<VariedCall> Varied)
 {
+    /// <summary>The proposal limit of a v3 search, including the drain, or null for unlimited.</summary>
+    public int? Work { get; init; }
+
+    /// <summary>The cut that ended a v3 search: budget, stop, work or size. Not a verdict.</summary>
+    public string? Halt { get; init; }
+
+    /// <summary>The cursor of a stop that interrupted the proposal count, otherwise null.</summary>
+    public int? StoppedAt { get; init; }
+
+    /// <summary>Proposals examined, including pruned ones and the drain. Derived on replay.</summary>
+    public int Examined { get; init; }
+
     /// <summary>The searched space in <see cref="Experiment.V3"/>; null in v1.</summary>
     public Boundary? Boundary { get; init; }
 
@@ -128,6 +140,10 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
     public const int MaxDepth = 16;
     /// <summary>The most candidates one exploration runs.</summary>
     public const int MaxBudget = 10000;
+    /// <summary>The largest explicit proposal budget.</summary>
+    public const int MaxWork = 1_000_000;
+    internal const string WorkError = "work must be from 1 to 1000000";
+    internal const string HaltError = "The exploration's halt or work differs from its replay";
 
     // A search enumerates fault schedules and judges each by its arms; it does not sample a failure rate (ADR 0027).
     internal const string Sampled = "A search enumerates fault schedules; it cannot sample independent trials. " +
@@ -189,8 +205,11 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
             w.WriteString("variant", Variant);
             w.WriteNumber("depth", Depth);
             w.WriteNumber("budget", Budget);
+            if (Design.ApiVersion == Experiment.V3 && Work is { } work) w.WriteNumber("work", work);
             w.WriteString("control", Control);
             w.WriteBoolean("complete", Complete);
+            if (Design.ApiVersion == Experiment.V3 && Halt is { } halt) w.WriteString("halt", halt);
+            if (Design.ApiVersion == Experiment.V3 && StoppedAt is { } at) w.WriteNumber("stoppedAt", at);
             w.WriteString("verdict", Verdict);
             w.WriteStartArray("candidates");
             foreach (var c in Candidates) WriteCandidate(w, c, Design.ApiVersion == Experiment.V3);
@@ -564,9 +583,15 @@ public sealed partial class Runner
     {
         private readonly IReadOnlyList<Effect> effects;
         private readonly IReadOnlySet<string> alone;
+        private readonly int? work;
+        public int Examined { get; private set; }
+        public string? Cut { get; private set; }
+        // A stop already latched at a cut finishes at most the current accounting page. Speculation must not
+        // advance into another page while a candidate of this one has yet to commit.
+        public bool PageEnd => Examined > 0 && Examined % 128 == 0;
         private readonly HashSet<string> combined = new(StringComparer.Ordinal);
         private readonly Queue<(Fault[] Prefix, IReadOnlyList<Site> Sites)> frontiers = new();
-        private IEnumerator<(Fault[] Proposal, HashSet<Fault> Covered)>? current;
+        private IEnumerator<(Fault[] Prefix, Site Site, Effect Effect, HashSet<Fault> Covered)>? current;
         private readonly HashSet<string> seen = new(StringComparer.Ordinal);
         private readonly List<HashSet<Fault>> found = [];
         private readonly HashSet<string> fitting = new(StringComparer.Ordinal);
@@ -575,15 +600,16 @@ public sealed partial class Runner
         // Each proposal's faults with the single fault that each failure that lasts contains, as first proposed.
         private readonly Dictionary<string, HashSet<Fault>> covers = new(StringComparer.Ordinal);
 
-        public Search(IReadOnlyList<Effect> effects, IReadOnlySet<string>? alone = null)
+        public Search(IReadOnlyList<Effect> effects, IReadOnlySet<string>? alone = null, int? work = null)
         {
             this.effects = effects;
             this.alone = alone ?? new HashSet<string>(StringComparer.Ordinal);
+            this.work = work;
         }
 
         public void Add(Fault[] prefix, IReadOnlyList<Site> sites) => frontiers.Enqueue((prefix, sites));
 
-        private IEnumerable<(Fault[] Proposal, HashSet<Fault> Covered)> Propose(
+        private IEnumerable<(Fault[] Prefix, Site Site, Effect Effect, HashSet<Fault> Covered)> Propose(
             (Fault[] Prefix, IReadOnlyList<Site> Sites) frontier)
         {
             var covered = covers.GetValueOrDefault(Key(frontier.Prefix)) ?? new HashSet<Fault>(frontier.Prefix);
@@ -593,25 +619,16 @@ public sealed partial class Runner
                     // A call that holds a continuing effect takes only an effect of a later phase (ADR 0066); the
                     // phases are declared in their order.
                     if (!effect.Matches(site) || (site.Phase is { } held && effect.Phase <= held)) continue;
-                    var fault = effect.At(site);
-                    Fault[] proposal = [.. frontier.Prefix, fault];
-                    if (!effect.Fits(site)) incompatible.Add(Key(proposal));
-                    else if (frontier.Prefix.Length > 0 && effect.Lone(site, alone)) combined.Add(Key(proposal));
-                    else
-                    {
-                        HashSet<Fault> all = [.. covered, fault];
-                        if (effect.Lasts)
-                            all.Add(new Fault(site.Operation, effect.Kind, site.Agent, Invocation: site.Invocation));
-                        yield return (proposal, all);
-                    }
+                    yield return (frontier.Prefix, site, effect, covered);
                 }
         }
 
         /// <summary>The next fault set to run, or null when no frontier has one.</summary>
-        public Fault[]? Next()
+        public Fault[]? Next(bool speculative = false, Func<bool>? poll = null)
         {
             while (true)
             {
+                if (Cut is not null || (speculative && PageEnd)) return null;
                 if (current is null)
                 {
                     if (!frontiers.TryDequeue(out var frontier)) return null;
@@ -623,10 +640,37 @@ public sealed partial class Runner
                     current = null;
                     continue;
                 }
-                var (proposal, covered) = current.Current;
+                // At the exact limit, peek only for existence before charging a placement.
+                if (Examined == work)
+                {
+                    Cut = "work";
+                    return null;
+                }
+                if (poll?.Invoke() == true)
+                {
+                    Cut = "stop";
+                    return null;
+                }
+                Examined++;
+                var (prefix, site, effect, basis) = current.Current;
+                var fault = effect.At(site);
+                Fault[] proposal = [.. prefix, fault];
                 string key = Key(proposal);
+                if (!effect.Fits(site))
+                {
+                    incompatible.Add(key);
+                    continue;
+                }
+                if (prefix.Length > 0 && effect.Lone(site, alone))
+                {
+                    combined.Add(key);
+                    continue;
+                }
                 fitting.Add(key);
                 if (seen.Contains(key)) continue;
+                HashSet<Fault> covered = [.. basis, fault];
+                if (effect.Lasts)
+                    covered.Add(new Fault(site.Operation, effect.Kind, site.Agent, Invocation: site.Invocation));
                 if (found.Any(f => f.IsSubsetOf(covered)))
                 {
                     superset.Add(key);
@@ -654,16 +698,25 @@ public sealed partial class Runner
             return true;
         }
 
-        /// <summary>The distinct fault sets still pending when the search ends with <paramref name="proposal"/> in
-        /// hand: it and every later proposal the discovered frontiers make.</summary>
-        public int Drain(Fault[] proposal, IEnumerable<Fault[]>? buffered = null)
+        /// <summary>Pending proposals, including lookahead, against committed findings only.</summary>
+        public int Drain(IEnumerable<Fault[]>? buffered = null, Func<bool>? stop = null, int? stoppedAt = null,
+            CancellationToken cancellationToken = default)
         {
-            var pending = new HashSet<string>(StringComparer.Ordinal) { Key(proposal) };
-            if (buffered is not null)
-                foreach (var later in buffered)
-                    if (!BecameSuperset(later)) pending.Add(Key(later));
-            while (Next() is { } later) pending.Add(Key(later));
-            return pending.Count;
+            int pending = buffered?.Count(f => !BecameSuperset(f)) ?? 0;
+            bool latched = stop?.Invoke() == true;
+            bool Interrupted()
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return stoppedAt is not null ? Examined == stoppedAt : latched ? PageEnd : stop?.Invoke() == true;
+            }
+            while (Next(poll: Interrupted) is not null) pending++;
+            return pending;
+        }
+
+        public string? Halt(string control, IReadOnlyList<Result> baseline, int pending, bool over, bool sized)
+        {
+            if (control == "incomplete" && baseline.Any(StopAborted)) return "stop";
+            return Cut ?? (pending == 0 ? null : over ? "budget" : sized ? "size" : "stop");
         }
 
         public int Superset => superset.Count;
@@ -710,10 +763,20 @@ public sealed partial class Runner
     /// <param name="parallel">The maximum proposals to run at once, from 1 to 64. It does not change the record.</param>
     /// <param name="resume">A previously verified, cut v3 exploration to continue without rerunning its candidates.</param>
     [System.Runtime.CompilerServices.OverloadResolutionPriority(-1)]
+    public Task<Exploration> ExploreAsync(Experiment experiment, string variant = "fixed", int depth = 2,
+        int budget = 256, CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, string>? manifest = null, IEnumerable<string>? alone = null,
+        Action<int>? progress = null, int parallel = 1, Exploration? resume = null) =>
+        ExploreAsync(experiment, variant, depth, budget, cancellationToken, manifest, alone, progress, parallel,
+            resume, work: null);
+
+    /// <summary>Explore with a v3 proposal budget, including pruned placements and the drain.</summary>
+    /// <param name="work">1 to 1000000, default unlimited or the verified resume's proposal limit.</param>
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(-2)]
     public async Task<Exploration> ExploreAsync(Experiment experiment, string variant = "fixed", int depth = 2,
         int budget = 256, CancellationToken cancellationToken = default,
         IReadOnlyDictionary<string, string>? manifest = null, IEnumerable<string>? alone = null,
-        Action<int>? progress = null, int parallel = 1, Exploration? resume = null)
+        Action<int>? progress = null, int parallel = 1, Exploration? resume = null, int? work = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         IReadOnlyDictionary<string, string> provenance = Provenance(manifest);
@@ -721,9 +784,13 @@ public sealed partial class Runner
             throw new ArgumentOutOfRangeException(nameof(depth), $"depth must be from 1 to {Exploration.MaxDepth}.");
         if (budget is < 1 or > Exploration.MaxBudget)
             throw new ArgumentOutOfRangeException(nameof(budget), $"budget must be from 1 to {Exploration.MaxBudget}.");
+        if (work is < 1 or > Exploration.MaxWork)
+            throw new ArgumentOutOfRangeException(null, Exploration.WorkError);
         if (parallel is < 1 or > 64)
             throw new ArgumentOutOfRangeException(nameof(parallel), "parallel must be from 1 to 64.");
         ArgumentNullException.ThrowIfNull(experiment);
+        if (work is not null && experiment.ApiVersion != Experiment.V3)
+            throw new ArgumentException($"Only a {Experiment.V3} exploration records a work budget");
         if (experiment.Sampling == "independent") throw new ArgumentException(Exploration.Sampled, nameof(experiment));
         if (experiment.Profile is not null) throw new ArgumentException(Exploration.Profiled, nameof(experiment));
         if (manifest is { Count: > 0 } && experiment.ApiVersion != Experiment.V3)
@@ -764,13 +831,16 @@ public sealed partial class Runner
                 throw new ArgumentException("The resume alone set differs from the requested alone set.", nameof(resume));
             if (budget < resume.Candidates.Count)
                 throw new ArgumentException("The resume budget is below the saved candidate count.", nameof(budget));
+            work ??= resume.Work;
+            if (work < resume.Examined)
+                throw new ArgumentException("Resume work cannot be below the saved proposal count");
         }
         string[] kinds = [.. handlers.Keys.Order(StringComparer.Ordinal)];
         var stated = v3 ? Registered.Of(target.Operations, handlers) : null;
         if (resume is not null && !stated!.Equals(resume.Registered))
             throw new ArgumentException("The resume registrations differ from the current registrations.", nameof(resume));
         // A stop during the baseline leaves no control verdict to continue from: run the search from its start.
-        if (resume is { Control: "incomplete" } && resume.Baseline.Any(StopAborted)) resume = null;
+        if (resume is { Control: "incomplete", Halt: "stop" }) resume = null;
         if (resume is { Complete: true } || resume is { Control: not "passed" })
             return resume;
         if (resume is not null) provenance = resume.Manifest;
@@ -794,7 +864,7 @@ public sealed partial class Runner
         string control = resume?.Control ?? (controls.Any(a => a.Row.Outcome == "Failed") ? "violation"
             : controls.Length == experiment.Trials && controls.All(a => a.Row.Outcome == "Passed") ? "passed"
             : "incomplete");
-        var search = new Search(Effects(experiment, kinds, phases), single);
+        var search = new Search(Effects(experiment, kinds, phases), single, work);
         var blockers = Blockers(experiment);
         List<Candidate> candidates = [];
         List<VariedCall> varied = [];
@@ -812,6 +882,7 @@ public sealed partial class Runner
                 Boundary = BoundaryOf(rows, [], [], [], new Search([]), 0, 0, 0, alone: lone),
                 Registered = stated,
                 Manifest = provenance,
+                Work = work,
             };
             used = PythonJson.Write(skeleton.ToJson(indented: false), PythonJson.Layout.Compact).Length + Digits;
         }
@@ -860,13 +931,13 @@ public sealed partial class Runner
                 cancellationToken.ThrowIfCancellationRequested();
                 // The next proposal's turn, which a serial search would start now. A stop drops what ran ahead of it,
                 // completed or not: speculative work has no effect on the record.
-                if (Stopped())
+                if (candidates.Count >= budget || Stopped())
                 {
                     Cut(flight.Select(f => f.Faults));
                     break;
                 }
                 while (flight.Count < parallel && candidates.Count + flight.Count < budget && !Stopped()
-                    && search.Next() is { } next)
+                    && search.Next(v3 && flight.Count > 0, () => v3 && search.PageEnd && Stopped()) is { } next)
                     flight.Enqueue((next, parallel == 1
                         ? RunCandidateAsync(next, cancellationToken)
                         : Task.Run(() => RunInFlightAsync(next), CancellationToken.None)));
@@ -875,8 +946,8 @@ public sealed partial class Runner
                     Cut([]);
                     break;
                 }
-                var (faults, work) = flight.Peek();
-                var (candidate, result, arms) = await work.ConfigureAwait(false);
+                var (faults, execution) = flight.Peek();
+                var (candidate, result, arms) = await execution.ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 flight.Dequeue();
                 if (search.BecameSuperset(faults)) continue;
@@ -923,6 +994,7 @@ public sealed partial class Runner
         }
         cancellationToken.ThrowIfCancellationRequested();
         bool over = candidates.Count >= budget;
+        string? halt = search.Halt(control, rows, pending, over, sized);
         return new Exploration(experiment, variant, depth, budget, control, candidates.AsReadOnly(), complete,
             varied.AsReadOnly())
         {
@@ -933,6 +1005,10 @@ public sealed partial class Runner
             Baseline = rows,
             Registered = stated,
             Manifest = v3 ? provenance : FrozenDictionary<string, string>.Empty,
+            Work = work,
+            Halt = v3 ? halt : null,
+            StoppedAt = search.Cut == "stop" ? search.Examined : null,
+            Examined = search.Examined,
         };
 
         async Task<(Run Result, Arm[] Arms)> RunArmsAsync(Experiment design, bool controls = false,
@@ -966,13 +1042,11 @@ public sealed partial class Runner
             catch (AggregateException) { }
         }
 
-        // Ends the search with these reserved proposals and every later one pending.
+        // A drain never runs a candidate or discovers a new frontier.
         void Cut(IEnumerable<Fault[]> reserved)
         {
-            Fault[][] left = [.. reserved.Where(f => !search.BecameSuperset(f))];
-            if ((left.Length > 0 ? left[0] : search.Next()) is not { } first) return;
-            complete = false;
-            pending = search.Drain(first, left.Skip(1));
+            pending = search.Drain(reserved, v3 ? Stopped : null, cancellationToken: cancellationToken);
+            complete = pending == 0 && search.Cut is null;
         }
 
         // Records a candidate, or returns false when it would take explore.json past what a reader reads.
@@ -1061,7 +1135,8 @@ public sealed partial class Runner
     // The most a resume reads of its checkpoint (Exploration.ByteLimit), unless a test lowers it for its own flow.
     private static readonly AsyncLocal<int?> ReadLimit = new();
 
-    // Room for the digits of the boundary's fourteen counts, which the size a search tracks takes as zeros.
+    // Six counts add at most four digits each, six more add eight each, and two pending counts stay zero.
+    // That leaves 54 bytes for halt and stoppedAt (at most 38) without moving the original size cut.
     private const int Digits = 14 * 9;
 
     internal static Boundary BoundaryOf(IReadOnlyList<Result> baseline,

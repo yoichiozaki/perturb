@@ -8,8 +8,11 @@
     "name":{"$ref":"#/$defs/label"},"target":{"$ref":"#/$defs/label"},"variant":{"$ref":"#/$defs/label"},
     "depth":{"type":"integer","minimum":1,"maximum":16,"description":"The most faults one candidate combines."},
     "budget":{"type":"integer","minimum":1,"maximum":10000,"description":"The most candidates the search runs."},
+    "work":{"type":"integer","minimum":1,"maximum":1000000,"description":"v3alpha1 only: the most matching site/effect proposals the search examines, before pruning and including the drain. Absent means unlimited."},
     "control":{"$ref":"#/$defs/verdict","description":"The verdict of the definition's control arms; candidates run only when it is passed."},
-    "complete":{"type":"boolean","description":"False when the budget or a stop ended the search before every candidate up to depth faults ran."},
+    "complete":{"type":"boolean","description":"True only if the control passed and the search exhausted its frontiers, including the proposal count."},
+    "halt":{"enum":["budget","stop","work","size"],"description":"v3alpha1 only: what cut the search or its drain. An aborted undecided control counts as stop. Other non-passing controls are not cuts."},
+    "stoppedAt":{"type":"integer","minimum":1,"maximum":999999999,"description":"Only when a stop interrupted enumeration: how many matching proposals were examined. Replay stops there and requires another placement to exist."},
     "verdict":{"$ref":"#/$defs/verdict","description":"The control's verdict unless it passed; else violation (a finding, exit 1), incomplete (an incomplete candidate, an unfinished search, or no candidate that passed, including zero candidates, exit 3) or passed (exit 0)."},
     "candidates":{"type":"array","maxItems":10000,"items":{
       "type":"object","additionalProperties":false,"required":["faults","verdict","treatments","issues","evidence"],
@@ -52,7 +55,7 @@
     }},
     "boundary":{"type":"object","additionalProperties":false,
       "required":["baseline","extended","calls","alone","eligible","attempted","passed","violation","incomplete","ineffective","exposed","omitted"],
-      "description":"v3alpha1 only: the space the search covered and what it left out. eligible = attempted + omitted.superset + omitted.budget + omitted.stopped + omitted.size; omitted.incompatible, omitted.varied and omitted.alone are not eligible. A reader replays the search from the registrations, baseline, extended, calls, alone and the candidates' verdicts and refuses a document whose sites, counts, completeness, verdict or findings differ from the replay.",
+      "description":"v3alpha1 only: the space the search covered and what it left out. eligible = attempted + omitted.superset + omitted.budget + omitted.stopped + omitted.size; omitted.incompatible, omitted.varied and omitted.alone are not eligible. Counts of placements cover only the examined prefix, even if the work limit or a stop interrupted the drain. A reader replays that prefix and verifies the sites, counts, halt, completeness, verdict and findings.",
       "properties":{
         "baseline":{"type":"array","maxItems":200,"items":{"$ref":"run.schema.json#/$defs/row"},
           "description":"The definition's control arms, one row per trial in order; no treatment row. They made the calls the search starts from; the definition's own treatments are not candidates and do not run."},
@@ -110,11 +113,21 @@
        "candidates":{"minItems":1,"contains":{"properties":{"verdict":{"const":"passed"}}},"items":{"properties":{"verdict":{"enum":["passed","ineffective"]}}}}
      }}},
     {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
-     "then":{"not":{"anyOf":[{"required":["boundary"]},{"required":["registered"]},{"required":["manifest"]}]},"properties":{
+     "then":{"not":{"anyOf":[{"required":["boundary"]},{"required":["registered"]},{"required":["manifest"]},{"required":["work"]},{"required":["halt"]},{"required":["stoppedAt"]}]},"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
        "candidates":{"items":{"not":{"anyOf":[{"required":["exposures"]},{"required":["exposed"]}]},"properties":{"verdict":{"not":{"const":"ineffective"}},"evidence":{"items":{"not":{"anyOf":[{"required":["facts"]},{"required":["decisions"]}]},"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["kind"],"properties":{"kind":{"enum":["unknown","complete"]}}}]}}}}}}}}}
      }},
-     "else":{"required":["boundary","registered","manifest"],"properties":{
+     "else":{"required":["boundary","registered","manifest"],"allOf":[
+       {"if":{"properties":{"control":{"const":"passed"}}},
+        "then":{"if":{"properties":{"complete":{"const":true}}},"then":{"not":{"required":["halt"]}},"else":{"required":["halt"]}},
+        "else":{"properties":{"complete":{"const":false}},
+          "if":{"properties":{"control":{"const":"incomplete"},"boundary":{"properties":{"baseline":{"contains":{"properties":{"issues":{"const":["aborted"]}}}}}}}},
+          "then":{"required":["halt"],"properties":{"halt":{"const":"stop"}}},"else":{"not":{"required":["halt"]}}}},
+       {"if":{"required":["halt"],"properties":{"halt":{"const":"work"}}},"then":{"required":["work"]}},
+       {"if":{"required":["stoppedAt"]},"then":{"required":["halt"],"properties":{"halt":{"const":"stop"},"control":{"const":"passed"}}}},
+       {"if":{"required":["halt"],"properties":{"halt":{"const":"budget"}}},"then":{"properties":{"boundary":{"properties":{"omitted":{"properties":{"budget":{"minimum":1}}}}}}}},
+       {"if":{"required":["halt"],"properties":{"halt":{"const":"size"}}},"then":{"properties":{"boundary":{"properties":{"omitted":{"properties":{"size":{"minimum":1}}}}}}}}
+     ],"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},
        "boundary":{"properties":{
          "baseline":{"items":{"properties":{"events":{"items":{"$ref":"run.schema.json#/$defs/attempt"}}}}},

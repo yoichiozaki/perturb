@@ -307,6 +307,8 @@ public sealed class Search
     private static string Ended(Exploration e)
     {
         if (e.Complete) return "complete";
+        if (e.Halt == "work") return "incomplete: the proposal budget ran out";
+        if (e.StoppedAt is not null) return "incomplete: the search was stopped while counting proposals";
         var b = e.Boundary;
         foreach (var (pending, cause) in new[]
         {

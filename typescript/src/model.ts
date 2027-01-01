@@ -1759,7 +1759,7 @@ const SHAPES: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map(
     registered: "operations:map kinds:map",
     assurance: "bound confidence evaluated failed required verdict reason",
     exploration:
-      "name target variant depth budget control complete verdict candidates:candidate findings varied:varied " +
+      "name target variant depth budget work control complete halt stoppedAt verdict candidates:candidate findings varied:varied " +
       "boundary:boundary design:definition registered:registered",
     candidate: "faults:exact verdict treatments:treatments exposures:exposure exposed issues evidence:row",
     exact: "operation kind agent invocation domain start limit ms value until calls",
@@ -1775,7 +1775,7 @@ const SHAPES: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map(
     changes:
       "name target before:side after:side verdict new:change persisting:change moved:moved masked:change " +
       "unsearched:change fixed:change unresolved:change lost:lost reasons registered:registrations manifest:entry",
-    side: "variant depth budget control complete verdict candidates findings",
+    side: "variant depth budget work control complete halt verdict candidates findings",
     change: "finding faults:exact issues before after by",
     moved: "finding faults:exact issues before after earlier:earlier",
     earlier: "finding faults:exact",

@@ -194,6 +194,22 @@ def test_explore_and_accept_resume_a_cut_of_the_same_workload(capsys, tmp_path):
     assert not refused.exists()
 
 
+def test_the_host_bounds_proposals_in_each_search_command(capsys, tmp_path):
+    one = ("--case", "again", "--variant", "fixed")
+    small = (*one, "--work", "1")
+    cut, base, gate = (tmp_path / name for name in ("cut", "base", "gate"))
+    code, text, _ = host(capsys, "explore", *small, "--out", cut)
+    assert code == 3 and "the proposal budget ran out" in text
+    found = json.loads((cut / "again" / "explore.json").read_bytes())
+    assert (found["work"], found["halt"]) == (1, "work")
+    assert host(capsys, "accept", *small, "--baseline", base)[0] == 3
+    assert not base.exists()
+    assert host(capsys, "accept", *one, "--baseline", base)[0] == 0
+    assert host(capsys, "gate", *small, "--baseline", base, "--out", gate)[0] == 3
+    change = json.loads((gate / "changes" / "again" / "changes.json").read_bytes())
+    assert (change["after"]["work"], change["after"]["halt"]) == (1, "work")
+
+
 def test_the_gate_refuses_to_resume_even_a_matching_search(capsys, tmp_path):
     def run(*args):
         return host(capsys, *args, build=stated)

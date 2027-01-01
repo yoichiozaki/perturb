@@ -103,7 +103,7 @@ after any command prints this text, and --version prints the version.
                          rules out that failure rate (10 to 9999 basis points,
                          at a confidence of 5000 to 9999, default 9500)
   explore PATH           search the faults a definition allows for minimal sets
-      [--variant {fixed,broken}] [--depth N] [--budget N] [--parallel N]
+      [--variant {fixed,broken}] [--depth N] [--budget N] [--work N] [--parallel N]
       [--resume PATH] [--out DIR]
       [--stop-file PATH] [--manifest KEY=VALUE] that violate it
       [--alone OP]       try faults on OP only by themselves
@@ -349,9 +349,13 @@ function findings(found: Exploration): string[] {
       `${numbers.length} finding${plural(numbers.length)}` +
       (found.complete
         ? ""
-        : sized
-          ? "; the size of explore.json ended the search"
-          : "; the budget or a stop ended the search"),
+        : found.halt === "work"
+          ? "; the proposal budget ended the search"
+          : found.stoppedAt !== null
+            ? "; a stop interrupted the proposal count"
+            : sized
+              ? "; the size of explore.json ended the search"
+              : "; the budget or a stop ended the search"),
   ];
   numbers.forEach((number, n) => {
     const c = found.candidates[number - 1] as Candidate;
@@ -626,6 +630,7 @@ async function main(argv: readonly string[]): Promise<number> {
         variant: args.variant,
         depth,
         budget,
+        ...(args.work !== null ? { work: Number(args.work) } : {}),
         parallel,
         interventions: hosted,
         alone: args.alone,

@@ -5,7 +5,11 @@ namespace Perturb;
 
 /// <summary>One exploration of a <see cref="SearchComparison"/>, in brief.</summary>
 public sealed record SearchSide(string Variant, int Depth, int Budget, string Control, bool Complete, string Verdict,
-    int Candidates, int Findings);
+    int Candidates, int Findings)
+{
+    public int? Work { get; init; }
+    public string? Halt { get; init; }
+}
 
 /// <summary>
 /// A fault set that violated a check in one exploration, and how the other one judged it: <c>violation</c>,
@@ -234,7 +238,8 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
             if (after.Candidates.Count == 0) reasons.Add("the later search ran no candidate");
             else if (after.Candidates.All(c => c.Verdict == "ineffective"))
                 reasons.Add("every later candidate changed nothing");
-            if (!after.Complete) reasons.Add("the budget or a stop ended the later search");
+            if (after.Halt == "work") reasons.Add("the proposal budget ended the later search");
+            else if (!after.Complete) reasons.Add("the budget or a stop ended the later search");
             int stalled = after.Candidates.Count(c => c.Verdict == "incomplete");
             if (stalled > 0)
                 reasons.Add($"{stalled} later candidate{(stalled != 1 ? "s" : "")} did not finish with evidence");
@@ -272,7 +277,11 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
         ?? new(new Dictionary<string, OperationKind>(), new Dictionary<string, FaultPhase>());
 
     private static SearchSide Side(Exploration e) => new(e.Variant, e.Depth, e.Budget, e.Control, e.Complete,
-        e.Verdict, e.Candidates.Count, e.Candidates.Count(c => c.Verdict == "violation"));
+        e.Verdict, e.Candidates.Count, e.Candidates.Count(c => c.Verdict == "violation"))
+    {
+        Work = e.Work,
+        Halt = e.Halt,
+    };
 
     private static HashSet<string> Set(IEnumerable<Fault> faults) => faults
         .Select(f => $"{f.Operation}\u0000{f.Kind}\u0000{f.Agent}\u0000{f.Invocation}\u0000{f.Ms}\u0000{f.Value}" +
@@ -472,8 +481,10 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
                 w.WriteString("variant", side.Variant);
                 w.WriteNumber("depth", side.Depth);
                 w.WriteNumber("budget", side.Budget);
+                if (side.Work is { } work) w.WriteNumber("work", work);
                 w.WriteString("control", side.Control);
                 w.WriteBoolean("complete", side.Complete);
+                if (side.Halt is { } halt) w.WriteString("halt", halt);
                 w.WriteString("verdict", side.Verdict);
                 w.WriteNumber("candidates", side.Candidates);
                 w.WriteNumber("findings", side.Findings);
@@ -649,7 +660,9 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
         if (e.Candidates.Count == 0) reasons.Add("the search ran no candidate");
         else if (e.Candidates.All(c => c.Verdict == "ineffective")) reasons.Add("every candidate changed nothing");
         if (!e.Complete)
-            reasons.Add(e.Boundary is { Size: > 0 } ? "the size of explore.json ended the search"
+            reasons.Add(e.Halt == "work" ? "the proposal budget ended the search"
+                : e.StoppedAt is not null ? "a stop interrupted the proposal count"
+                : e.Boundary is { Size: > 0 } ? "the size of explore.json ended the search"
                 : "the budget or a stop ended the search");
         int stalled = e.Candidates.Count(c => c.Verdict == "incomplete");
         if (stalled > 0) reasons.Add($"{stalled} candidate{(stalled != 1 ? "s" : "")} did not finish with evidence");

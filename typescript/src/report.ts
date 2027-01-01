@@ -34,7 +34,7 @@ import {
   type Trial,
   type Verdict,
 } from "./engine.js";
-import { exact, orderedDefinition, type Candidate, type Exploration } from "./exploration.js";
+import { exact, orderedDefinition, type Candidate, type Exploration, type SearchHalt } from "./exploration.js";
 import {
   Float,
   evidenceJson,
@@ -1221,8 +1221,10 @@ export interface SearchSide {
   readonly variant: string;
   readonly depth: number;
   readonly budget: number;
+  readonly work?: number;
   readonly control: Verdict;
   readonly complete: boolean;
+  readonly halt?: SearchHalt;
   readonly verdict: Verdict;
   readonly candidates: number;
   readonly findings: number;
@@ -1298,8 +1300,10 @@ function side(e: Exploration): SearchSide {
     variant: e.variant,
     depth: e.depth,
     budget: e.budget,
+    ...(e.work !== null ? { work: e.work } : {}),
     control: e.control,
     complete: e.complete,
+    ...(e.halt !== null ? { halt: e.halt } : {}),
     verdict: e.verdict,
     candidates: e.candidates.length,
     findings: e.candidates.filter((c) => c.verdict === "violation").length,
@@ -1766,7 +1770,8 @@ export function compareSearches(before: Exploration, after: Exploration): Search
     else if (after.candidates.every((c) => c.verdict === "ineffective")) {
       reasons.push("every later candidate changed nothing");
     }
-    if (!after.complete) reasons.push("the budget or a stop ended the later search");
+    if (after.halt === "work") reasons.push("the proposal budget ended the later search");
+    else if (!after.complete) reasons.push("the budget or a stop ended the later search");
     const stalled = after.candidates.filter((c) => c.verdict === "incomplete").length;
     if (stalled > 0) {
       reasons.push(`${stalled} later candidate${stalled !== 1 ? "s" : ""} did not finish with evidence`);
@@ -1974,7 +1979,9 @@ function explorationReasons(e: Exploration): string[] {
   else if (e.candidates.every((c) => c.verdict === "ineffective")) reasons.push("every candidate changed nothing");
   if (!e.complete) {
     const sized = (e.boundary?.size ?? 0) > 0;
-    reasons.push(sized ? "the size of explore.json ended the search" : "the budget or a stop ended the search");
+    if (e.halt === "work") reasons.push("the proposal budget ended the search");
+    else if (e.stoppedAt !== null) reasons.push("a stop interrupted the proposal count");
+    else reasons.push(sized ? "the size of explore.json ended the search" : "the budget or a stop ended the search");
   }
   const stalled = e.candidates.filter((c) => c.verdict === "incomplete").length;
   if (stalled > 0) reasons.push(`${stalled} candidate${stalled !== 1 ? "s" : ""} did not finish with evidence`);

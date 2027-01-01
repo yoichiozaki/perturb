@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-X32IYQW1+60MU6x7Bqg+E/kAEgW2A11eMaKewYAjR98='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-ro0+cc9nmUD14u5/Y1VJWn78iPBDq3R6MoaiHX5ozGs='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
 <title>Exploration report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -681,7 +681,8 @@ function renderVerdict() {
   if (!data.complete) {
     const b = data.boundary;
     const left = b ? b.omitted.budget + b.omitted.stopped + b.omitted.size : 0;
-    const cause = b && b.omitted.budget ? "budget" : b && b.omitted.size ? "size of explore.json" : "stop";
+    const cause = data.halt === "work" ? "proposal budget" : data.halt === "stop" ? "stop"
+      : b && b.omitted.budget ? "budget" : b && b.omitted.size ? "size of explore.json" : "stop";
     box.append(message(b
       ? `The ${cause} ended the search after ${number.format(candidates.length)} candidates with ${number.format(left)} eligible fault ${left === 1 ? "set" : "sets"} it had found still unrun, and the candidates it did not run could have led to more; any of them may break a check.`
       : `The budget or a stop ended the search after ${number.format(candidates.length)} candidates; fault sets it did not reach may break a check.`, "warning"));
@@ -745,7 +746,10 @@ function searched() {
 // What a v3alpha1 search covered and what it left out, by reason.
 function boundaryText(b) {
   const o = b.omitted;
-  return `Ran ${number.format(b.attempted)} of ${number.format(b.eligible)} eligible fault sets, ` +
+  const partial = data.halt === "work" ? `Proposal budget reached after ${number.format(data.work)} proposals. `
+    : data.stoppedAt !== undefined ? `Stopped after ${number.format(data.stoppedAt)} proposals. ` : "";
+  return (partial ? `${partial}Counts cover only the proposals examined. ` : "") +
+    `Ran ${number.format(b.attempted)} of ${number.format(b.eligible)} eligible fault sets, ` +
     `of which ${number.format(b.ineffective)} ${b.ineffective === 1 ? "placement" : "placements"} changed nothing; ` +
     `${number.format(o.superset)} skipped as supersets of a finding, ${number.format(o.budget)} left by the budget, ` +
     `${number.format(o.stopped)} by a stop${o.size ? `, ${number.format(o.size)} by the size of explore.json` : ""}. Every fault applied in ${number.format(b.exposed)} of the candidates run. ` +
@@ -762,7 +766,9 @@ function renderOverview() {
   const found = data.findings.length;
   left.append(el("div", "Findings", "label"), el("strong", number.format(found), found ? "stat fail" : "stat"),
     el("div", `minimal fault ${found === 1 ? "set" : "sets"} among ${number.format(candidates.length)} candidates run`),
-    el("small", `Depth ${data.depth} · budget ${number.format(data.budget)} · ${data.complete ? "search complete" : "search ended early"}`));
+    el("small", `Depth ${data.depth} · budget ${number.format(data.budget)}` +
+      (data.work !== undefined ? ` · work ${number.format(data.work)}` : "") +
+      ` · ${data.complete ? "search complete" : "search ended early"}`));
   const table = headed(["Faults", "Run", "Passed", "Violation", "Incomplete", "Changed nothing"], "Candidates by number of faults");
   for (let size = 1; size <= data.depth; size++) {
     const group = candidates.filter(c => c.faults.length === size);

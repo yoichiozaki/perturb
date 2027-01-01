@@ -1,0 +1,42 @@
+{
+  "description": "Explore refund-gate at depth 1. There are eight proposals: fail, timeout, response_loss and defer at lookup and at issue_refund. Only the seventh can lose a committed refund. Compare one worker with eight, replay every cut and resume with room for all eight proposals.",
+  "plan": "experiments/explore/refund-gate.json",
+  "depth": 1,
+  "longStop": {"reads": 50, "stoppedAt": 128, "pending": 63, "incompatible": 64},
+  "cases": [
+    {"name": "budget", "budget": 1, "halt": "budget", "attempted": 1, "incompatible": 3, "pending": 4},
+    {"name": "work", "work": 4, "halt": "work", "attempted": 2, "incompatible": 2, "pending": 0},
+    {"name": "work-drain-edge", "work": 2, "budget": 1, "halt": "work", "attempted": 1, "incompatible": 0, "pending": 1},
+    {"name": "work-drain", "work": 3, "budget": 1, "halt": "work", "attempted": 1, "incompatible": 1, "pending": 1},
+    {"name": "size", "limit": 4000, "halt": "size", "attempted": 1, "incompatible": 3, "pending": 4},
+    {"name": "stop", "stop": 1, "work": 8, "halt": "stop", "attempted": 1, "incompatible": 3, "pending": 4},
+    {"name": "stop-work", "stop": 1, "work": 3, "halt": "work", "attempted": 1, "incompatible": 1, "pending": 1},
+    {"name": "stop-drain", "budget": 1, "stopPoll": 3, "halt": "stop", "attempted": 1, "incompatible": 0, "pending": 1, "stoppedAt": 2},
+    {"name": "control", "stop": 0, "work": 8, "halt": "stop", "attempted": 0, "incompatible": 0, "pending": 0},
+    {"name": "exact", "work": 8, "attempted": 5, "incompatible": 3, "pending": 0},
+    {"name": "unlimited", "attempted": 5, "incompatible": 3, "pending": 0}
+  ],
+  "forgeries": [
+    {"case": "budget", "set": {"halt": "work"}},
+    {"case": "budget", "set": {"halt": "stop"}},
+    {"case": "budget", "remove": "halt"},
+    {"case": "work", "set": {"halt": "budget"}},
+    {"case": "work", "remove": "work"},
+    {"case": "work", "set": {"work": 1}},
+    {"case": "work", "set": {"work": 3}},
+    {"case": "work-drain", "set": {"halt": "budget"}},
+    {"case": "size", "set": {"halt": "stop"}},
+    {"case": "stop", "set": {"halt": "size"}},
+    {"case": "stop-drain", "remove": "stoppedAt"},
+    {"case": "stop-drain", "set": {"stoppedAt": 0}},
+    {"case": "stop-drain", "set": {"stoppedAt": 3}},
+    {"case": "stop-drain", "set": {"work": 2}},
+    {"case": "control", "remove": "halt"},
+    {"case": "exact", "set": {"halt": "work"}},
+    {"case": "unlimited", "set": {"halt": null}}
+  ],
+  "invalidWork": [0, -1, 1000001, 1.5, true, "1", null],
+  "rangeError": "work must be from 1 to 1000000",
+  "haltError": "The exploration's halt or work differs from its replay",
+  "resumeError": "Resume work cannot be below the saved proposal count"
+}

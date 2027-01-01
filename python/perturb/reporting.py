@@ -34,20 +34,24 @@ from .engine import (
     evaluate,
 )
 from .exploration import (
+    _HALT_ERROR,
     _PROFILED,
     _SAMPLED,
     MAX_BUDGET,
     MAX_DEPTH,
+    MAX_WORK,
     Candidate,
     CandidateVerdict,
     Exploration,
     Exposure,
     Extension,
     SearchedCall,
+    SearchHalt,
     Treatments,
     VariedCall,
     _blockers,
     _boundary_of,
+    _bounded,
     _effects,
     _exact,
     _exposed,
@@ -1603,10 +1607,22 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
         raise ValueError(
             f"Only {V3} explorations record a boundary a reader can verify"
         )
+    work = _bounded("work", document["work"], MAX_WORK) if "work" in document else None
+    if "halt" in document and not isinstance(document["halt"], str):
+        raise ValueError(_HALT_ERROR)
+    try:
+        stopped_at = (
+            integer(document["stoppedAt"], 1, 999_999_999)
+            if "stoppedAt" in document
+            else None
+        )
+    except ValueError:
+        raise ValueError(_HALT_ERROR) from None
     obj = _fields(
         document,
         "apiVersion name target variant depth budget control complete verdict "
         "candidates findings varied boundary design registered manifest",
+        "work halt stoppedAt",
     )
     registered = _read_registered(obj["registered"])
     kinds = tuple(registered.kinds)
@@ -1782,7 +1798,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
                 else "The calls listed after the control must be the ones it made"
             )
 
-    search = _Search(_effects(plan, kinds, registered.kinds), frozenset(alone))
+    search = _Search(_effects(plan, kinds, registered.kinds), frozenset(alone), work)
 
     def frontier(n: int, prefix: tuple[Fault, ...]) -> None:
         if n in sites:
@@ -1806,28 +1822,38 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
 
     if control == "passed":
         frontier(0, ())
-    ran, pending = 0, 0
-    while (proposal := search.next()) is not None:
-        if ran == len(candidates):
-            pending = search.drain()
-            break
-        candidate = candidates[ran]
+    for ran, candidate in enumerate(candidates, 1):
+        proposal = search.next()
+        if proposal is None:
+            if search.cut:
+                raise ValueError(_HALT_ERROR)
+            raise ValueError(f"The search proposes no candidate {ran}")
         if candidate.faults != proposal:
             raise ValueError(
-                f"Candidate {ran + 1} is not the fault set the search proposes next"
+                f"Candidate {ran} is not the fault set the search proposes next"
             )
         search.ran(candidate.faults, candidate.verdict)
-        ran += 1
         if extends(ran):
             frontier(ran, candidate.faults)
-    if ran != len(candidates):
-        raise ValueError(f"The search proposes no candidate {ran + 1}")
+    if stopped_at is not None and (
+        stopped_at < search.examined or (work is not None and stopped_at >= work)
+    ):
+        raise ValueError(_HALT_ERROR)
+    pending = search.drain(stopped_at=stopped_at)
     over = len(candidates) >= budget
     # A stop and the size of the record end a search alike; the document says
     # which (#62).
     omitted = boundary["omitted"]
     stated = omitted.get("size") if isinstance(omitted, dict) else None
     sized = not over and type(stated) is int and stated > 0
+    halt = search.halt(control, baseline, pending, over, sized)
+    if (
+        (stopped_at is not None) != (search.cut == "stop")
+        or ("halt" in obj) != (halt is not None)
+        or obj.get("halt") != halt
+        or obj["complete"] != (control == "passed" and halt is None)
+    ):
+        raise ValueError(_HALT_ERROR)
     exploration = Exploration(
         plan,
         variant,
@@ -1835,7 +1861,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
         budget,
         control,
         candidates,
-        control == "passed" and not pending,
+        control == "passed" and halt is None,
         tuple(varied),
         _boundary_of(
             baseline,
@@ -1851,12 +1877,18 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
         ),
         registered=registered,
         manifest=manifest,
+        work=work,
+        halt=halt,
+        stopped_at=stopped_at,
+        examined=search.examined,
     )
     # Compare the serialized documents, not their values: 7.0, true and 7 are
     # equal as Python values but not as the integers the contract requires.
     if json.dumps(exploration.document(), sort_keys=True) != json.dumps(
         document, sort_keys=True
     ):
+        if search.cut:
+            raise ValueError(_HALT_ERROR)
         raise ValueError(
             "The exploration's boundary, completeness, verdict or findings "
             "differ from what its candidates show"
@@ -2329,8 +2361,10 @@ class SearchSide(TypedDict):
     variant: str
     depth: int
     budget: int
+    work: NotRequired[int]
     control: Verdict
     complete: bool
+    halt: NotRequired[SearchHalt]
     verdict: Verdict
     candidates: int
     findings: int
@@ -2422,7 +2456,7 @@ class SearchComparison(TypedDict):
 
 
 def _side(e: Exploration) -> SearchSide:
-    return {
+    side: SearchSide = {
         "variant": e.variant,
         "depth": e.depth,
         "budget": e.budget,
@@ -2432,6 +2466,11 @@ def _side(e: Exploration) -> SearchSide:
         "candidates": len(e.candidates),
         "findings": sum(c.verdict == "violation" for c in e.candidates),
     }
+    if e.work is not None:
+        side["work"] = e.work
+    if e.halt is not None:
+        side["halt"] = e.halt
+    return side
 
 
 def _fault_set(faults: Sequence[Fault]) -> frozenset[tuple[object, ...]]:
@@ -2838,7 +2877,10 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
         elif all(c.verdict == "ineffective" for c in after.candidates):
             reasons.append("every later candidate changed nothing")
         if not after.complete:
-            reasons.append("the budget or a stop ended the later search")
+            if after.halt == "work":
+                reasons.append("the proposal budget ended the later search")
+            else:
+                reasons.append("the budget or a stop ended the later search")
         stalled = sum(c.verdict == "incomplete" for c in after.candidates)
         if stalled:
             reasons.append(
@@ -3086,7 +3128,11 @@ def _exploration_reasons(e: Exploration) -> list[str]:
     if not e.complete:
         sized = e.boundary is not None and e.boundary.size > 0
         reasons.append(
-            "the size of explore.json ended the search"
+            "the proposal budget ended the search"
+            if e.halt == "work"
+            else "a stop interrupted the proposal count"
+            if e.stopped_at is not None
+            else "the size of explore.json ended the search"
             if sized
             else "the budget or a stop ended the search"
         )

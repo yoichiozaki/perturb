@@ -66,6 +66,45 @@ Reports.WriteExploration(found, "found");
 
 The exit code is 1 when there is a finding (or the control has a Failed arm), 3 when the control or a candidate is incomplete, no candidate passed (none ran, or every one changed nothing) or the search ended early, and 0 otherwise. An `ineffective` candidate alone does not make a search incomplete. `exploration.verdict` / `Exploration.Verdict` give the same word. A queue can be `complete` but empty: no call occurred in every control. An `unhandled` treatment with only part of a candidate's rules recorded counts as missed, not as a finding. It remains a failure of the run.
 
+## Bound the proposals, not just the candidates
+
+`--budget` limits the candidates that run. In a `perturb.dev/v3alpha1`
+search, `--work N` limits the proposals examined (1 to 1,000,000, unlimited
+by default). One proposal is an effect at a matching call in an allowed
+phase. It costs one even if incompatible, a duplicate, a superset of a
+finding or excluded by `alone`. A `varied` call is not a site and costs
+none. This includes the drain: counting what remains after the search stops
+running candidates. It does not limit an agent's calls or execution time.
+
+```powershell
+perturb explore experiments\explore\refund-gate.json --variant broken --depth 1 --work 6 --out first
+perturb verify-search first\explore.json
+perturb explore experiments\explore\refund-gate.json --variant broken --depth 1 --work 8 --parallel 8 --resume first\explore.json --out next
+```
+
+The first two commands exit 3. Six proposals ran only four candidates; a
+lost response and a deferral cannot act on the initial read. The seventh
+proposal loses the refund's reply **after commit**. The resumed search exits
+1: the broken agent refunded twice. Try the same search from scratch with
+`--variant fixed --work 8` and it exits 0, with one refund. A limit of seven
+still finds the duplicate, but leaves one proposal unexamined, so the fixed
+agent cannot pass at seven.
+
+In code use `work=6` in Python, `work: 6` in C# or `{ ...options, work: 6 }`
+in TypeScript. A resume inherits the recorded proposal limit unless you give
+another. Use a total, not an increment: it must cover every proposal the
+reader counted, including the earlier drain. Previously unrun sets can now
+run; verified candidates do not run twice. A complete search returns itself.
+`v1` and `semantic explore` refuse `--work`.
+
+Read `halt` as the reason the search could not finish, not its verdict:
+`budget` (candidates), `size` (the next candidate would exceed the record
+limit), `work` (proposals) or `stop`. A finding still exits 1. A control
+left undecided by an abort also says `stop` and reruns on resume. Other
+controls that did not pass have no `halt`, nor does a complete search.
+`verify-search` checks the reason as well as the boundary. An old cut
+without the required reason must be run again.
+
 ## What a search covered
 
 Explore a `perturb.dev/v3alpha1` definition and `explore.json` also states its boundary ([ADR 0025](../adr/0025-search-boundary.md)): how many fault sets were eligible, how many ran and with which verdicts (`ineffective` counts the placements that changed nothing), in how many every fault applied, and what the search left out by reason: `superset` (contains a finding), `budget` or `stopped` (left unrun), `size` (left because the next candidate would have taken `explore.json` past the 128 MiB a reader reads; that candidate ran but is not recorded, [ADR 0048](../adr/0048-search-record-bounds.md)), and, outside the eligible count, `incompatible` placements where an effect cannot act and `varied` calls. `explore.html` and the CLI print it; the omitted line adds `, N past the size limit` only when the size ended the search, and the first line then says so:
@@ -75,7 +114,20 @@ Explore a `perturb.dev/v3alpha1` definition and `explore.json` also states its b
   omitted 0 superset, 7 over budget, 0 stopped; not eligible: 3 incompatible placements, 0 varied calls
 ```
 
-The counts are derived, not claimed: verify an `explore.json` that someone else wrote before trusting it.
+If `halt` is `work` or the record has `stoppedAt`, placement counts cover
+**only the examined prefix**. `eligible == attempted` is not proof of
+completion. `omitted` keeps the reason each known set did not run; it cannot
+count unseen proposals. With `--budget 1 --work 3` on `refund-gate`, one candidate ran,
+one was left by the candidate budget and one placement was incompatible.
+The work limit interrupted the count, so the record says `halt: work`.
+
+A stop during the drain interrupts it at the next proposal. A stop already
+in force on entry allows at most the rest of the current 128-proposal page
+to be counted, so lookahead cannot change the result. `stoppedAt` gives
+the number examined when a stop truncated enumeration. It is an input to
+replay, not proof of when the host stopped ([ADR 0086](../adr/0086-search-halt-and-work-budget.md)).
+
+Verify an `explore.json` that someone else wrote before trusting its counts.
 
 ```powershell
 perturb verify-search found\explore.json
@@ -180,7 +232,7 @@ changes\changes.json
 
 The fixed agent retries a failed notification once, so two failures in a row are the broken agent's finding, masked; it also sends every second refund to a new payments API, so the baseline's faults on `issue_refund` no longer run. With one trial ([`canary.json`](../../experiments/compare/canary.json)) nothing varies and the comparison passes.
 
-`changes.json` ([schema](../../spec/changes.schema.json)) lists both sides, with their depth and budget, and every change; `changes.xml` is a JUnit suite with one testcase per change, so a new finding shows as a failed test, a persisting, moved, masked or unresolved one as a skipped test, and an unsearched finding or a lost call as an error. `changes.html` is a standalone page for the reviewer: the verdict, both sides, and the lines the command prints, grouped by what they state ([ADR 0055](../adr/0055-search-reports.md)). Both inputs are verified as `verify-search` verifies them, and the designs must be equal apart from the hypothesis, so a baseline edited inconsistently or taken from another definition is refused (exit 2); a consistent edit still verifies, so protect the baseline file by review. A `v1` search is refused, as are the stage searches that the attach harness writes, which are `v1`. The output folder must not hold `run.json`, `pool.json` or `explore.json`.
+`changes.json` ([schema](../../spec/changes.schema.json)) lists both sides, with their depth, candidate budget and any `work` and `halt`, and every change; `changes.xml` is a JUnit suite with one testcase per change, so a new finding shows as a failed test, a persisting, moved, masked or unresolved one as a skipped test, and an unsearched finding or a lost call as an error. `changes.html` is a standalone page for the reviewer: the verdict, both sides, and the lines the command prints, grouped by what they state ([ADR 0055](../adr/0055-search-reports.md)). Both inputs are verified as `verify-search` verifies them, and the designs must be equal apart from the hypothesis, so a baseline edited inconsistently or taken from another definition is refused (exit 2); a consistent edit still verifies, so protect the baseline file by review. A `v1` search is refused. The output folder must not hold `run.json`, `pool.json` or `explore.json`.
 
 `changes.json` also names what the two hosts registered and recorded differently, and neither decides the verdict: `registered` lists the operations and kinds the later search registered that the baseline did not (`added`) and the reverse (`removed`), and `manifest` lists your manifest entries whose values differ; the `perturb.*` entries describe the SDK, so a baseline written by another runtime compares the same. The lines after the reasons say the same:
 

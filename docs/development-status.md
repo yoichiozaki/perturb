@@ -2145,7 +2145,17 @@ Decision ([ADR 0074](adr/0074-parallel-and-resumed-searches.md)): parallelism an
 
 The merge with main kept the campaign and distillation options beside `--parallel` and `--resume` in the three command lines; a search still refuses a definition with a recorded script, because its arms run without a binding.
 
-Remaining for #85: part B, the separate proposal-work budget and `halt`.
+### Search halt and the work budget (#85 part B)
+
+Decision ([ADR 0086](adr/0086-search-halt-and-work-budget.md)): `--work` bounds matching site/effect proposals before pruning, including the drain, independently of `--budget`. A fresh `v3alpha1` search defaults to unlimited work. It records an explicit limit and names a cut with `halt`. The placement counts describe the examined prefix, not an estimate of an unseen tail. A stop can interrupt enumeration (`stoppedAt`); a stop already latched finishes at most the current 128-proposal page. Lookahead cannot get a page ahead. A resume inherits the limit unless given another covering the verified proposal count. An aborted, undecided control counts as `stop` and reruns. Other non-passing controls have no `halt`.
+
+Before the change, a budget-cut `refund-gate` search lacked its reason in all three SDKs. [`search-halt.json`](../conformance/search-halt.json) exercises 11 cuts and controls with one and eight workers, replay and continuation, 17 forgeries and seven invalid work values. At depth one the seventh of eight placements loses the committed refund's reply: the ledger shows two refunds with the broken agent, one with the fixed agent. At six both are incomplete. With 50 calls, a stop after candidate one counts 128 of 200 proposals: one attempted, 63 stopped, 64 incompatible. The size test lowers the byte limit to 4,000. The first drain-limit mutant survived until a vector ended its allowance exactly on a pending placement instead of an incompatible one.
+
+Existing vectors: [`arguments.json`](../conformance/arguments.json) adds five CLI grammar and refusal cases, and [`host.json`](../conformance/host.json) five host grammar and range cases. No golden trace or corpus changed. The `v3alpha1` budget boundary vector checks selected counts on a freshly written record; the encoding vector is a field-order example, not a replayable record. Existing complete searches without `work` keep their bytes and the exact size threshold. Older cuts missing `halt` must be rerun.
+
+Verification: the 24 new mutation controls were applied one at a time and all failed their targeted test after compiling where needed; the restored tests passed. All 2,532 mutation targets matched once. The [`api.json`](../conformance/api.json) review found only the intended additions, including C# overloads preserving the earlier signatures. `python conformance/fitness.py` and the isolated `compare.verify_search_halt()` passed. Each CLI resumed another runtime's six-proposal cut to the uninterrupted eight-proposal bytes. A stock search at `--work 24 --budget 9 --alone stock` counted nine candidates, six excluded by `alone`, four incompatible and five left by the candidate budget in all three CLIs. The comparison reports agreed byte for byte.
+
+On Windows, the first quick run hit `WinError 5` replacing `stats.json` in an unrelated verdict test. That test passed unchanged in a fresh folder. `python scripts/qualify.py --quick` then passed in 645 s (Python 2,554 plus six DIY tests, .NET 2,196 with one opt-in large checkpoint test skipped, TypeScript build and tests passed). Hugo and `python site/check.py` verified 141 pages. The next acceptance test is full hosted CI, including the complete mutation and differential gates; no full local gate or live agents ran.
 
 ### Generated reader inputs (#94, part)
 

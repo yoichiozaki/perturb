@@ -38,6 +38,7 @@ export interface Options {
   readonly model: string;
   readonly depth: string | null;
   readonly budget: string | null;
+  readonly work: string | null;
   readonly parallel: string | null;
   readonly resume: string | null;
   readonly minutes: string | null;
@@ -68,6 +69,7 @@ const INTEGERS = [
   "--trial",
   "--depth",
   "--budget",
+  "--work",
   "--parallel",
   "--bound",
   "--confidence",
@@ -124,7 +126,7 @@ export function parse(command: string, args: readonly string[], variants: readon
     "verify-campaign": ["--out"],
     pool: ["--before", "--out", "--bound", "--confidence"],
     run: ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out", "--sarif"],
-    explore: ["--variant", "--depth", "--budget", "--parallel", "--resume", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],
+    explore: ["--variant", "--depth", "--budget", "--work", "--parallel", "--resume", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],
     "semantic run": ["--variant", "--out", "--stop-file"],
     "semantic explore": ["--variant", "--out", "--stop-file", "--budget"],
     "semantic verify": [],
@@ -279,6 +281,7 @@ export function parse(command: string, args: readonly string[], variants: readon
     model: values.get("--model") ?? "model",
     depth: values.get("--depth") ?? null,
     budget: values.get("--budget") ?? null,
+    work: values.get("--work") ?? null,
     parallel: values.get("--parallel") ?? null,
     resume: values.get("--resume") ?? null,
     minutes: values.get("--minutes") ?? null,

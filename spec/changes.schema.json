@@ -57,12 +57,18 @@
         "variant": {"$ref": "#/$defs/label"},
         "depth": {"type": "integer", "minimum": 1, "maximum": 16},
         "budget": {"type": "integer", "minimum": 1, "maximum": 10000},
+        "work": {"type": "integer", "minimum": 1, "maximum": 1000000},
         "control": {"$ref": "#/$defs/verdict"},
         "complete": {"type": "boolean"},
+        "halt": {"enum": ["budget", "stop", "work", "size"]},
         "verdict": {"$ref": "#/$defs/verdict"},
         "candidates": {"type": "integer", "minimum": 0, "maximum": 10000},
         "findings": {"type": "integer", "minimum": 0, "maximum": 10000}
-      }
+      },
+      "allOf": [
+        {"if": {"required": ["halt"]}, "then": {"properties": {"complete": {"const": false}}}},
+        {"if": {"required": ["halt"], "properties": {"halt": {"const": "work"}}}, "then": {"required": ["work"]}}
+      ]
     },
     "fault": {
       "description": "A fault as explore.json writes it: exact, lasting or an outage.",

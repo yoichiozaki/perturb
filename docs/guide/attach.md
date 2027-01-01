@@ -70,6 +70,13 @@ A tool that another agent of the host calls, such as a billing agent's `charge`,
 
 ## Explore and reproduce
 
+Use `work=10000` (`work: 10000` in C#) or `--work 10000` on `explore`,
+`accept` and `gate` to bound [proposals examined](explore.md#bound-the-proposals-not-just-the-candidates)
+separately from candidates run. Each case gets the full allowance. When
+this limit or a stop cuts short the count, the summary identifies the cut
+instead of claiming an exhaustive count. `accept` refuses a cut even if no
+candidate failed.
+
 `explore(prompt, budget=256, depth=2)` runs the request once without faults and then searches it in one `perturb.dev/v3alpha1` exploration ([ADR 0056](../adr/0056-harness-cases.md)): every fault alone at every call, including the model's own fault kinds, and the tools' faults combined up to `depth`. A seam's faults, such as the model's, are tried only alone ([ADR 0054](../adr/0054-operations-tried-alone.md)). It returns a search whose `summary()` groups the findings by the rules they broke and the operation of their last fault, and lists each finding's fault set, violated rules, observed steps and hints. It ends with what the search covered, such as `Searched 136 candidates of up to 2 faults, trying faults on model only alone; complete.`; when the budget, a stop or the size limit ended it, `incomplete:` names the cause and how many discovered candidates were still pending. `search.exploration` (`search.Exploration`) is the core exploration.
 
 When the request fails without faults, nothing is explored, and the summary says why from the first failing control: the rules it broke, its last steps and its exception with the message, ending with "Run the prompt without faults to debug it." The message appears only in that text, never in a written file. `write(directory)` writes `explore.json`, `explore.html`, `junit.xml` and `finding-N.json`, a `perturb.dev/v3alpha1` definition, for each finding, which `reproduce(path, prompt)` runs again as a regression test: it fails while the defect is there and passes once the agent handles the fault. A goal is a `min` check that judges only controls ([ADR 0053](../adr/0053-checks-that-judge-only-controls.md)), so `perturb verify-search` re-verifies a harness search and `perturb compare-search` compares two of them in a pull request ([guide](explore.md#compare-two-searches-in-a-pull-request)).

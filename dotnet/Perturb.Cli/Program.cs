@@ -62,7 +62,7 @@ namespace Perturb.Cli
                                      rules out that failure rate (10 to 9999 basis points,
                                      at a confidence of 5000 to 9999, default 9500)
               explore PATH           search the faults a definition allows for minimal sets
-                  [--variant {fixed,broken}] [--depth N] [--budget N] [--parallel N] [--resume PATH] [--out DIR]
+                  [--variant {fixed,broken}] [--depth N] [--budget N] [--work N] [--parallel N] [--resume PATH] [--out DIR]
                   [--stop-file PATH] [--manifest KEY=VALUE] that violate it
                   [--alone OP]       try faults on OP only by themselves
                   [--sarif]
@@ -217,7 +217,9 @@ namespace Perturb.Cli
             }
             catch (FormatException ex)
             {
-                Console.Error.WriteLine($"perturb: {ex.Message} Check the experiment schema and target capabilities.");
+                string hint = ex.Message is Exploration.WorkError or Exploration.HaltError
+                    ? "" : " Check the experiment schema and target capabilities.";
+                Console.Error.WriteLine($"perturb: {ex.Message}{hint}");
                 return 2;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
@@ -421,7 +423,7 @@ namespace Perturb.Cli
                 stop: () => stopRequested?.Invoke() == true || (stopFile is not null && Path.Exists(stopFile)));
             runner.Validate(experiment);
             var exploration = await runner.ExploreAsync(experiment, variant, depth, budget, token, manifest,
-              options.Alone, parallel: parallel, resume: resume);
+              options.Alone, parallel: parallel, resume: resume, work: options.Integer("--work"));
             Reports.WriteExploration(exploration, directory, options.Sarif ? options.Path : null);
             foreach (var line in Findings(exploration)) Console.WriteLine(line);
             Console.WriteLine(Path.Combine(directory, "explore.html"));
@@ -441,7 +443,9 @@ namespace Perturb.Cli
             int[] numbers = [.. Enumerable.Range(1, count).Where(n => found.Candidates[n - 1].Verdict == "violation")];
             yield return $"{head} explored {count} candidate{(count != 1 ? "s" : "")} of up to {found.Depth} " +
                 $"fault{(found.Depth != 1 ? "s" : "")}: {found.Verdict}, {numbers.Length} finding{(numbers.Length != 1 ? "s" : "")}" +
-                (found.Complete ? "" : found.Boundary is { Size: > 0 } ? "; the size of explore.json ended the search"
+                (found.Complete ? "" : found.Halt == "work" ? "; the proposal budget ended the search"
+                    : found.StoppedAt is not null ? "; a stop interrupted the proposal count"
+                    : found.Boundary is { Size: > 0 } ? "; the size of explore.json ended the search"
                     : "; the budget or a stop ended the search");
             int k = 0;
             foreach (int number in numbers)

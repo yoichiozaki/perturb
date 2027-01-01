@@ -3,12 +3,30 @@
 ## Parallel and resumed searches
 
 The `parallel` and `resume` run settings do not change the exploration schema.
-Existing searches remain readable; only verified v3 explorations can be resumed.
+Only verified v3 explorations can be resumed.
 The resume settings and registrations must match the earlier search, and its
 candidate budget may be increased. Parallel harnesses require a fresh
 environment object for each arm. C# retains its existing exploration signatures
 and adds overloads for these settings; Python and TypeScript add optional
 settings to their existing APIs.
+
+## Search halt and work (unreleased)
+
+`perturb.dev/v3alpha1` searches record an explicit `work` after `budget` and
+require `halt` after `complete` at a cut, including a control left undecided
+by an abort. Only a stop that interrupts the count also writes `stoppedAt`.
+`changes.json` sides include the optional `work` and `halt`. Older readers
+reject these fields. Rerun an old cut before verifying, resuming or comparing
+it: a missing reason cannot be reconstructed reliably. Uncut records with
+no work limit, `v1` explorations and `v2` semantic searches keep their bytes.
+
+`--work` is optional (1 to 1,000,000). The host applies it per case. C# adds
+overloads of `Runner.ExploreAsync` and `Harness.ExploreAsync`, preserving
+the earlier signatures for compiled callers. A resume inherits the verified
+limit unless supplied; a replacement must cover every proposal already
+examined, not just the candidates. After a work cut or interrupted drain,
+the boundary counts only the examined prefix. Do not infer completeness
+from `eligible == attempted` ([ADR 0086](adr/0086-search-halt-and-work-budget.md)).
 
 ## Version policy
 

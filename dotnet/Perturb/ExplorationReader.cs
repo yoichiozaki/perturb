@@ -13,7 +13,7 @@ public sealed partial record Exploration
     internal sealed record Document(string ApiVersion, string Name, string Target, string Variant, int Depth,
         int Budget, string Control, bool Complete, string Verdict, CandidateDocument[] Candidates, int[] Findings,
         VariedCall[] Varied, BoundaryDocument Boundary, JsonElement Design, JsonElement Registered,
-        JsonElement Manifest);
+        JsonElement Manifest, int? Work = null, string? Halt = null, int? StoppedAt = null);
 
     internal sealed record CandidateDocument(JsonElement[] Faults, string Verdict, Treatments Treatments,
         Exposure[] Exposures, int Exposed, string[] Issues, IReadOnlyList<Run.Row> Evidence);
@@ -71,6 +71,13 @@ public sealed partial record Exploration
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("apiVersion", out var version)
             || version.ValueKind != JsonValueKind.String || version.GetString() != Experiment.V3)
             throw new FormatException($"Only {Experiment.V3} explorations record a boundary a reader can verify.");
+        if (root.TryGetProperty("work", out var work)
+            && (work.ValueKind != JsonValueKind.Number || !work.TryGetInt32(out int w) || w is < 1 or > MaxWork))
+            throw new FormatException(WorkError);
+        if ((root.TryGetProperty("halt", out var reason) && reason.ValueKind != JsonValueKind.String)
+            || (root.TryGetProperty("stoppedAt", out var cursor) && (cursor.ValueKind != JsonValueKind.Number
+                || !cursor.TryGetInt32(out int at) || at is < 1 or > 999_999_999)))
+            throw new FormatException(HaltError);
         Document doc;
         try
         {
@@ -174,7 +181,7 @@ public sealed partial record Exploration
                     : $"The calls listed after candidate {n} must be the ones its arms made.");
         }
 
-        var search = new Runner.Search(Runner.Effects(plan, kinds, registered.Kinds), single);
+        var search = new Runner.Search(Runner.Effects(plan, kinds, registered.Kinds), single, doc.Work);
         void Frontier(int n, Fault[] prefix)
         {
             if (sites.TryGetValue(n, out var listedSites))
@@ -183,36 +190,40 @@ public sealed partial record Exploration
                     c.Phase))]);
         }
         if (doc.Control == "passed") Frontier(0, []);
-        int ran = 0, pending = 0;
-        while (search.Next() is { } proposal)
+        for (int ran = 0; ran < candidates.Length; ran++)
         {
-            if (ran == candidates.Length)
-            {
-                pending = search.Drain(proposal);
-                break;
-            }
+            var proposal = search.Next() ?? throw new FormatException(search.Cut is not null ? HaltError
+                : $"The search proposes no candidate {ran + 1}.");
             var candidate = candidates[ran];
             if (!candidate.Faults.SequenceEqual(proposal))
                 throw new FormatException($"Candidate {ran + 1} is not the fault set the search proposes next.");
             search.Ran(proposal, candidate.Verdict);
-            ran++;
-            if (Extends(ran)) Frontier(ran, proposal);
+            if (Extends(ran + 1)) Frontier(ran + 1, proposal);
         }
-        if (ran != candidates.Length) throw new FormatException($"The search proposes no candidate {ran + 1}.");
+        if (doc.StoppedAt < search.Examined || doc.StoppedAt >= doc.Work) throw new FormatException(HaltError);
+        int pending = search.Drain(stoppedAt: doc.StoppedAt);
         bool over = candidates.Length >= doc.Budget;
         // A stop and the size of the record end a search alike; the document says which (#62).
         bool sized = !over && doc.Boundary.Omitted is { Size: > 0 };
+        string? halt = search.Halt(control, baseline, pending, over, sized);
+        bool complete = control == "passed" && halt is null;
+        if (doc.StoppedAt.HasValue != (search.Cut == "stop") || doc.Halt != halt || doc.Complete != complete)
+            throw new FormatException(HaltError);
         var exploration = new Exploration(plan, doc.Variant, doc.Depth, doc.Budget, doc.Control,
-            Array.AsReadOnly(candidates), doc.Control == "passed" && pending == 0, Array.AsReadOnly(doc.Varied))
+            Array.AsReadOnly(candidates), complete, Array.AsReadOnly(doc.Varied))
         {
             Boundary = Runner.BoundaryOf(baseline, extended, calls, candidates, search, doc.Varied.Length,
                 over ? pending : 0, over || sized ? 0 : pending, sized ? pending : 0, alone),
             Baseline = baseline,
             Registered = registered,
             Manifest = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(manifest),
+            Work = doc.Work,
+            Halt = halt,
+            StoppedAt = doc.StoppedAt,
+            Examined = search.Examined,
         };
         if (!JsonElement.DeepEquals(root, JsonElement.Parse(exploration.ToJson())))
-            throw new FormatException(
+            throw new FormatException(search.Cut is not null ? HaltError :
                 "The exploration's boundary, completeness, verdict or findings differ from what its candidates show.");
         return exploration;
     }

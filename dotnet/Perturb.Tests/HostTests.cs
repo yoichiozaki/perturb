@@ -120,6 +120,33 @@ public sealed class HostTests
     }
 
     [Fact]
+    public async Task TheHostBoundsProposalsInEachSearchCommand()
+    {
+        string folder = Folder();
+        try
+        {
+            string cut = Path.Combine(folder, "cut"), baseline = Path.Combine(folder, "base"), gate = Path.Combine(folder, "gate");
+            string[] one = ["--case", "again", "--variant", "fixed"];
+            string[] small = [.. one, "--work", "1"];
+            var (code, text, _) = await HostAsync(["explore", .. small, "--out", cut]);
+            Assert.Equal(3, code);
+            Assert.Contains("the proposal budget ran out", text);
+            var found = Exploration.Parse(File.ReadAllBytes(Path.Combine(cut, "again", "explore.json")));
+            Assert.Equal((1, "work"), (found.Work, found.Halt));
+            Assert.Equal(3, (await HostAsync(["accept", .. small, "--baseline", baseline])).Code);
+            Assert.False(Directory.Exists(baseline));
+            Assert.Equal(0, (await HostAsync(["accept", .. one, "--baseline", baseline])).Code);
+            Assert.Equal(3, (await HostAsync(["gate", .. small, "--baseline", baseline, "--out", gate])).Code);
+            var change = JsonNode.Parse(File.ReadAllBytes(Path.Combine(gate, "changes", "again", "changes.json")))!;
+            Assert.Equal((1, "work"), ((int)change["after"]!["work"]!, (string?)change["after"]!["halt"]));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task SearchesRunInParallelAndOnlyExploreAndAcceptResumeACut()
     {
         string folder = Folder();

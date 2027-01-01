@@ -60,6 +60,135 @@ public sealed class ExploreTests
     private static Task<string> Ok(CancellationToken _) => Task.FromResult("ok");
 
     [Fact]
+    public async Task SearchHalt()
+    {
+        var vector = JsonNode.Parse(File.ReadAllBytes(Conformance("search-halt.json")))!;
+        var plan = Experiment.Parse(File.ReadAllBytes(Repository(vector["plan"]!.GetValue<string>().Split('/'))));
+        int depth = vector["depth"]!.GetValue<int>();
+        var runner = new Runner(ScenarioRegistry.BuiltIns());
+        var whole = await runner.ExploreAsync(plan, depth: depth, work: 8);
+        var documents = new Dictionary<string, JsonNode>();
+        foreach (var item in vector["cases"]!.AsArray().OfType<JsonObject>())
+        {
+            string name = item["name"]!.GetValue<string>();
+            int? stop = (int?)item["stop"], poll = (int?)item["stopPoll"], work = (int?)item["work"];
+            Task<Exploration> Run(int parallel)
+            {
+                int recorded = 0, polls = 0;
+                bool Stopped() => Volatile.Read(ref recorded) == stop ||
+                    (recorded > 0 && Interlocked.Increment(ref polls) == poll);
+                return new Runner(ScenarioRegistry.BuiltIns(), stop: Stopped).ExploreAsync(plan, depth: depth,
+                    budget: (int?)item["budget"] ?? 256, work: work, parallel: parallel,
+                    progress: count => Volatile.Write(ref recorded, count));
+            }
+            Exploration found;
+            try
+            {
+                BoundaryTests.SearchLimit.Value = (int?)item["limit"];
+                var serial = await Run(1);
+                found = await Run(8);
+                Assert.Equal(serial.ToJson(), found.ToJson());
+            }
+            finally
+            {
+                BoundaryTests.SearchLimit.Value = null;
+            }
+            documents[name] = JsonNode.Parse(found.ToJson())!;
+            Assert.Equal((string?)item["halt"], found.Halt);
+            Assert.Equal(item["halt"] is null, found.Complete);
+            Assert.Equal(work, found.Work);
+            Assert.Equal((int?)item["stoppedAt"], found.StoppedAt);
+            var b = found.Boundary!;
+            Assert.Equal(((int)item["attempted"]!, (int)item["incompatible"]!), (b.Attempted, b.Incompatible));
+            int pending = (int)item["pending"]!;
+            Assert.Equal((item.ContainsKey("budget") ? pending : 0, item.ContainsKey("limit") ? pending : 0,
+                stop.HasValue ? pending : 0), (b.Budget, b.Size, b.Stopped));
+            Assert.Equal(b.Attempted + pending, b.Eligible);
+            var saved = Exploration.Parse(Encoding.UTF8.GetBytes(found.ToJson()));
+            Assert.Equal(found.ToJson(), saved.ToJson());
+            Assert.Equal(found.Examined, saved.Examined);
+            if (!found.Complete)
+            {
+                var resumed = await runner.ExploreAsync(plan, depth: depth, parallel: 8, resume: saved,
+                    work: work == 8 ? null : 8);
+                Assert.Equal(whole.ToJson(), resumed.ToJson());
+            }
+            if (name == "work")
+            {
+                Assert.Equal(found.ToJson(), (await runner.ExploreAsync(plan, depth: depth, resume: saved)).ToJson());
+                var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+                    runner.ExploreAsync(plan, depth: depth, resume: saved, work: 3));
+                Assert.Equal((string?)vector["resumeError"], error.Message);
+            }
+        }
+
+        static string Refused(JsonNode doc) => Assert.Throws<FormatException>(() =>
+            Exploration.Parse(Encoding.UTF8.GetBytes(doc.ToJsonString()))).Message;
+        foreach (var edit in vector["forgeries"]!.AsArray().OfType<JsonObject>())
+        {
+            var doc = documents[edit["case"]!.GetValue<string>()].DeepClone().AsObject();
+            if (edit["remove"] is { } removed) doc.Remove(removed.GetValue<string>());
+            if (edit["set"] is JsonObject values)
+                foreach (var (key, value) in values) doc[key] = value?.DeepClone();
+            Assert.Equal((string?)vector["haltError"], Refused(doc));
+        }
+        foreach (var invalid in vector["invalidWork"]!.AsArray())
+        {
+            var doc = documents["exact"].DeepClone();
+            doc["work"] = invalid?.DeepClone();
+            Assert.Equal((string?)vector["rangeError"], Refused(doc));
+            if (invalid is JsonValue value && value.TryGetValue<int>(out int number))
+            {
+                var error = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+                    runner.ExploreAsync(plan, work: number));
+                Assert.Equal((string?)vector["rangeError"], error.Message);
+            }
+        }
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            runner.ExploreAsync(Experiment.Parse(File.ReadAllBytes(Repository("experiments", "explore", "refund.json"))), work: 1));
+
+        foreach (var (variant, refunds) in new[] { ("broken", 2), ("fixed", 1) })
+        {
+            var early = await runner.ExploreAsync(plan, variant, depth, work: 6);
+            Assert.Equal(("work", "incomplete", 0), (early.Halt, early.Verdict, early.Findings.Count));
+            var found = await runner.ExploreAsync(plan, variant, depth, work: 7, parallel: 8);
+            var last = found.Candidates[^1];
+            Assert.Equal(("response_loss", 1, refunds),
+                (last.Faults[0].Kind, last.Exposed, last.Evidence[^1].Metrics["refunds"]));
+            Assert.Equal(("work", refunds == 2 ? "violation" : "incomplete"), (found.Halt, found.Verdict));
+            Assert.Equal(refunds == 2 ? "violation" : "passed",
+                (await runner.ExploreAsync(plan, variant, depth, work: 8)).Verdict);
+        }
+    }
+
+    [Fact]
+    public async Task SearchHaltBoundsAnAlreadyStoppedDrain()
+    {
+        var item = JsonNode.Parse(File.ReadAllBytes(Conformance("search-halt.json")))!["longStop"]!;
+        var plan = PlanV3(new Check("max", "count", 0), new Fault("get", "fail"));
+        Task<Exploration> Run(int parallel)
+        {
+            int recorded = 0;
+            var runner = Probe(async trial =>
+            {
+                for (int i = 0; i < item["reads"]!.GetValue<int>(); i++)
+                    try { await trial.ReadAsync("get", Ok); }
+                    catch (InjectedFault) { }
+                return Count("count", 0);
+            }, stop: () => Volatile.Read(ref recorded) > 0);
+            return runner.ExploreAsync(plan, "custom", depth: 1, parallel: parallel,
+                progress: count => Volatile.Write(ref recorded, count));
+        }
+        var serial = await Run(1);
+        var found = await Run(8);
+        Assert.Equal(serial.ToJson(), found.ToJson());
+        Assert.Equal(("stop", (int?)item["stoppedAt"]), (found.Halt, found.StoppedAt));
+        Assert.Equal(((int)item["pending"]!, (int)item["incompatible"]!),
+            (found.Boundary!.Stopped, found.Boundary.Incompatible));
+        Assert.Equal(found.ToJson(), Exploration.Parse(Encoding.UTF8.GetBytes(found.ToJson())).ToJson());
+    }
+
+    [Fact]
     public async Task ParallelCandidatesMayFinishOutOfOrderButCommitInProposalOrder()
     {
         var failStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

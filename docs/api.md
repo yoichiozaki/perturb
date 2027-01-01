@@ -33,8 +33,14 @@ Perturb rejects a fault that the operation cannot express before any trial runs.
 - [Extend Perturb](guide/extend.md): write an adapter, add a custom fault or an evaluator, and validate an extension.
 
 Exploration accepts a worker count and a verified resume file as run settings.
-See [parallel and resumed searches](guide/explore.md) for the limits, identity
-requirement and command-line examples.
+In `perturb.dev/v3alpha1`, `explore(..., work=...)`,
+`Runner.ExploreAsync(..., work: ...)` and `explore(..., { work })` bound the
+proposals examined (1 to 1,000,000) separately from the candidates run. The
+harness takes the same option per case. The returned `Exploration` exposes
+`work`, `halt`, `examined` and `stopped_at` (C#: `Work`, `Halt`, `Examined`
+and `StoppedAt`; TypeScript: `stoppedAt`). `examined` includes pruned
+proposals and the drain; a reader derives it. See [exploration](guide/explore.md)
+for limits, resume identity and command-line examples.
 
 ### The TypeScript harness
 

@@ -78,7 +78,7 @@ namespace Perturb.Cli
     {
         // What a host's explore, accept and gate read; declared before the table that uses it.
         private static readonly string[] Searching =
-            ["--variant", "--case", "--depth", "--budget", "--parallel", "--minutes", "--stop-file", "--manifest"];
+            ["--variant", "--case", "--depth", "--budget", "--work", "--parallel", "--minutes", "--stop-file", "--manifest"];
 
         private static readonly Dictionary<string, string[]> Allowed = new(StringComparer.Ordinal)
         {
@@ -95,7 +95,7 @@ namespace Perturb.Cli
             ["plan-campaign"] = ["--task", "--replicates", "--system", "--revision", "--dataset", "--version", "--out"],
             ["verify-campaign"] = ["--out"],
             ["run"] = ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out", "--sarif"],
-            ["explore"] = ["--variant", "--depth", "--budget", "--parallel", "--resume", "--out", "--stop-file",
+            ["explore"] = ["--variant", "--depth", "--budget", "--work", "--parallel", "--resume", "--out", "--stop-file",
                 "--manifest", "--alone", "--sarif"],
             ["semantic run"] = ["--variant", "--out", "--stop-file"],
             ["semantic explore"] = ["--variant", "--out", "--stop-file", "--budget"],
@@ -114,7 +114,7 @@ namespace Perturb.Cli
         // The scaffolds the .NET command line writes.
         internal static readonly string[] Agents = ["plain", "extensions-ai"];
 
-        private static readonly string[] IntegerOptions = ["--seed", "--depth", "--budget", "--parallel", "--bound",
+        private static readonly string[] IntegerOptions = ["--seed", "--depth", "--budget", "--work", "--parallel", "--bound",
             "--confidence", "--minutes", "--replicates", "--trial"];
 
         // A negative number, which argparse reads as a value rather than an option (Python 3.11 to 3.13).

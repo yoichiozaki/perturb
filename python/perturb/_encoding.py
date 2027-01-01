@@ -11,11 +11,11 @@ _DESIGN = (
 )
 _RUN = "apiVersion name target variant results design registered verdict assurance manifest"
 _SEARCH = (
-    "apiVersion name target variant depth budget control complete verdict candidates "
+    "apiVersion name target variant depth budget work control complete halt stoppedAt verdict candidates "
     "findings varied boundary design registered manifest"
 )
 _STATISTICS = "planned treated suppressed evaluated failed excluded distinct failure_rate wilson95"
-_SIDE = "variant depth budget control complete verdict candidates findings"
+_SIDE = "variant depth budget work control complete halt verdict candidates findings"
 _ROW = "trial arm outcome issues metrics events facts decisions"
 _CHANGE = "finding faults issues before after by"
 _RULE = "operation kind agent after invocation chance start end limit ms value domain until calls"

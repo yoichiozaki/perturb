@@ -27,7 +27,7 @@ internal readonly struct Provenance(string version) : IEquatable<Provenance>
 internal static class CanonicalJson
 {
     private const string Statistics = "planned treated suppressed evaluated failed excluded distinct failure_rate wilson95";
-    private const string Side = "variant depth budget control complete verdict candidates findings";
+    private const string Side = "variant depth budget work control complete halt verdict candidates findings";
     private const string Row = "trial arm outcome issues metrics events facts decisions";
     private const string Change = "finding faults issues before after by";
     private const string Rule = "operation kind agent after invocation chance start end limit ms value domain until calls";
@@ -41,8 +41,8 @@ internal static class CanonicalJson
         ("hypothesis", Definition),
         ("persisting", "name target before after verdict new persisting moved masked unsearched fixed unresolved lost " +
             "reasons registered manifest"),
-        ("candidates", "name target variant depth budget control complete verdict candidates findings varied boundary design " +
-            "registered"),
+        ("candidates", "name target variant depth budget work control complete halt stoppedAt verdict candidates " +
+            "findings varied boundary design registered"),
         ("planned", Statistics),
         ("seeds", "runs seeds verdicts verdict statistics warnings assurance"),
         ("newcombe95", "before after difference newcombe95 verdict method warnings paired registered"),

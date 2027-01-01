@@ -402,6 +402,13 @@ def main() -> int:
         help="run at most N candidates (1 to 10000)",
     )
     exploring.add_argument(
+        "--work",
+        action=_Once,
+        type=_strict_int,
+        metavar="N",
+        help="examine at most N proposals including the drain (v3, 1 to 1000000)",
+    )
+    exploring.add_argument(
         "--parallel",
         action=_Once,
         type=_strict_int,
@@ -582,6 +589,7 @@ def main() -> int:
                     variant=args.variant,
                     depth=args.depth,
                     budget=args.budget,
+                    work=args.work,
                     parallel=args.parallel,
                     resume=args.resume,
                     stop=stop,
@@ -951,6 +959,10 @@ def _findings(found: Exploration) -> list[str]:
         + (
             ""
             if found.complete
+            else "; the proposal budget ended the search"
+            if found.halt == "work"
+            else "; a stop interrupted the proposal count"
+            if found.stopped_at is not None
             else "; the size of explore.json ended the search"
             if sized
             else "; the budget or a stop ended the search"

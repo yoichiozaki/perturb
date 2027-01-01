@@ -830,11 +830,23 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
     /// whose identity cannot be followed.
     /// </exception>
     [System.Runtime.CompilerServices.OverloadResolutionPriority(-1)]
+    public Task<Search> ExploreAsync(string? prompt = null, int budget = 256, int depth = 2, int? trials = null,
+        string variant = "custom", IEnumerable<string>? cases = null, Func<bool>? stop = null, double? minutes = null,
+        IReadOnlyDictionary<string, string>? manifest = null, Action<string, int>? progress = null,
+        CancellationToken cancellationToken = default, int parallel = 1, string? resume = null) =>
+        ExploreAsync(prompt, budget, depth, trials, variant, cases, stop, minutes, manifest, progress,
+            cancellationToken, parallel, resume, work: null);
+
+    /// <summary>Explore with an optional per-case proposal limit, including the drain.</summary>
+    /// <param name="work">1 to 1000000, default unlimited or the verified resume's proposal limit.</param>
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(-2)]
     public async Task<Search> ExploreAsync(string? prompt = null, int budget = 256, int depth = 2, int? trials = null,
         string variant = "custom", IEnumerable<string>? cases = null, Func<bool>? stop = null, double? minutes = null,
         IReadOnlyDictionary<string, string>? manifest = null, Action<string, int>? progress = null,
-        CancellationToken cancellationToken = default, int parallel = 1, string? resume = null)
+        CancellationToken cancellationToken = default, int parallel = 1, string? resume = null, int? work = null)
     {
+        if (work is < 1 or > Exploration.MaxWork)
+            throw new ArgumentOutOfRangeException(null, Exploration.WorkError);
         if (parallel is < 1 or > 64)
             throw new ArgumentOutOfRangeException(nameof(parallel), "parallel must be from 1 to 64.");
         var found = await CapabilitiesAsync(cancellationToken).ConfigureAwait(false);
@@ -913,7 +925,7 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
                 exploration = await Runner(request, operations, interventions, plan,
                         () => Stopped() || (parallel > 1 && !broken.IsEmpty), broken)
                     .ExploreAsync(plan, variant, depth, budget, cancellationToken, identity, alone,
-                        progress is null ? null : ran => progress(name, ran), parallel, saved).ConfigureAwait(false);
+                        progress is null ? null : ran => progress(name, ran), parallel, saved, work).ConfigureAwait(false);
             }
             catch (Exception) when (parallel > 1 && !broken.IsEmpty && !cancellationToken.IsCancellationRequested)
             {

@@ -62,4 +62,4 @@ Migration: `workload` is optional and only a resume needs it. A host manifest
 that already uses `harness.workload` or `harness.prompt` must rename the entry.
 
 The proposal-work budget, its stop and drain semantics, and a recorded halt
-reason are separate work. This decision does not add them.
+reason are separate in [ADR 0086](0086-search-halt-and-work-budget.md).
