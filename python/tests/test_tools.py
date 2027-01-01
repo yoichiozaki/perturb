@@ -1047,7 +1047,7 @@ def test_probes_and_fixtures_run_where_their_tool_does(asynchronous, awaitable):
 
 @pytest.mark.parametrize("seam", ["before", "after", "settled", "fixture"])
 def test_a_deadline_abandons_a_blocked_probe_or_fixture(seam):
-    started, release, finished = (threading.Event() for _ in range(3))
+    started, release, finished, returned = (threading.Event() for _ in range(4))
     raised, ran = [], []
 
     def block():
@@ -1081,6 +1081,10 @@ def test_a_deadline_abandons_a_blocked_probe_or_fixture(seam):
         except BaseException as error:
             raised.append(error)
             raise
+        finally:
+            # Only the call that blocked: a fixture's control arm returns first.
+            if started.is_set():
+                returned.set()
         return {"done": 1}
 
     async def exercise():
@@ -1106,6 +1110,8 @@ def test_a_deadline_abandons_a_blocked_probe_or_fixture(seam):
         asyncio.run(exercise())
     finally:
         release.set()
+    # The blocked call's thread outlives the loop: wait until the call has ended.
+    assert returned.wait(5)
     assert [type(error) for error in raised] == [asyncio.CancelledError]
     assert ran == {"before": [], "fixture": ["lookup"]}.get(seam, ["pay"])
 
