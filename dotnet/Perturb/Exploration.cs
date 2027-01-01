@@ -172,8 +172,10 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
         }
     }
 
-    /// <summary>The <c>explore.json</c> document.</summary>
-    public string ToJson() => ToJson(indented: true);
+    /// <summary>The <c>explore.json</c> document, in the canonical encoding for <see cref="Experiment.V3"/>
+    /// (ADR 0080).</summary>
+    public string ToJson() => Design.ApiVersion == Experiment.V3 ? CanonicalJson.Write(ToJson(indented: false))
+        : ToJson(indented: true);
 
     internal string ToJson(bool indented)
     {

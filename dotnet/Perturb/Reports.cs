@@ -29,17 +29,18 @@ public static class Reports
         Claim(directory, "report");
         string template = Template("report.html");
         string record = after.ToJson();
+        bool v3 = after.ApiVersion == Experiment.V3;
         // The files are the bytes the Python SDK writes (ADR 0046), so the embedded data is its compact document.
         string data = $"{{\"before\":{before?.ToJson() ?? "null"},\"after\":{record},\"comparison\":"
-            + $"{(comparison is null ? "null" : PythonJson.Write(comparison.ToJson(), PythonJson.Layout.Compact))}}}";
+            + $"{(comparison is null ? "null" : v3 ? comparison.ToJson() : PythonJson.Write(comparison.ToJson(), PythonJson.Layout.Compact))}}}";
         var outputs = new List<(string Name, string Content)>
         {
             ("report.html", Lines(template.Replace(Placeholder, data.Replace("<", "\\u003c")))),
             ("junit.xml", Lines(JUnit(after))),
-            ("stats.json", Lines(PythonJson.Write(Statistics.Compute(after).ToJson(), PythonJson.Layout.Indented)))
+            ("stats.json", Summary(Statistics.Compute(after).ToJson(), v3))
         };
         if (comparison is not null)
-            outputs.Add(("comparison.json", Lines(PythonJson.Write(comparison.ToJson(), PythonJson.Layout.Indented))));
+            outputs.Add(("comparison.json", Summary(comparison.ToJson(), v3)));
         if (sarif is not null) outputs.Add(("report.sarif", Lines(Sarif.Write(RunEntries(after), sarif))));
         // The record goes last: it is the evidence the other files are derived from.
         outputs.Add(("run.json", record));
@@ -87,12 +88,13 @@ public static class Reports
         var pool = compute();
         var comparison = before is null ? null : Comparison.Compute(before, after);
         Claim(directory, "pool");
+        bool v3 = after[0].ApiVersion == Experiment.V3;
         var outputs = new List<(string Name, string Content)>
         {
-            ("pool.json", Lines(PythonJson.Write(pool.ToJson(), PythonJson.Layout.Indented)))
+            ("pool.json", Summary(pool.ToJson(), v3))
         };
         if (comparison is not null)
-            outputs.Add(("comparison.json", Lines(PythonJson.Write(comparison.ToJson(), PythonJson.Layout.Indented))));
+            outputs.Add(("comparison.json", Summary(comparison.ToJson(), v3)));
         Publish(directory, outputs);
         return pool;
     }
@@ -123,7 +125,8 @@ public static class Reports
         Claim(directory, "exploration");
         var outputs = exploration.Findings.Select((finding, i) => ($"finding-{i + 1}.json", Finding(finding, i + 1)))
             .ToList();
-        string compact = exploration.ToJson(indented: false);
+        bool v3 = exploration.Design.ApiVersion == Experiment.V3;
+        string compact = v3 ? exploration.ToJson() : exploration.ToJson(indented: false);
         // Python writes text with the platform's line endings, so the page has them too and the files are identical.
         string page = Template("explore.html").ReplaceLineEndings()
             .Replace(Placeholder, compact.Replace("<", "\\u003c", StringComparison.Ordinal), StringComparison.Ordinal);
@@ -131,7 +134,7 @@ public static class Reports
         outputs.Add(("junit.xml", SearchComparison.ExplorationJUnit(exploration)));
         if (sarif is not null)
             outputs.Add(("explore.sarif", Lines(Sarif.Write(SearchComparison.ExplorationSarif(exploration), sarif))));
-        outputs.Add(("explore.json", exploration.Design.ApiVersion == Experiment.V3 ? compact : exploration.ToJson()));
+        outputs.Add(("explore.json", v3 ? compact : exploration.ToJson()));
         var staleFindings = new List<string>();
         if (Directory.Exists(directory))
             foreach (var stale in Directory.GetFiles(directory, "finding-*.json"))
@@ -171,12 +174,13 @@ public static class Reports
         ArgumentException.ThrowIfNullOrEmpty(directory);
         var comparison = SearchComparison.Compute(before, after);
         Claim(directory, "comparison");
-        string compact = PythonJson.Write(comparison.ToJson(), PythonJson.Layout.Compact);
+        string json = comparison.ToJson();
+        string compact = comparison.Provenance.Canonical ? json : PythonJson.Write(json, PythonJson.Layout.Compact);
         // Python writes text with the platform's line endings, so the page has them too and the files are identical.
         string page = Template("changes.html").ReplaceLineEndings()
             .Replace(Placeholder, compact.Replace("<", "\\u003c", StringComparison.Ordinal), StringComparison.Ordinal);
         List<(string Name, string Content)> outputs =
-            [("changes.json", comparison.ToJson()), ("changes.xml", comparison.JUnit()), ("changes.html", page)];
+            [("changes.json", json), ("changes.xml", comparison.JUnit()), ("changes.html", page)];
         if (sarif is not null) outputs.Add(("changes.sarif", Lines(Sarif.Write(comparison.SarifEntries(), sarif))));
         Publish(directory, outputs);
         return comparison;
@@ -276,6 +280,10 @@ public static class Reports
         return template;
     }
 
+    // stats.json, pool.json or comparison.json: canonical for v3 records (ADR 0080), else as Python indents it.
+    private static string Summary(string json, bool v3) =>
+        v3 ? json : Lines(PythonJson.Write(json, PythonJson.Layout.Indented));
+
     internal static string Indented(JsonElement element)
     {
         using var buffer = new MemoryStream();
@@ -285,18 +293,23 @@ public static class Reports
 
     /// <summary>
     /// finding-N.json as <c>run</c> reads it: indented when the file, with the platform's line ends, holds at most the
-    /// 64 KiB a definition may take, else compact (#62).
+    /// 64 KiB a definition may take, else compact (#62). A <see cref="Experiment.V3"/> finding is canonical (ADR 0080).
     /// </summary>
     /// <exception cref="ArgumentException">The finding takes more than 65,536 bytes even compact.</exception>
     internal static string Finding(Experiment plan, int number)
     {
         var definition = plan.Definition();
-        string indented = Indented(definition);
-        if (System.Text.Encoding.UTF8.GetByteCount(indented) <= Experiment.ByteLimit) return indented;
-        using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer, Exploration.FileOptions with { Indented = false }))
-            definition.WriteTo(writer);
-        string compact = System.Text.Encoding.UTF8.GetString(buffer.ToArray());
+        string compact;
+        if (plan.ApiVersion == Experiment.V3) compact = CanonicalJson.Write(definition.GetRawText());
+        else
+        {
+            string indented = Indented(definition);
+            if (System.Text.Encoding.UTF8.GetByteCount(indented) <= Experiment.ByteLimit) return indented;
+            using var buffer = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(buffer, Exploration.FileOptions with { Indented = false }))
+                definition.WriteTo(writer);
+            compact = System.Text.Encoding.UTF8.GetString(buffer.ToArray());
+        }
         int bytes = System.Text.Encoding.UTF8.GetByteCount(compact);
         if (bytes > Experiment.ByteLimit)
             throw new ArgumentException($"Finding {number} takes {bytes} bytes even compact, and run reads a definition "

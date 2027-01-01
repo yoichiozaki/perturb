@@ -66,6 +66,9 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
     /// the verdict. The perturb.* entries describe the SDK, not the system, and are never compared.</summary>
     public IReadOnlyList<ManifestChange> Manifest { get; init; } = [];
 
+    // Both searches have one definition, so one version.
+    internal Provenance Provenance { get; init; }
+
     /// <summary>0 passed, 1 violation, 3 incomplete, as the command lines exit.</summary>
     public int ExitCode => Verdict switch { "passed" => 0, "violation" => 1, _ => 3 };
 
@@ -254,6 +257,7 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
             repaired.AsReadOnly(), unresolved.AsReadOnly(), lost.AsReadOnly(), reasons.AsReadOnly())
         {
             Moved = moved.AsReadOnly(),
+            Provenance = new(after.Design.ApiVersion),
             Registered = Perturb.Registered.Change(Stated(before), Stated(after)),
             // The perturb.* entries describe the SDK, not the system under test.
             Manifest = [.. before.Manifest.Keys.Union(after.Manifest.Keys, StringComparer.Ordinal)
@@ -452,7 +456,8 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
         return seen;
     }
 
-    /// <summary>The <c>changes.json</c> document.</summary>
+    /// <summary>The <c>changes.json</c> document, in the canonical encoding for two <see cref="Experiment.V3"/> searches
+    /// (ADR 0080).</summary>
     public string ToJson()
     {
         using var buffer = new MemoryStream();
@@ -534,7 +539,8 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
             w.WriteEndArray();
             w.WriteEndObject();
         }
-        return Encoding.UTF8.GetString(buffer.ToArray());
+        string json = Encoding.UTF8.GetString(buffer.ToArray());
+        return Provenance.Canonical ? CanonicalJson.Write(json) : json;
     }
 
     private static void WriteFaults(Utf8JsonWriter w, IEnumerable<Fault> faults)

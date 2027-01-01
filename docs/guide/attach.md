@@ -1,5 +1,11 @@
 # Attach an existing agent
 
+TypeScript does not yet have this attach harness. Its
+`perturb-agents/tools` subpath can instrument registered tool definitions
+directly inside a `run` scenario; see the [TypeScript README](../../typescript/README.md#tool-definitions).
+`assertWiredTools` refuses unwired entries in the supplied map, but cannot
+detect a call made through an original definition outside that map.
+
 When the agent already exists, you do not write the scenario: the harness writes it from the production factory ([ADR 0037](../adr/0037-attach-an-existing-agent.md)). You give it three things:
 
 - `agent(environment, wiring)`: the factory that production uses, which builds the agent on the arm's fresh environment and builds the model client and tools through `wiring`;

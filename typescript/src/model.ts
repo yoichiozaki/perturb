@@ -1678,3 +1678,128 @@ export function pythonJson(value: unknown, layout: Layout = "spaced", depth = 0)
   const inner = "  ".repeat(depth + 1);
   return `${open}\n${inner}${parts.join(`${comma}\n${inner}`)}\n${"  ".repeat(depth)}${close}`;
 }
+
+/**
+ * The members of each object of a perturb.dev/v3alpha1 document, in the order
+ * the canonical form writes them (ADR 0080), each with the shape of its value
+ * or of its array's items. "map" is an object whose keys are data. apiVersion
+ * and the provenance manifest are not listed: they open and close a document.
+ */
+const SHAPES: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map(
+  Object.entries({
+    definition:
+      "name target hypothesis faults:rule checks:check facts:declaration trials seed max_calls deadline_ms " +
+      "profile:profile sampling tolerance confidence domains:map",
+    rule: "operation kind agent after invocation chance start end limit ms value domain until calls",
+    check:
+      "kind metric limit event prior reset then steps name reference operation role min max per grant consume " +
+      "revoke scope closed arm agent",
+    declaration: "role seal subject value revision actor unit source",
+    profile: "name case",
+    run: "name target variant results:row design:definition registered:registered verdict assurance:assurance",
+    row: "trial arm outcome issues metrics:map events:event facts:fact decisions:decision",
+    event: "seq kind name agent rule call stop exposure gather time",
+    fact: "role subject value revision actor unit source complete anchor call",
+    decision: "passed reason fact reference",
+    registered: "operations:map kinds:map",
+    assurance: "bound confidence evaluated failed required verdict reason",
+    exploration:
+      "name target variant depth budget control complete verdict candidates:candidate findings varied:varied " +
+      "boundary:boundary design:definition registered:registered",
+    candidate: "faults:exact verdict treatments:treatments exposures:exposure exposed issues evidence:row",
+    exact: "operation kind agent invocation domain start limit ms value until calls",
+    treatments: "passed failed missed",
+    exposure: "applied ineffective unknown",
+    varied: "after operation agent invocation trials",
+    boundary:
+      "baseline:row extended:extension calls:call alone eligible attempted passed violation incomplete " +
+      "ineffective exposed omitted:omitted",
+    extension: "after rows:row",
+    call: "after operation agent invocation ordinal capability committed concurrent offers phase",
+    omitted: "incompatible superset varied alone budget stopped size",
+    changes:
+      "name target before:side after:side verdict new:change persisting:change moved:moved masked:change " +
+      "unsearched:change fixed:change unresolved:change lost:lost reasons registered:registrations manifest:entry",
+    side: "variant depth budget control complete verdict candidates findings",
+    change: "finding faults:exact issues before after by",
+    moved: "finding faults:exact issues before after earlier:earlier",
+    earlier: "finding faults:exact",
+    lost: "faults:exact operation agent invocation trials",
+    registrations: "added:registered removed:registered",
+    entry: "entry before after",
+    statistics: "planned treated suppressed evaluated failed excluded distinct failure_rate wilson95",
+    pool: "runs seeds verdicts verdict statistics:statistics warnings assurance:assurance",
+    comparison:
+      "before:statistics after:statistics difference newcombe95 verdict method warnings paired:paired " +
+      "registered:registrations",
+    paired: "pairs both before_only after_only neither difference newcombe95 mcnemar_p verdict",
+    page: "before:run after:run comparison:comparison",
+  }).map(([shape, members]) => [
+    shape,
+    new Map(
+      members.split(" ").map((member): [string, string] => {
+        const [key = "", value = "object"] = member.split(":");
+        return [key, value];
+      }),
+    ),
+  ]),
+);
+
+/** The member that tells what a whole document is, the first that it has. */
+const ROOTS = [
+  ["hypothesis", "definition"],
+  ["results", "run"],
+  ["persisting", "changes"],
+  ["candidates", "exploration"],
+  ["planned", "statistics"],
+  ["seeds", "pool"],
+  ["paired", "comparison"],
+  ["comparison", "page"],
+] as const;
+
+/**
+ * @internal A perturb.dev/v3alpha1 document in its canonical form (ADR 0080):
+ * compact ASCII JSON whose objects follow SHAPES, whose maps and other objects
+ * are in the UTF-16 order of their keys and whose numbers are ECMAScript's.
+ */
+export function canonicalJson(document: unknown): string {
+  const root = isObject(document) ? ROOTS.find(([key]) => has(document, key))?.[1] : undefined;
+  return canonicalValue(document, root ?? "document");
+}
+
+function canonicalValue(value: unknown, shape: string): string {
+  if (value === null || typeof value === "boolean") return String(value);
+  if (typeof value === "string") return pythonString(value);
+  if (typeof value === "bigint") return value.toString();
+  if (typeof value === "number" || value instanceof Float || value instanceof JsonFloat) {
+    const x = typeof value === "number" ? value : value instanceof Float ? value.value : Number(value.lexeme);
+    if (!Number.isFinite(x)) throw new ValidationError("A report holds finite numbers only");
+    return String(x);
+  }
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalValue(item, shape)).join(",")}]`;
+  if (typeof value !== "object") throw new ValidationError("Expected a JSON value");
+  const members = value instanceof Map ? (value as ReadonlyMap<string, unknown>) : new Map(Object.entries(value));
+  const listed = SHAPES.get(shape);
+  const known = [...(listed?.keys() ?? [])].filter((key) => members.has(key));
+  let keys = [...known, ...[...members.keys()].filter((key) => !known.includes(key)).sort()];
+  const provenance = shape !== "map" && isObject(members.get("manifest"));
+  if (shape !== "map" && members.has("apiVersion")) {
+    keys = ["apiVersion", ...keys.filter((key) => key !== "apiVersion")];
+  }
+  if (provenance && shape !== "object") {
+    keys = [...keys.filter((key) => key !== "manifest"), "manifest"];
+  }
+  const written = keys.map((key) => {
+    const child = provenance && key === "manifest" ? "map" : (listed?.get(key) ?? "object");
+    return `${pythonString(key)}:${canonicalValue(members.get(key), child)}`;
+  });
+  return `{${written.join(",")}}`;
+}
+
+/**
+ * @internal A document of version, or derived from one: canonical for
+ * perturb.dev/v3alpha1, else as Python's json.dumps writes it.
+ */
+export function evidenceJson(version: string, document: unknown, layout: Layout): string {
+  return version === V3 ? canonicalJson(document) : pythonJson(document, layout);
+}

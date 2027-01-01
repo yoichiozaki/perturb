@@ -678,6 +678,22 @@ def test_a_finding_that_moves_to_another_invocation_is_reported(tmp_path):
     ]
     written = json.loads((tmp_path / "moved" / "changes.json").read_bytes())
     assert written["moved"] == change["moved"]
+    # The canonical bytes follow changes.schema.json's order of properties.
+    keys = list(written)
+    assert keys[keys.index("persisting") : keys.index("persisting") + 3] == [
+        "persisting",
+        "moved",
+        "masked",
+    ]
+    assert list(written["moved"][0]) == [
+        "finding",
+        "faults",
+        "issues",
+        "before",
+        "after",
+        "earlier",
+    ]
+    assert list(written["moved"][0]["earlier"]) == ["finding", "faults"]
     sarif = json.loads((tmp_path / "moved" / "changes.sarif").read_bytes())
     results = sarif["runs"][0]["results"]
     assert [(r["ruleId"], r["level"]) for r in results if r["ruleId"] == "moved"] == [

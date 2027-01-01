@@ -1731,6 +1731,24 @@
     ],
     "statistics": [
       "export declare function statistics(run: Run): Statistics;"
+    ],
+    "tools.Fixture": [
+      "export type Fixture = (label: string, args: unknown) => unknown;"
+    ],
+    "tools.InstrumentedTools": [
+      "export type InstrumentedTools<T extends Record<string, object>> = { [Name in keyof T]: InstrumentedDefinition<T[Name]>; };"
+    ],
+    "tools.Probe": [
+      "export type Probe = () => unknown;"
+    ],
+    "tools.ToolOptions": [
+      "export interface ToolOptions { readonly commits?: Readonly<Record<string, Probe>>; readonly fixtures?: Readonly<Record<string, Fixture>>; readonly agent?: string; }"
+    ],
+    "tools.assertWiredTools": [
+      "export declare function assertWiredTools<T extends Record<string, object>>(session: Session, definitions: T): Readonly<T>;"
+    ],
+    "tools.instrumentTools": [
+      "export declare function instrumentTools<T extends Record<string, object>>(session: Session, definitions: T, options?: ToolOptions): InstrumentedTools<T>;"
     ]
   }
 }
