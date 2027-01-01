@@ -128,6 +128,12 @@ if (options.Transport == "http")
     manifest["mcp.server"] = $"ModelContextProtocol.AspNetCore {Clients.Version(typeof(HttpMcpServerBuilderExtensions))}";
 }
 if (options.Commit is { } commit) manifest["commit"] = commit;
+foreach (string item in options.Manifest)
+{
+    int separator = item.IndexOf('=');
+    if (separator < 1 || !manifest.TryAdd(item[..separator], item[(separator + 1)..]))
+        throw new ArgumentException("Manifest entries need unique KEY=VALUE values and cannot replace host provenance.");
+}
 var result = await runner.RunAsync(experiment, options.Variant, manifest: manifest);
 Reports.Write(result, options.Out);
 if (options.Transcript is { } transcript)
@@ -144,13 +150,14 @@ Console.WriteLine(line.ToJsonString());
 return result.ExitCode;
 
 sealed record Arguments(string Experiment, string Variant, string Model, string Api, string Tools,
-    string Instrument, string Transport, bool Sessions, string Out, string? Transcript, string? Commit, bool Explore,
-    int Depth, int Budget)
+    string Instrument, string Transport, bool Sessions, string Out, string? Transcript, string? Commit,
+    IReadOnlyList<string> Manifest, bool Explore, int Depth, int Budget)
 {
     public static Arguments Parse(string[] args)
     {
         string? experiment = null, variant = null, model = "scripted", api = "chat", tools = "function",
             instrument = "client", transport = "memory", output = null, transcript = null, commit = null;
+        List<string> manifest = [];
         bool explore = false, sessions = false;
         int depth = 2, budget = 256;
         for (int i = 0; i < args.Length; i++)
@@ -167,6 +174,7 @@ sealed record Arguments(string Experiment, string Variant, string Model, string 
                 case "--out": output = args[++i]; break;
                 case "--transcript": transcript = args[++i]; break;
                 case "--commit": commit = args[++i]; break;
+                case "--manifest": manifest.Add(args[++i]); break;
                 case "--explore": explore = true; break;
                 case "--depth": depth = int.Parse(args[++i], System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--budget": budget = int.Parse(args[++i], System.Globalization.CultureInfo.InvariantCulture); break;
@@ -179,9 +187,9 @@ sealed record Arguments(string Experiment, string Variant, string Model, string 
             || (transport == "http" && tools != "mcp") || (instrument == "wire" && tools == "function")
             || (instrument == "wire" && tools == "mcp" && transport != "http") || (tools == "a2a" && instrument != "wire")
             || (sessions && transport != "http") || output is null)
-            throw new ArgumentException("Usage: RefundAgent <experiment.json> --variant broken|guarded|fixed [--model scripted|<deployment>] [--api chat|responses] [--tools function|mcp [--transport memory|http [--sessions]] [--instrument client|server|wire] | --tools a2a --instrument wire] --out <dir> [--transcript <file>] [--commit <sha>] [--explore [--depth N] [--budget N]]");
+            throw new ArgumentException("Usage: RefundAgent <experiment.json> --variant broken|guarded|fixed [--model scripted|<deployment>] [--api chat|responses] [--tools function|mcp [--transport memory|http [--sessions]] [--instrument client|server|wire] | --tools a2a --instrument wire] --out <dir> [--transcript <file>] [--commit <sha>] [--manifest KEY=VALUE] [--explore [--depth N] [--budget N]]");
         return new(experiment, variant, model, api, tools, instrument, transport, sessions, output, transcript, commit,
-            explore, depth, budget);
+            manifest, explore, depth, budget);
     }
 }
 

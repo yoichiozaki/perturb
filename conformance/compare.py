@@ -606,6 +606,492 @@ def verify_pools():
     )
 
 
+def verify_campaign_plan():
+    """A declared cohort is byte-identical across the three command lines."""
+    schema = json.loads(Path("spec/campaign.schema.json").read_bytes())
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(
+        schema,
+        registry=Registry().with_resource(
+            "experiment.schema.json", Resource.from_contents(PLAN)
+        ),
+    )
+    vectors = json.loads(Path("conformance/campaign.json").read_bytes())
+    for case in vectors["valid"]:
+        validator.validate(case["plan"])
+    for case in vectors["invalid"]:
+        # JSON Schema's uniqueItems compares whole cells, not projected identities.
+        if case["name"] != "same-identity-different-seed":
+            assert not validator.is_valid(case["plan"]), case["name"]
+    with TemporaryDirectory() as directory:
+        plans = []
+        for name, cli in THREE:
+            path = Path(directory) / f"{name}.json"
+            invoke(
+                cli,
+                "plan-campaign",
+                "experiments/outage/outage.json",
+                "--task",
+                "task",
+                "--task",
+                "task",
+                "--replicates",
+                "1",
+                "--system",
+                "system",
+                "--revision",
+                "v1",
+                "--dataset",
+                "dataset",
+                "--version",
+                "v1",
+                "--out",
+                path,
+                expected=2,
+            )
+            assert not path.exists()
+            invoke(
+                cli,
+                "plan-campaign",
+                "experiments/outage/outage.json",
+                "--task",
+                "task-b",
+                "--task",
+                "task-a",
+                "--replicates",
+                "2",
+                "--system",
+                "system",
+                "--revision",
+                "v1",
+                "--dataset",
+                "dataset",
+                "--version",
+                "v1",
+                "--out",
+                path,
+            )
+            plans.append(path.read_bytes())
+        assert plans[0] == plans[1] == plans[2], "Campaign plans differ by runtime"
+        plan = json.loads(plans[0])
+        validator.validate(plan)
+        assert plan["cells"] == [
+            {"task": task, "replicate": replicate, "seed": seed, "trial": trial}
+            for task, replicate, seed in (
+                ("task-b", 1, 1),
+                ("task-b", 2, 2),
+                ("task-a", 1, 3),
+                ("task-a", 2, 4),
+            )
+            for trial in range(1, 60)
+        ]
+    print("Campaign plans: byte-identical in the three CLIs")
+
+
+def verify_campaigns():
+    """The same synthetic receipts must give the same campaign decision."""
+    schemas = {
+        name: json.loads(Path(f"spec/{name}.schema.json").read_bytes())
+        for name in ("experiment", "run", "campaign", "campaign-result")
+    }
+    validator = Draft202012Validator(
+        schemas["campaign-result"],
+        registry=Registry().with_resources(
+            (f"{name}.schema.json", Resource.from_contents(schema))
+            for name, schema in schemas.items()
+        ),
+    )
+    definition = json.loads(Path("experiments/outage/outage.json").read_bytes())
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        records = {}
+        plans = {}
+        for trials in (20, 58, 59):
+            source = root / f"definition-{trials}.json"
+            source.write_text(
+                json.dumps({**definition, "trials": trials}), encoding="utf-8"
+            )
+            plan = root / f"plan-{trials}.json"
+            invoke(
+                PY,
+                "plan-campaign",
+                source,
+                "--task",
+                "task",
+                "--replicates",
+                "1",
+                "--system",
+                "system",
+                "--revision",
+                "v1",
+                "--dataset",
+                "dataset",
+                "--version",
+                "v1",
+                "--out",
+                plan,
+            )
+            plans[trials] = plan
+            for variant in ("fixed", "broken") if trials == 59 else ("fixed",):
+                output = root / f"run-{trials}-{variant}"
+                manifest = {
+                    "campaign": definition["name"],
+                    "task": "task",
+                    "replicate": "1",
+                    "system": "system",
+                    "revision": "v1",
+                    "dataset": "dataset@v1",
+                }
+                invoke(
+                    PY,
+                    "run",
+                    source,
+                    "--variant",
+                    variant,
+                    *(
+                        arg
+                        for key, value in manifest.items()
+                        for arg in ("--manifest", f"{key}={value}")
+                    ),
+                    "--out",
+                    output,
+                    expected=1 if variant == "broken" else 3 if trials < 59 else 0,
+                )
+                records[trials, variant] = output / "run.json"
+        clean = json.loads(records[59, "fixed"].read_bytes())
+        altered = {}
+        for field, value in (("task", "other"), ("revision", "other")):
+            doc = deepcopy(clean)
+            doc["manifest"][field] = value
+            altered[field] = root / f"wrong-{field}.json"
+            altered[field].write_text(json.dumps(doc), encoding="utf-8")
+        broken_drift = json.loads(records[59, "broken"].read_bytes())
+        broken_drift["manifest"]["revision"] = "other"
+        altered["broken_revision"] = root / "wrong-broken-revision.json"
+        altered["broken_revision"].write_text(
+            json.dumps(broken_drift), encoding="utf-8"
+        )
+        stop = root / "stop"
+        stop.touch()
+        interrupted = root / "interrupted"
+        invoke(
+            PY,
+            "run",
+            root / "definition-59.json",
+            "--variant",
+            "fixed",
+            *(
+                arg
+                for key, value in manifest.items()
+                for arg in ("--manifest", f"{key}={value}")
+            ),
+            "--stop-file",
+            stop,
+            "--out",
+            interrupted,
+            expected=3,
+        )
+        for name, plan_size, inputs, expected, reason in (
+            ("broken", 59, [records[59, "broken"]], 1, "failure"),
+            ("fixed", 59, [records[59, "fixed"]], 0, None),
+            ("58", 58, [records[58, "fixed"]], 3, "too_few"),
+            ("prefix", 59, [records[20, "fixed"]], 3, "absent"),
+            ("duplicate", 59, [records[59, "fixed"]] * 2, 3, "duplicated"),
+            ("task", 59, [altered["task"]], 3, "task"),
+            ("revision", 59, [altered["revision"]], 3, "revision"),
+            ("broken-revision", 59, [altered["broken_revision"]], 1, "revision"),
+            ("control", 59, [interrupted / "run.json"], 3, "control"),
+        ):
+            outputs = []
+            for language, cli in THREE:
+                output = root / f"campaign-{name}-{language}"
+                lines = invoke(
+                    cli,
+                    "verify-campaign",
+                    plans[plan_size],
+                    *inputs,
+                    "--out",
+                    output,
+                    expected=expected,
+                )
+                result = json.loads((output / "campaign.json").read_bytes())
+                validator.validate(result)
+                if name in ("revision", "broken-revision"):
+                    assert not any(cell["evaluated"] for cell in result["cells"])
+                    assert any(
+                        cell["outcome"]
+                        == ("Failed" if name == "broken-revision" else "Passed")
+                        for cell in result["cells"]
+                    )
+                assert (
+                    (reason in result["reasons"]) if reason else not result["reasons"]
+                )
+                if result["reasons"]:
+                    assert f"Reasons: {', '.join(result['reasons'])}" in lines
+                else:
+                    assert not any(line.startswith("Reasons: ") for line in lines)
+                outputs.append(result)
+            assert outputs[0] == outputs[1] == outputs[2], outputs
+        for language, cli in THREE:
+            for kind in ("revision", "broken-revision"):
+                output = root / f"compare-{kind}-{language}"
+                invoke(
+                    cli,
+                    "compare-campaign",
+                    root / "campaign-fixed-python/campaign.json",
+                    root / f"campaign-{kind}-python/campaign.json",
+                    "--out",
+                    output,
+                    expected=1 if kind == "broken-revision" else 3,
+                )
+                paired = json.loads((output / "comparison.json").read_bytes())["paired"]
+                assert paired["pairs"] == 0 and paired["verdict"] == "insufficient"
+        for language, cli in THREE:
+            for kind in ("plan", "record", "plan-copy", "record-copy"):
+                directory = root / f"collision-{language}-{kind}"
+                directory.mkdir()
+                existing = directory / "campaign.json"
+                existing.write_bytes(
+                    (
+                        plans[59] if kind.startswith("plan") else records[59, "fixed"]
+                    ).read_bytes()
+                )
+                previous = existing.read_bytes()
+                invoke(
+                    cli,
+                    "verify-campaign",
+                    existing if kind == "plan" else plans[59],
+                    existing if kind == "record" else records[59, "fixed"],
+                    "--out",
+                    directory,
+                    expected=2,
+                )
+                assert existing.read_bytes() == previous, (language, kind)
+        two_tasks = root / "two-tasks.json"
+        invoke(
+            PY,
+            "plan-campaign",
+            root / "definition-59.json",
+            "--task",
+            "task",
+            "--task",
+            "second",
+            "--replicates",
+            "1",
+            "--system",
+            "system",
+            "--revision",
+            "v1",
+            "--dataset",
+            "dataset",
+            "--version",
+            "v1",
+            "--out",
+            two_tasks,
+        )
+        for seed, expected in ((2, 0), (10001, 3)):
+            plan = json.loads(two_tasks.read_bytes())
+            for cell in plan["cells"]:
+                if cell["task"] == "second":
+                    cell["seed"] = seed
+            plan_path = root / f"plan-two-{seed}.json"
+            plan_path.write_text(json.dumps(plan), encoding="utf-8")
+            run = root / f"run-second-{seed}"
+            second = {**manifest, "task": "second"}
+            invoke(
+                PY,
+                "run",
+                root / "definition-59.json",
+                "--variant",
+                "fixed",
+                "--seed",
+                str(seed),
+                *(
+                    arg
+                    for key, value in second.items()
+                    for arg in ("--manifest", f"{key}={value}")
+                ),
+                "--out",
+                run,
+            )
+            outputs = []
+            for language, cli in THREE:
+                output = root / f"campaign-two-{seed}-{language}"
+                invoke(
+                    cli,
+                    "verify-campaign",
+                    plan_path,
+                    records[59, "fixed"],
+                    run / "run.json",
+                    "--out",
+                    output,
+                    expected=expected,
+                )
+                result = json.loads((output / "campaign.json").read_bytes())
+                validator.validate(result)
+                assert result["assurance"]["evaluated"] == 118
+                assert result["reasons"] == ([] if expected == 0 else ["repeated_seed"])
+                outputs.append(result)
+            assert outputs[0] == outputs[1] == outputs[2], outputs
+    print("Campaign verification: synthetic outage receipts agree in all three CLIs")
+
+
+def verify_campaign_comparison():
+    """Campaign comparisons bind task cells, not their campaign seeds."""
+    schema = json.loads(Path("spec/campaign-comparison.schema.json").read_bytes())
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema)
+    result_schema = json.loads(Path("spec/campaign-result.schema.json").read_bytes())
+    Draft202012Validator.check_schema(result_schema)
+    result_registry = Registry()
+    for schema_name in ("campaign.schema.json", "experiment.schema.json"):
+        result_registry = result_registry.with_resource(
+            schema_name,
+            Resource.from_contents(
+                json.loads((Path("spec") / schema_name).read_bytes())
+            ),
+        )
+    result_validator = Draft202012Validator(
+        result_schema,
+        registry=result_registry,
+    )
+    cells = [
+        ("retail", 1, 1),
+        ("retail", 1, 2),
+        ("business", 2, 1),
+        ("business", 2, 2),
+    ]
+
+    def result(seed_start, outcomes):
+        failures = sum(outcome == "Failed" for outcome in outcomes)
+        verdict = "violation" if failures else "passed"
+        return {
+            "apiVersion": "perturb.dev/campaign-result/v1alpha1",
+            "name": "paired-campaign",
+            "plan": "sha256:" + f"{seed_start:064x}",
+            "cells": [
+                {
+                    "task": task,
+                    "replicate": replicate,
+                    "seed": seed_start + index // 2,
+                    "trial": trial,
+                    "outcome": outcome,
+                    "evaluated": True,
+                }
+                for index, ((task, replicate, trial), outcome) in enumerate(
+                    zip(cells, outcomes, strict=True)
+                )
+            ],
+            "counts": {
+                "planned": len(cells),
+                "evaluated": len(cells),
+                "failed": failures,
+            },
+            "assurance": {
+                "bound": 9999,
+                "confidence": 5000,
+                "evaluated": len(cells),
+                "failed": failures,
+                "required": 1,
+                "verdict": verdict,
+                "reason": "failure" if failures else None,
+            },
+            "verdict": verdict,
+            "reasons": ["failure"] if failures else [],
+        }
+
+    before = result(10, ["Failed", "Passed", "Failed", "Passed"])
+    after = result(30, ["Passed", "Passed", "Passed", "Passed"])
+    result_validator.validate(before)
+    result_validator.validate(after)
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        before_path = root / "before.json"
+        after_path = root / "after.json"
+        before_path.write_text(json.dumps(before), encoding="utf-8")
+        after_path.write_text(json.dumps(after), encoding="utf-8")
+        documents, printed = [], []
+        for name, cli in THREE:
+            output = root / name
+            lines = invoke(
+                cli, "compare-campaign", before_path, after_path, "--out", output
+            )
+            value = json.loads((output / "comparison.json").read_bytes())
+            validator.validate(value)
+            documents.append(value)
+            printed.append(lines[:-1])
+        assert all(value == documents[0] for value in documents[1:]), documents
+        assert printed[0] == printed[1] == printed[2], printed
+        same_files(*(root / name for name, _ in THREE), names=("comparison.json",))
+        paired = documents[0]["paired"]
+        assert (
+            paired["pairs"],
+            paired["both"],
+            paired["before_only"],
+            paired["after_only"],
+            paired["neither"],
+            paired["difference"],
+            paired["mcnemar_p"],
+        ) == (4, 0, 2, 0, 2, -0.5, 0.5), paired
+
+        before_path.write_text(json.dumps(after), encoding="utf-8")
+        for name, cli in THREE:
+            output = root / f"equal-{name}"
+            invoke(cli, "compare-campaign", before_path, after_path, "--out", output)
+            text = (output / "comparison.json").read_text(encoding="utf-8")
+            assert re.search(r'"difference"\s*:\s*0\.0', text), (name, text)
+            assert re.search(r'"mcnemar_p"\s*:\s*1\.0', text), (name, text)
+        same_files(
+            *(root / f"equal-{name}" for name, _ in THREE), names=("comparison.json",)
+        )
+
+        for case, mutate in (
+            ("name", lambda doc: doc.update(name="1campaign")),
+            ("outcome", lambda doc: doc["cells"][0].update(outcome=["Passed"])),
+            ("reason", lambda doc: doc.update(reasons=[["attrition"]])),
+            ("evaluated", lambda doc: doc["cells"][0].update(evaluated="true")),
+            ("unsupported-reason", lambda doc: doc.update(reasons=["uniform"])),
+            ("no-tolerance", lambda doc: doc.update(reasons=["no_tolerance"])),
+        ):
+            malformed = deepcopy(after)
+            mutate(malformed)
+            assert not result_validator.is_valid(malformed), case
+            invalid = root / f"invalid-{case}.json"
+            invalid.write_text(json.dumps(malformed), encoding="utf-8")
+            for name, cli in THREE:
+                invoke(
+                    cli,
+                    "compare-campaign",
+                    before_path,
+                    invalid,
+                    "--out",
+                    root / f"invalid-{case}-{name}",
+                    expected=2,
+                )
+
+        mismatched = deepcopy(after)
+        mismatched["cells"][0]["task"] = "different"
+        invalid = root / "different-cells.json"
+        invalid.write_text(json.dumps(mismatched), encoding="utf-8")
+        assert result_validator.is_valid(mismatched)
+        for name, cli in THREE:
+            output = root / f"different-{name}"
+            invoke(
+                cli,
+                "compare-campaign",
+                before_path,
+                invalid,
+                "--out",
+                output,
+                expected=2,
+            )
+            assert not (output / "comparison.json").exists()
+    print(
+        "Campaign comparison: four cells paired by task/replicate/trial despite "
+        "different seeds; mismatched keys refused in all three CLIs"
+    )
+
+
 def verify_bounds():
     """The three CLIs state the same assurance for a bound and exit by its verdict."""
     live = Path("integrations/agents/results")
@@ -4155,6 +4641,9 @@ def main():
     verify_inflight()
     verify_mixed_statistics()
     verify_pools()
+    verify_campaign_plan()
+    verify_campaigns()
+    verify_campaign_comparison()
     verify_bounds()
     verify_explorations()
     verify_attempt_exploration()

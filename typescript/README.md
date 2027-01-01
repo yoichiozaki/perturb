@@ -721,6 +721,29 @@ A definition that declares `sampling` refuses them: its independent trials
 are judged by its own tolerance. Python's command line writes the same
 `comparison.json` and `pool.json` bytes.
 
+### Predeclared campaigns
+
+`pool` cannot tell that a run was omitted. To require a particular set of
+trials, write a plan **before** running an independent definition with a
+tolerance. Use aliases, not prompts, endpoint addresses or customer data.
+This example uses the synthetic outage simulator:
+
+```powershell
+node typescript/dist/src/cli.js plan-campaign experiments/outage/outage.json --task refund --replicates 1 --system local --revision r1 --dataset cases --version 1 --out out/plan.json
+node typescript/dist/src/cli.js run experiments/outage/outage.json --variant fixed --manifest campaign=model-outage-tolerance --manifest task=refund --manifest replicate=1 --manifest system=local --manifest revision=r1 --manifest dataset=cases@1 --out out/receipt
+node typescript/dist/src/cli.js verify-campaign out/plan.json out/receipt/run.json --out out/verified
+```
+
+The planner refuses to overwrite the plan. Verification refuses to replace a
+plan, receipt or byte-for-byte copy of either with `campaign.json`. Repeat
+`--task` to add tasks.
+For each task and replicate, use the seed in the plan (`run --seed N`) and
+the matching manifest entries. Supply all records to `verify-campaign` in
+any order. `campaign.json` lists outcomes in plan order, counts, assurance,
+verdict and reasons. When reasons are present, the command prints them in
+the same order after the assurance. Even 59 clean treatments cannot pass if a planned
+cell is missing, duplicated or bound to the wrong task.
+
 ### Distill a recorded failure
 
 ```powershell

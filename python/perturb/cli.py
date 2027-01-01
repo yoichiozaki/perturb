@@ -13,6 +13,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any, TypeVar
 
+from ._campaign import compare_campaign, plan_campaign, verify_campaign
 from .engine import Intervention, _assurance, _assurance_text, _required, phase_of, run
 from .exploration import Exploration, _exact, explore
 from .migration import TARGET, migrate
@@ -327,6 +328,16 @@ def main() -> int:
                 action=_OnceTrue,
                 help="also write report.sarif, SARIF 2.1.0 located at PATH",
             )
+    comparing_campaigns = commands.add_parser(
+        "compare-campaign",
+        allow_abbrev=False,
+        help="pair campaign results by task, replicate and trial",
+    )
+    comparing_campaigns.add_argument("before", type=Path, metavar="BEFORE")
+    comparing_campaigns.add_argument("path", type=Path, metavar="AFTER")
+    comparing_campaigns.add_argument(
+        "--out", action=_Once, type=Path, default=Path("perturb-campaign-comparison")
+    )
     pooling = commands.add_parser(
         "pool",
         allow_abbrev=False,
@@ -435,6 +446,31 @@ def main() -> int:
         action=_OnceTrue,
         help="also write changes.sarif, SARIF 2.1.0 located at PATH",
     )
+    planning = commands.add_parser(
+        "plan-campaign",
+        allow_abbrev=False,
+        help="declare the task cohort of an independent sampling gate",
+    )
+    planning.add_argument("path", type=Path, metavar="DEFINITION")
+    planning.add_argument("--task", action="append", required=True, metavar="ALIAS")
+    planning.add_argument(
+        "--replicates", action=_Once, type=_strict_int, required=True, metavar="N"
+    )
+    for option in ("--system", "--revision", "--dataset", "--version"):
+        planning.add_argument(option, action=_Once, required=True)
+    planning.add_argument(
+        "--out", action=_Once, type=Path, required=True, metavar="PLAN"
+    )
+    verifying = commands.add_parser(
+        "verify-campaign",
+        allow_abbrev=False,
+        help="check records against a predeclared task cohort",
+    )
+    verifying.add_argument("path", type=Path, metavar="PLAN")
+    verifying.add_argument("paths", nargs="+", type=Path, metavar="RECORD")
+    verifying.add_argument(
+        "--out", action=_Once, type=Path, required=True, metavar="FOLDER"
+    )
     distilling = commands.add_parser(
         "distill",
         allow_abbrev=False,
@@ -467,6 +503,33 @@ def main() -> int:
     try:
         if args.command == "semantic":
             return _semantic(args)
+        if args.command == "plan-campaign":
+            plan_campaign(
+                _definition(args.path)[0],
+                args.task,
+                args.replicates,
+                args.system,
+                args.revision,
+                args.dataset,
+                args.version,
+                args.out,
+            )
+            print(args.out)
+            return 0
+        if args.command == "verify-campaign":
+            gate, reasons = verify_campaign(args.path, args.paths, args.out)
+            print(_assurance_text(gate))
+            if reasons:
+                print("Reasons: " + ", ".join(reasons))
+            print(args.out / "campaign.json")
+            return EXIT[gate["verdict"]]
+        if args.command == "compare-campaign":
+            comparison_result, paired_verdict, after_verdict = compare_campaign(
+                args.before, args.path, args.out
+            )
+            print(f"{comparison_result['name']} campaign comparison {paired_verdict}")
+            print(args.out / "comparison.json")
+            return EXIT[after_verdict]
         if args.command == "distill":
             plan = distill(args.path, args.trial, model=args.model)
             definition = plan.definition()

@@ -190,7 +190,7 @@ public static class Reports
     /// Refuses <paramref name="directory"/> when it holds another command's evidence that writing
     /// <paramref name="output"/> there would mix with or remove. Each writer calls this first, and each command line
     /// calls it before it runs or reads anything, so a refused folder costs no work. <paramref name="output"/> is
-    /// <c>report</c>, <c>exploration</c>, <c>pool</c>, <c>comparison</c> or <c>semantic</c>, a perturb.dev/v2 run or
+    /// <c>report</c>, <c>exploration</c>, <c>pool</c>, <c>comparison</c>, <c>campaign</c> or <c>semantic</c>, a perturb.dev/v2 run or
     /// search, which refuses the other outputs and is refused by them in turn.
     /// </summary>
     /// <exception cref="ArgumentException">The directory holds such evidence, or the output is unknown.</exception>
@@ -199,6 +199,8 @@ public static class Reports
         ArgumentException.ThrowIfNullOrEmpty(directory);
         if (output is null || !Claims.TryGetValue(output, out var rules))
             throw new ArgumentException($"Unknown output {output}.", nameof(output));
+        if (output != "campaign" && Path.Exists(Path.Combine(directory, "campaign.json")))
+            throw new ArgumentException($"{directory} holds campaign.json; write the {output} to another folder.", nameof(directory));
         foreach (var (what, name, kind) in rules)
         {
             string path = Path.Combine(directory, name);
@@ -213,6 +215,13 @@ public static class Reports
     private static readonly Dictionary<string, (string What, string Name, string Kind)[]> Claims =
         new(StringComparer.Ordinal)
         {
+            ["campaign"] =
+            [
+                ("run.json", "run.json", "any"), ("explore.json", "explore.json", "any"),
+                ("pool.json", "pool.json", "any"), ("comparison.json", "comparison.json", "any"),
+                ("changes.json", "changes.json", "any"), ("changes.xml", "changes.xml", "any"),
+                ("changes.html", "changes.html", "any")
+            ],
             ["report"] = [("explore.json", "explore.json", "any"), ("a semantic run.json", "run.json", "v2")],
             ["exploration"] =
             [

@@ -807,7 +807,7 @@ class Search:
         if self.exploration is not None:
             report_exploration(self.exploration, path)
         else:
-            for evidence in ("run.json", "pool.json", "explore.json"):
+            for evidence in ("run.json", "pool.json", "explore.json", "campaign.json"):
                 if (path / evidence).exists():
                     raise ValueError(
                         f"{path} holds {evidence}; write the cases to another folder"

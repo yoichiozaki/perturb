@@ -2,14 +2,14 @@
 /**
  * The perturb command line of the TypeScript SDK: semantic, init, validate,
  * run, replay, report, compare, pool, explore, verify-search, compare-search
- * distill and migrate, with the output and exit codes of the Python and .NET
+ * and campaign commands, distill and migrate, with the output and exit codes of the Python and .NET
  * command lines (0 passed, 1 a check was violated, 2 invalid input, 3 evidence
  * incomplete).
  */
 
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { EOL } from "node:os";
-import { basename, dirname, join, parse as parsePath, sep } from "node:path";
+import { basename, dirname, join, parse as parsePath, resolve, sep } from "node:path";
 
 import { assurance, assuranceText, phaseOf, required, requireRunnable, run, type Intervention, type Run } from "./engine.js";
 import {
@@ -40,10 +40,12 @@ import {
   type Phase,
 } from "./model.js";
 import { DECIDED } from "./obligations.js";
-import { distill, readExploration, readRecord } from "./reader.js";
+import { distill, planCampaign, readCampaignResult, readExploration, readRecord, verifyCampaign } from "./reader.js";
 import {
   MAX_POOL,
+  campaignComparisonJson,
   claim,
+  claimCampaign,
   comparison,
   comparisonJson,
   explain,
@@ -52,6 +54,8 @@ import {
   pool,
   pythonJson,
   report,
+  reportCampaign,
+  reportCampaignComparison,
   reportExploration,
   reportPool,
   reportSearchComparison,
@@ -62,7 +66,7 @@ import {
 } from "./report.js";
 import { builtin, kinds } from "./targets.js";
 
-const USAGE = `usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,pool,explore,verify-search,compare-search,distill,migrate} ...
+const USAGE = `usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,compare-campaign,pool,explore,verify-search,compare-search,plan-campaign,verify-campaign,distill,migrate} ...
 
 Run Perturb experiments on the built-in simulations and read records. Options
 go before or after the paths, as --name value or --name=value; -h or --help
@@ -82,6 +86,8 @@ after any command prints this text, and --version prints the version.
                          write HTML, JUnit and statistics for a record
   compare BEFORE PATH [--out DIR] [--sarif]
                          compare two records of the same definition
+  compare-campaign BEFORE AFTER [--out DIR]
+                         pair predeclared campaign results by task, replicate and trial
   pool RECORD [RECORD ...] [--before RECORD [RECORD ...]] [--out DIR]
       [--bound BP] [--confidence BP]
                          pool records of one definition, optionally against a
@@ -98,6 +104,11 @@ after any command prints this text, and --version prints the version.
   compare-search BEFORE PATH [--out DIR] [--sarif]
                          compare the findings of two explorations of one
                          definition; exit 1 on a new finding
+  plan-campaign DEFINITION --task ALIAS [--task ALIAS ...] --replicates N
+      --system ID --revision REV --dataset ID --version VER --out PLAN
+                         predeclare the tasks, samples and failure rate gate
+  verify-campaign PLAN RECORD [RECORD ...] --out DIR
+                         verify all planned cells and write campaign.json
   distill PATH --trial N --out FILE [--model OP]
                          write an offline definition from a failed treatment in a run record
   migrate PATH [--check] [--out PATH]
@@ -119,10 +130,13 @@ const COMMANDS = [
   "replay",
   "report",
   "compare",
+  "compare-campaign",
   "pool",
   "explore",
   "verify-search",
   "compare-search",
+  "plan-campaign",
+  "verify-campaign",
   "distill",
   "migrate",
 ];
@@ -140,6 +154,12 @@ interface Options {
   readonly stopFile: string | null;
   readonly manifest: readonly string[];
   readonly alone: readonly string[];
+  readonly tasks: readonly string[];
+  readonly replicates: string | null;
+  readonly system: string | null;
+  readonly revision: string | null;
+  readonly dataset: string | null;
+  readonly version: string | null;
   readonly seed: string | null;
   readonly trial: string | null;
   readonly model: string;
@@ -166,7 +186,7 @@ function value(arg: string | undefined): boolean {
 }
 
 /** The integer options, which take an optional minus sign and ASCII digits only. */
-const INTEGERS = ["--seed", "--trial", "--depth", "--budget", "--bound", "--confidence"];
+const INTEGERS = ["--seed", "--trial", "--depth", "--budget", "--bound", "--confidence", "--replicates"];
 
 /** Space, tab, line feed, vertical tab, form feed and carriage return: what a blank --stop-file holds. */
 const BLANK = /^[ \t\n\v\f\r]*$/;
@@ -186,7 +206,10 @@ function parse(command: string, args: readonly string[]): Options {
     "verify-search": [],
     report: ["--out", "--sarif"],
     compare: ["--out", "--sarif"],
+    "compare-campaign": ["--out"],
     "compare-search": ["--out", "--sarif"],
+    "plan-campaign": ["--task", "--replicates", "--system", "--revision", "--dataset", "--version", "--out"],
+    "verify-campaign": ["--out"],
     pool: ["--before", "--out", "--bound", "--confidence"],
     run: ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out", "--sarif"],
     explore: ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],
@@ -200,6 +223,7 @@ function parse(command: string, args: readonly string[]): Options {
   const values = new Map<string, string>();
   const manifest: string[] = [];
   const alone: string[] = [];
+  const tasks: string[] = [];
   let before: string[] | null = null;
   // Options argparse does not know, with the place each had, for the message at the end.
   const unknown: [number, string][] = [];
@@ -264,8 +288,8 @@ function parse(command: string, args: readonly string[]): Options {
     if (name === "--stop-file" && BLANK.test(text)) {
       throw new UsageError("argument --stop-file: an empty path names no file");
     }
-    if (name === "--manifest" || name === "--alone") {
-      (name === "--manifest" ? manifest : alone).push(text);
+    if (name === "--manifest" || name === "--alone" || name === "--task") {
+      (name === "--manifest" ? manifest : name === "--alone" ? alone : tasks).push(text);
       continue;
     }
     if (values.has(name)) throw new UsageError(`option ${name} specified more than once`);
@@ -281,24 +305,32 @@ function parse(command: string, args: readonly string[]): Options {
     const all = [...unknown, ...extra].sort(([a], [b]) => a - b);
     if (all.length > 0) throw new UsageError(`unrecognized arguments: ${all.map(([, arg]) => arg).join(" ")}`);
   };
+  const required = (names: string[], count: number): void => {
+    const missing = names.slice(count);
+    if (command === "distill") missing.push(...["--trial", "--out"].filter((key) => !values.has(key)));
+    if (command === "plan-campaign" || command === "verify-campaign") {
+      missing.push(...known.filter((name) => name === "--task" ? tasks.length === 0 : !values.has(name)));
+    }
+    if (missing.length > 0) throw new UsageError(`the following arguments are required: ${missing.join(", ")}`);
+  };
   let positional: string[];
-  if (command === "pool") {
+  if (command === "pool" || command === "verify-campaign") {
     // The records are the first run of positional arguments, which a `--` and everything
     // after it join; argparse leaves a later run unrecognized, its `--` included.
     const [first, ...extra] = groups;
     const records = first === undefined ? [] : strip(first);
-    if (records.length === 0) throw new UsageError("the following arguments are required: RECORD");
+    if (command === "verify-campaign" && records.length === 1 && extra.length > 0) {
+      records.push(...strip(extra.shift()!));
+    }
+    required(command === "pool" ? ["RECORD"] : ["PLAN", "RECORD"], records.length);
     left(extra.flat());
     positional = records.map(([, arg]) => arg);
   } else {
     const names =
-      command === "init" ? [] : command === "compare" || command === "compare-search" ? ["before", "path"] : ["path"];
+      command === "init" ? []       : command === "compare" || command === "compare-search" || command === "compare-campaign" ? ["before", "path"]
+        : command === "plan-campaign" ? ["DEFINITION"] : ["path"];
     const all = groups.flatMap(strip);
-    const missing = names.slice(all.length);
-    if (command === "distill") missing.push(...["--trial", "--out"].filter((key) => !values.has(key)));
-    if (missing.length > 0) {
-      throw new UsageError(`the following arguments are required: ${missing.join(", ")}`);
-    }
+    required(names, all.length);
     left(all.slice(names.length));
     positional = all.map(([, arg]) => arg);
   }
@@ -313,6 +345,12 @@ function parse(command: string, args: readonly string[]): Options {
     stopFile: values.get("--stop-file") ?? null,
     manifest,
     alone,
+    tasks,
+    replicates: values.get("--replicates") ?? null,
+    system: values.get("--system") ?? null,
+    revision: values.get("--revision") ?? null,
+    dataset: values.get("--dataset") ?? null,
+    version: values.get("--version") ?? null,
     seed: values.get("--seed") ?? null,
     trial: values.get("--trial") ?? null,
     model: values.get("--model") ?? "model",
@@ -747,6 +785,60 @@ async function main(argv: readonly string[]): Promise<number> {
       writeFileSync(path, readFileSync(new URL("./refund.json", import.meta.url)), { flag: "wx" });
       print(`Created ${path}`);
       return 0;
+    }
+    if (command === "plan-campaign") {
+      const [design] = definition(args.path);
+      const plan = planCampaign(
+        design, args.tasks, Number(args.replicates),
+        { id: args.system!, revision: args.revision! },
+        { id: args.dataset!, version: args.version! },
+      );
+      const out = args.out!;
+      mkdirSync(dirname(out), { recursive: true });
+      writeFileSync(out, JSON.stringify(plan), { flag: "wx" });
+      print(pathlib(out));
+      return 0;
+    }
+    if (command === "verify-campaign") {
+      const out = args.out!;
+      claimCampaign(out, args.positional);
+      const result = verifyCampaign(args.positional[0]!, args.positional.slice(1));
+      reportCampaign(out, result, args.positional);
+      print(assuranceText(result.assurance));
+      if (result.reasons.length > 0) print(`Reasons: ${result.reasons.join(", ")}`);
+      print(child(out, "campaign.json"));
+      return exitCode(result);
+    }
+    if (command === "compare-campaign") {
+      const out = args.out ?? "perturb-campaign-comparison";
+      claim(out, "comparison");
+      const output = join(out, "comparison.json");
+      if (resolve(output) === resolve(args.positional[0]!) || resolve(output) === resolve(args.path)) {
+        throw new ValidationError("comparison.json would replace a campaign input");
+      }
+      const before = readCampaignResult(
+        decode(utf8(boundedRead(args.positional[0]!, 16 * 1024 * 1024, "Campaign result"))),
+      );
+      const after = readCampaignResult(decode(utf8(boundedRead(args.path, 16 * 1024 * 1024, "Campaign result"))));
+      if (before.name !== after.name) throw new ValidationError("Compare campaign results with the same name");
+      if (before.keys.size !== after.keys.size || [...before.keys].some((key) => !after.keys.has(key))) {
+        throw new ValidationError("Campaign results must contain the same task, replicate and trial cells");
+      }
+      const text = campaignComparisonJson(
+        before.name,
+        before.plan,
+        before.verdict,
+        after.plan,
+        after.verdict,
+        before.outcomes,
+        after.outcomes,
+        before.outcomes.size < before.planned || after.outcomes.size < after.planned,
+      );
+      reportCampaignComparison(out, text);
+      const paired = (JSON.parse(text) as { paired: { verdict: string } }).paired;
+      print(`${before.name} campaign comparison ${paired.verdict}`);
+      print(output);
+      return after.verdict === "passed" ? 0 : after.verdict === "violation" ? 1 : 3;
     }
     if (command === "distill") {
       const plan = distill(args.path, Number(args.trial), args.model);

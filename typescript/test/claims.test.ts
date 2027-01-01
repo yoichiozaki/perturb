@@ -100,6 +100,9 @@ describe("a command claims its folder before it runs or reads anything", () => {
     ["run.json", V1, ["explore", "{missing}"], "holds run.json; write the exploration"],
     ["explore.json", V2, ["explore", "{missing}"], "holds a semantic explore.json; write the exploration"],
     ["run.json", V1, ["pool", "{missing}"], "holds a run record; write the pool"],
+    ["campaign.json", "{}", ["pool", "{missing}"], "holds campaign.json; write the pool"],
+    ["run.json", V1, ["verify-campaign", "{missing}", "{missing}"], "holds run.json; write the campaign"],
+    ["changes.xml", "", ["verify-campaign", "{missing}", "{missing}"], "holds changes.xml; write the campaign"],
     ["pool.json", "{}", ["compare-search", "{missing}", "{missing}"], "holds pool.json; write the comparison"],
     ["run.json", V1, ["semantic", "run", "{missing}"], "holds run.json of another command; write the semantic result"],
     [

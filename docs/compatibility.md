@@ -42,6 +42,16 @@ whether another request follows.
 
 The wire format has its own version, separate from the package version:
 
+Campaign plans and results are opt-in `perturb.dev/campaign/v1alpha1` and
+`perturb.dev/campaign-result/v1alpha1` documents
+([ADR 0078](adr/0078-predeclared-campaigns.md)). They do not change existing
+definitions, run records, pooling or seed-based comparisons. A historical
+record can be used in a campaign only when its v3 host manifest contains the
+declared campaign and cell identities; missing work is not inferred or dropped.
+The output-folder claim accepts `campaign` and refuses to mix `campaign.json`
+with other commands' evidence. Other writers likewise refuse a campaign folder.
+Python's `reporting.Output` and TypeScript's `Output` gain the `campaign` value.
+
 | Contract | Packages that write it | Readers |
 |---|---|---|
 | `perturb.dev/v1alpha1` | 0.1.0 | 0.1.0 and 1.x |

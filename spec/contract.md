@@ -563,6 +563,32 @@ turn; a further scripted turn must exist. Otherwise the arm records
 every scripted turn. Readers recompute divergence from the events and refuse
 an inconsistent outcome or issue.
 
+## Predeclared campaigns
+
+A campaign declares the work and the rate criterion before its records are read ([ADR 0078](../docs/adr/0078-predeclared-campaigns.md)). A `perturb.dev/campaign/v1alpha1` plan has the closed shape in [campaign.schema.json](campaign.schema.json). Its `name` is a label; system, revision, dataset, version and task identifiers are aliases, not payloads. Dataset `id` and `version` are each 1..63 characters, so their `id@version` manifest value is at most 127 characters. Its ordered `cells` have unique `(task, replicate, trial)` identities and each declares a seed. It declares independent sampling, fixed stopping, no exclusions, a tolerance and a confidence. The `definition` is the full SHA-256 digest of the redacted canonical definition with the root `seed` and `trials` removed: recursively sort object keys, encode compact JSON as UTF-8, and prefix the lowercase hex digest with `sha256:`.
+
+`plan-campaign` expands distinct task arguments in their given order, then replicates, then trials. Each successive task/replicate group uses the definition's seed plus its zero-based group index. It refuses an overflow or an invalid plan before writing. Its UTF-8 JSON has the property order in the schema and no trailing newline.
+
+`verify-campaign` reads a plan and v3 run records. Each record's host manifest states `campaign`, `task`, `replicate`, `system`, `revision` and `dataset` (the last as `id@version`). Its redacted design must hash to the declared definition. Treatments bind to the plan by task, replicate, seed and trial; a seed is not a task identity. A failed arm is a violation. Missing or duplicate cells, mismatched identities or design, a control that did not pass, missing exposure, and excluded arms are explicit non-passes. Invalid plans or records exit 2 without a result; an output path that identifies an input, or already contains a byte-identical copy of one, is also refused. The ordered reasons and per-cell outcomes and `evaluated` flags are written to [campaign.json](campaign-result.schema.json), together with the digest of the recursively key-sorted compact plan, counts and the existing assurance calculation. A complete, clean campaign passes only when that assurance passes; a non-failure that cannot pass exits 3.
+
+`compare-campaign BEFORE/campaign.json AFTER/campaign.json --out DIR` requires
+the same campaign name and complete `(task, replicate, trial)` key set on both
+sides. It refuses a different key set with exit 2. The seed is not part of the
+pairing key: seeds and plan digests identify provenance, while task, replicate
+and trial identify comparable work. Only evaluable `Passed` and `Failed` cells
+contribute to the paired Newcombe interval and exact McNemar test; attrition
+makes an apparent improvement insufficient. Its `comparison.json` has the
+closed shape in [campaign-comparison.schema.json](campaign-comparison.schema.json).
+This does not change `pool` or its historical seed-based pairing.
+
+`integrations/agents/live.py --campaign PLAN` resolves the committed
+agent-refund definition by name and digest, then runs only the plan's complete
+task/replicate/seed groups. Every v3 record includes `campaign`, `task`,
+`replicate`, `system`, `revision` and `dataset` in its manifest. `--model
+scripted:chat` or `--model scripted:responses` runs the same host offline and
+does not require an endpoint. The live table generator remains a renderer;
+campaign completeness is decided only by `verify-campaign`.
+
 ## Versions and migration
 
 Readers accept `perturb.dev/v1` and `perturb.dev/v1alpha1`, and the unreleased `perturb.dev/v3alpha1` ([attempt evidence](#attempt-evidence-v3alpha1)).

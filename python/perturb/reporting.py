@@ -11,7 +11,7 @@ from fractions import Fraction
 from importlib.resources import files
 from math import comb, sqrt
 from pathlib import Path
-from typing import Literal, NotRequired, TypedDict, cast
+from typing import Literal, NotRequired, TypedDict, TypeVar, cast
 from urllib.parse import quote
 from xml.etree import ElementTree as ET
 
@@ -2162,7 +2162,19 @@ def _paired(
                     table[(seed, k, row.trial)] = row.outcome == "Failed"
         return table
 
-    b, a = keyed(before), keyed(after)
+    return _paired_tables(keyed(before), keyed(after), method, attrition)
+
+
+_PairKey = TypeVar("_PairKey")
+
+
+def _paired_tables(
+    b: dict[_PairKey, bool],
+    a: dict[_PairKey, bool],
+    method: str | None,
+    attrition: bool = False,
+) -> dict[str, object]:
+    """Apply the paired arithmetic to already keyed treatment outcomes."""
     common = [k for k in b if k in a]
     both = sum(b[k] and a[k] for k in common)
     before_only = sum(b[k] and not a[k] for k in common)
@@ -3546,7 +3558,7 @@ def _publish(
         raise
 
 
-Output = Literal["report", "exploration", "pool", "comparison", "semantic"]
+Output = Literal["report", "exploration", "pool", "comparison", "semantic", "campaign"]
 
 # The largest perturb.dev/v2 run.json and explore.json a semantic command writes.
 _SEMANTIC_LIMITS = {
@@ -3582,11 +3594,15 @@ def claim(directory: Path, output: Output) -> None:
     writing ``output`` there would mix with or remove. Each writer calls this
     first, and each command line calls it before it runs or reads anything, so
     a refused folder costs no work. ``output`` is ``"report"``,
-    ``"exploration"``, ``"pool"``, ``"comparison"`` or ``"semantic"``, a
+    ``"exploration"``, ``"pool"``, ``"comparison"``, ``"campaign"`` or ``"semantic"``, a
     perturb.dev/v2 run or search, which refuses the other outputs and is
     refused by them in turn."""
     if output not in _CLAIMS:
         raise ValueError(f"Unknown output {output!r}")
+    if output != "campaign" and (directory / "campaign.json").exists():
+        raise ValueError(
+            f"{directory} holds campaign.json; write the {output} to another folder"
+        )
     for what, name, kind in _CLAIMS[output]:
         path = directory / name
         if path.exists() and (kind == "any" or (kind == "v2") == _is_semantic(path)):
@@ -3599,6 +3615,15 @@ def claim(directory: Path, output: Output) -> None:
 # What each output refuses: a file of any kind, only a perturb.dev/v2 one, or
 # only one of another command.
 _CLAIMS: dict[str, tuple[tuple[str, str, Literal["any", "v2", "other"]], ...]] = {
+    "campaign": (
+        ("run.json", "run.json", "any"),
+        ("explore.json", "explore.json", "any"),
+        ("pool.json", "pool.json", "any"),
+        ("comparison.json", "comparison.json", "any"),
+        ("changes.json", "changes.json", "any"),
+        ("changes.xml", "changes.xml", "any"),
+        ("changes.html", "changes.html", "any"),
+    ),
     "report": (
         ("explore.json", "explore.json", "any"),
         ("a semantic run.json", "run.json", "v2"),

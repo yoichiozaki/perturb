@@ -359,7 +359,7 @@ public sealed class Search
         if (Exploration is { } e) Reports.WriteExploration(e, directory);
         else
         {
-            foreach (var evidence in new[] { "run.json", "pool.json", "explore.json" })
+            foreach (var evidence in new[] { "run.json", "pool.json", "explore.json", "campaign.json" })
                 if (File.Exists(Path.Combine(directory, evidence)))
                     throw new ArgumentException($"{directory} holds {evidence}; write the cases to another folder.",
                         nameof(directory));
