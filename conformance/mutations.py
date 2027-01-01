@@ -10751,7 +10751,7 @@ HARNESS_TYPESCRIPT = [
     (
         "tools.ts",
         "const { part } = executor(name, definition);",
-        "const part = null as string | null;",
+        'const { part } = { ...executor(name, definition), part: null as Executor["part"] };',
     ),
     (
         "tools.ts",
