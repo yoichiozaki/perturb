@@ -127,6 +127,7 @@ it.
 | `new Port(session)`, `port.call(name, action, { offers })` | `Port(session)`, `port.call(name, action, offers=...)` | `new Port(trial)`, `port.CallAsync(name, action, offers: ...)` |
 | `session.instrument(name, fn)` | `@session.instrument(name)` | `trial.CallAsync` around the call |
 | `instrumentTools(session, definitions, { commits, fixtures })` from `perturb-agents/tools` | `perturb.adapters.tools.instrument` | `trial.Instrument` |
+| `new ScriptedModel(script, { model })` and its `fetch` from `perturb-agents/scripted` | `perturb.adapters.scripted.ScriptedModel(script, model=...)` | `new Perturb.Adapters.ScriptedModel(script, model)` |
 | `faultFetch(session, fetch, { operation, agent, errorNote, proposal })` from `perturb-agents/fetch` | `FaultTransport(session, inner, operation=..., agent=..., error_note=..., proposal=...)` | `new FaultHttpHandler(trial, inner, operation, agent, errorNote) { Proposal = ... }` |
 | `new ProposalSwap(tape, { function, subjectField, amountField, requested, substitute, amount })` and `PROPOSAL_INTERVENTIONS` from `perturb-agents/fetch` | `ProposalSwap(tape, function=..., subject_field=..., amount_field=..., requested=..., substitute=..., amount=...)` and `PROPOSAL_INTERVENTIONS` | `new ProposalSwap(tape, function, subjectField, amountField, requested, substitute, amount)` |
 | `wireFetch(session, fetch, { commits, fixtures, agent })` from `perturb-agents/mcp` | `perturb.adapters.mcp.WireTransport(session, inner, commits=..., fixtures=..., agent=...)` | `new McpWireHandler(trial, inner, commits, fixtures, agent)` |
@@ -379,6 +380,34 @@ The host must supply the entire map and actually use the checked snapshot.
 TypeScript's attach harness and automatic discovery are not available yet:
 calls through other objects, alternative entry points or captured originals
 are invisible to this adapter.
+
+### A scripted model
+
+`perturb-agents/scripted` is the port of the Python and C# `ScriptedModel`
+([ADR 0084](../docs/adr/0084-typescript-scripted-model.md)). Its `fetch`
+answers Chat Completions and Responses requests offline from a script. Pass
+it to the real SDK, whose parsing, retries and errors then run as with a live
+model, or wrap it in `faultFetch`:
+
+```ts
+import OpenAI from "openai";
+import { ScriptedModel, type Turn } from "perturb-agents/scripted";
+
+const model = new ScriptedModel((turn: Turn) =>
+  turn.called("lookup") === 0
+    ? { name: "lookup", arguments: { order: "o-1" } }
+    : `Order o-1 is ${turn.last?.[1]}.`,
+);
+const client = new OpenAI({ apiKey: "scripted", baseURL: "https://scripted.invalid/v1", fetch: model.fetch });
+```
+
+The script gets a `Turn` with the instructions, the user's prompt, each tool
+result so far as `[name, text]` and the names of the offered tools. It returns
+a `ToolCall`, a non-empty array of them, or the final answer as a string.
+Other paths get 404, and `tool_choice: "none"` turns a call into an empty
+answer. The model does not stream. The three runtimes answer the shared
+vectors of [`conformance/scripted-model.json`](../conformance/scripted-model.json)
+alike.
 
 ## Model faults over fetch
 

@@ -1720,6 +1720,24 @@
     "runSemantic": [
       "export declare function runSemantic(plan: SemanticPlan, options?: SemanticOptions): Promise<SemanticRun>;"
     ],
+    "scripted.Script": [
+      "export type Script = (turn: Turn) => Step;"
+    ],
+    "scripted.ScriptedModel": [
+      "export declare class ScriptedModel { #private; constructor(script: Script, options?: ScriptedModelOptions); get requests(): number; readonly fetch: (input: string | URL | Request, init?: RequestInit) => Promise<Response>; }"
+    ],
+    "scripted.ScriptedModelOptions": [
+      "export interface ScriptedModelOptions { readonly model?: string; }"
+    ],
+    "scripted.Step": [
+      "export type Step = ToolCall | readonly ToolCall[] | string;"
+    ],
+    "scripted.ToolCall": [
+      "export interface ToolCall { readonly name: string; readonly arguments?: Readonly<Record<string, unknown>>; }"
+    ],
+    "scripted.Turn": [
+      "export declare class Turn { readonly instructions: string; readonly prompt: string; readonly results: readonly (readonly [string, string])[]; readonly tools: readonly string[]; constructor(instructions: string, prompt: string, results: readonly (readonly [string, string])[], tools: readonly string[]); called(tool: string): number; get last(): readonly [string, string] | null; }"
+    ],
     "searchLines": [
       "export declare function searchLines(change: SearchComparison): string[];"
     ],

@@ -2344,6 +2344,31 @@ Remaining for #89:
 - shared cross-runtime vectors;
 - the scripted model, the Node.js host, the harness API and the TypeScript reference application.
 
+### A TypeScript scripted model (#89, slice 2)
+
+Decision ([ADR 0084](adr/0084-typescript-scripted-model.md)): the preview subpath `perturb-agents/scripted` exports `ScriptedModel`, a port of the Python and C# models. Its `fetch` answers Chat Completions and Responses requests offline from a script, and it imports neither an SDK nor the engine. No vectors had held the two existing models to each other. [`conformance/scripted-model.json`](../conformance/scripted-model.json) now holds six cases, written once from Python's model:
+- a chat tool loop with two calls in one answer;
+- a result whose call the history lacks, and a string that is not JSON;
+- a Responses loop through `previous_response_id` that ends with `tool_choice: "none"`;
+- messages in the Responses input;
+- an unknown route (404);
+- a refused step.
+
+The Python, C# and TypeScript suites read every case, with the call arguments compared as JSON values because Python spaces them as `json.dumps` does. The three runtimes answered all six alike; no difference needed a decision.
+
+Measured on the workstation:
+- C# `ScriptedModelTests` pass 6 of 6. Their negative control changes one call id in the vectors to `call_7`, and then exactly that case fails.
+- Python `test_adapters.py -k scripted_model` passes 7 tests.
+- TypeScript `scripted.test.ts` passes 16, including the real OpenAI SDK, both models of the OpenAI Agents SDK and `faultFetch` over the model.
+- `typescript_contract()` passes with three new negative controls: `scripted` importing `openai`, importing the engine, and `index` importing `scripted`.
+- The README's example ran against the OpenAI SDK and printed `call_1 lookup {"order":"o-1"}` and `Order o-1 is shipped. 2`.
+
+Remaining for #89:
+- the recorded model in TypeScript, after pull request #108;
+- constructed OpenAI Agents tools;
+- detection of calls made outside the adapter;
+- the Node.js host, the harness API and the TypeScript reference application.
+
 ## Resume here
 
 1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md), [1.15](reviews/1.15.0.md) and [1.16](reviews/1.16.0.md), the [adoption review log](reviews/adoption.md), the [TypeScript review log](reviews/typescript.md), the [2.0 roadmap review](reviews/2.0.0-roadmap.md) and the [second 2.0 review](reviews/2.0.0-review.md).

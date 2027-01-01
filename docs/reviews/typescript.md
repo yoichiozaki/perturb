@@ -632,3 +632,38 @@ python conformance/mutations.py --part typescript
 ```
 
 **Next acceptance test.** A Node.js agent host in `integrations/agents` that runs the reference experiments through `perturb-agents/fetch` against the scripted model: the broken variant fails, the fixed one passes, and its records equal the Python and .NET hosts'.
+
+## Slice 8: the scripted model (#89, slice 2)
+
+**Decisions.**
+- `src/scripted.ts` ports the Python and C# `ScriptedModel` as a `fetch` ([ADR 0084](../adr/0084-typescript-scripted-model.md)), exported as the subpath `perturb-agents/scripted`. It imports nothing, neither an SDK nor the engine, and `conformance/fitness.py` now enforces that.
+- No vectors held the Python and C# models to each other. `conformance/scripted-model.json` holds six cases written once from Python's model, and the three suites read every case. Call arguments are compared as JSON values: Python writes `json.dumps` spacing, while C# and TypeScript write compact JSON, and an SDK parses both alike.
+- A refused step throws the runtime's usual error: `TypeError` in Python and TypeScript, `InvalidOperationException` in C#. TypeScript also refuses a non-function script, a body that is not a JSON object and an aborted signal.
+- The model does not stream, as in Python and C#. The recorded model of pull request #108 follows once that lands.
+
+**Real SDK paths and fixtures that ran.** The TypeScript suite drives the model with the OpenAI SDK for Node.js (Chat Completions, and Responses with `previous_response_id`), with `OpenAIChatCompletionsModel` and `OpenAIResponsesModel` of the OpenAI Agents SDK through a tool loop, and under `faultFetch` with `rate_limit`. C# posts the vectors through `HttpClient` and Python through an `httpx2` request. No live model ran.
+
+**Measured.** On the i7-12700K workstation, Node.js 22.23.2:
+- `scripted.test.ts` has 16 tests;
+- C# `ScriptedModelTests` pass 6 of 6;
+- Python `test_adapters.py -k scripted_model` passes 7.
+
+**Findings.** The three runtimes answered all six cases alike; no behaviour had to change.
+
+**Negative controls.**
+- Changing one call id in the vectors fails exactly that case in C#.
+- Eight TypeScript mutation controls, each caught by `scripted.test.js`, break one rule each: call id numbering, `tool_choice: "none"`, the stored conversation, the JSON-string result, the empty call list, the 404 status, the aborted signal and the Responses tool filter. One did not compile at first, because an unread `parsed` lost its narrowing. It was reworded and is caught.
+- `fitness.py` refuses `scripted` importing `openai` or the engine, and `index` importing `scripted`.
+
+**Open risks.** A behaviour that no case covers can still differ between the runtimes. New cases should come from a behaviour that a host relies on.
+
+**Commands.**
+
+```powershell
+npm run --prefix typescript build
+node --test typescript/dist/test/scripted.test.js
+dotnet test dotnet/Perturb.Tests -c Release --filter "FullyQualifiedName~ScriptedModelTests"
+python -m pytest -q integrations/agents/test_adapters.py -k scripted_model
+```
+
+**Next acceptance test.** A Node.js agent host in `integrations/agents` that runs the reference experiments through `perturb-agents/fetch` against this scripted model: the broken variant fails, the fixed one passes, and its records equal the Python and .NET hosts'.

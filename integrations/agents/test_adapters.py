@@ -4190,3 +4190,71 @@ def test_harness_scripted_model_reads_a_json_string_result_as_the_string():
         )
         asyncio.run(ScriptedModel(script).handle_async_request(request))
         assert seen.pop() == (("t", text),)
+
+
+SCRIPTED_VECTORS = json.loads(
+    (ROOT / "conformance" / "scripted-model.json").read_bytes()
+)["cases"]
+
+
+def _parsed_arguments(node: Any) -> Any:
+    """The node with each call's arguments parsed: the runtimes may space their JSON differently."""
+    if isinstance(node, dict):
+        return {
+            k: json.loads(v)
+            if k == "arguments" and isinstance(v, str)
+            else _parsed_arguments(v)
+            for k, v in node.items()
+        }
+    if isinstance(node, list):
+        return [_parsed_arguments(v) for v in node]
+    return node
+
+
+@pytest.mark.parametrize(
+    "vector", SCRIPTED_VECTORS, ids=[v["name"] for v in SCRIPTED_VECTORS]
+)
+def test_harness_scripted_model_answers_the_shared_vectors(
+    vector: dict[str, Any],
+) -> None:
+    steps = [e["step"] for e in vector["exchanges"] if "step" in e]
+    turns: list[Turn] = []
+
+    def script(turn: Turn) -> str | list[ToolCall]:
+        turns.append(turn)
+        step = steps[len(turns) - 1]
+        if "answer" in step:
+            return str(step["answer"])
+        return [ToolCall(c["name"], c.get("arguments", {})) for c in step["call"]]
+
+    async def exchange_all() -> None:
+        model = ScriptedModel(script)
+        for exchange in vector["exchanges"]:
+            seen = len(turns)
+            request = httpx2.Request(
+                "POST",
+                "https://scripted.invalid" + exchange["path"],
+                json=exchange["body"],
+            )
+            if exchange.get("refused"):
+                with pytest.raises(TypeError):
+                    await model.handle_async_request(request)
+                continue
+            response = await model.handle_async_request(request)
+            assert response.status_code == exchange["status"]
+            answer = json.loads(response.content)
+            assert _parsed_arguments(answer) == _parsed_arguments(exchange["answer"])
+            if "turn" not in exchange:
+                assert len(turns) == seen
+                continue
+            assert len(turns) == seen + 1
+            turn = turns[-1]
+            assert {
+                "instructions": turn.instructions,
+                "prompt": turn.prompt,
+                "results": [list(r) for r in turn.results],
+                "tools": list(turn.tools),
+            } == exchange["turn"]
+        assert model.requests == len(vector["exchanges"])
+
+    asyncio.run(exchange_all())

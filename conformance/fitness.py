@@ -421,6 +421,10 @@ TS_LAYERS = {
     "mcp": {"model", "engine", "wire"},
     "a2a": {"model", "engine", "wire"},
     "tools": {"model", "engine"},
+    # The scripted model (ADR 0084): a stand-in for a model's HTTP API, as
+    # Python's perturb.adapters.scripted; it drives no engine, so it imports
+    # nothing, and no other module imports it.
+    "scripted": set(),
     # perturb migrate (ADR 0083): a definition or a v2 plan in the current
     # contract, written as the report writer writes JSON; only the command
     # line imports it.
@@ -463,7 +467,7 @@ TS_TOOLS = {
     "@langchain/core",
 }
 # The package's entry points beside its root, each a module of typescript/src.
-TS_SUBPATHS = ("fetch", "mcp", "a2a", "tools")
+TS_SUBPATHS = ("fetch", "mcp", "a2a", "tools", "scripted")
 TS_IMPORT = re.compile(
     r"""(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s+)["']([^"']+)["']""", re.MULTILINE
 )
@@ -683,6 +687,13 @@ def typescript_contract():
         manifest, lock, {**sources, "tools": 'import { tool } from "ai";'}
     )
     assert ts_problems(manifest, lock, {**sources, "tools": 'import "./mcp.js";'})
+    # The scripted model stands in for the SDKs its tests drive: it imports none
+    # of them, and no module of the engine.
+    assert ts_problems(
+        manifest, lock, {**sources, "scripted": 'import OpenAI from "openai";'}
+    )
+    assert ts_problems(manifest, lock, {**sources, "scripted": 'import "./engine.js";'})
+    assert ts_problems(manifest, lock, {**sources, "index": 'import "./scripted.js";'})
     # The wire module imports no adapter and no package, and the package
     # exports it neither from its root nor as a subpath.
     assert ts_problems(manifest, lock, {**sources, "wire": 'import "./mcp.js";'})
