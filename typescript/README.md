@@ -27,8 +27,8 @@ npx perturb init
 ```
 
 `npm ci` installs only what the lock file pins for building and testing: the
-TypeScript compiler, the Node.js types, and the OpenAI SDK, the official MCP
-SDK and the A2A JavaScript SDK that the adapter tests drive. It runs with
+TypeScript compiler, the Node.js types, and the SDKs that the adapter tests and
+the agent hosts drive. It runs with
 `--ignore-scripts`, so no package runs code while it installs.
 
 The tarball holds `package.json`, this README, the license and the build of
@@ -244,7 +244,7 @@ Searched 15 candidates of up to 2 faults; complete.
   ```
 
   `perturb init --agent plain` writes an agent and such a program to start from;
-  `openai`, `openai-agents` and `ai-sdk` write one on that SDK.
+  `openai`, `openai-agents`, `ai-sdk` and `langgraph` write one on that SDK.
 
 [`reference/support/typescript`](../reference/support/typescript) attaches an
 agent on the OpenAI SDK, and prints the same summaries as its Python and C#
@@ -512,7 +512,8 @@ returned map is frozen, but its definitions are not: do not modify them after
 checking. For OpenAI, check the options before constructing SDK tools.
 
 This slice supports Vercel AI SDK tool definitions and the tested LangChain
-`DynamicStructuredTool` invocation path. For the OpenAI Agents SDK, instrument
+`DynamicStructuredTool` invocation path, which LangGraph's `ToolNode` takes too.
+For the OpenAI Agents SDK, instrument
 the options object before passing it to `tool(...)`, then pass the resulting SDK
 tool to the agent. A spread of the returned options, as in
 `tool({ name, ...options })`, keeps the wrapped function; the adapter refuses to
@@ -585,22 +586,26 @@ reference refund agent under test on the OpenAI Agents SDK for JavaScript
 options before `tool(...)` and wraps the scripted model's `fetch` in
 `faultFetch` under `new OpenAI({ fetch })`.
 [`hosts/refund_ai_sdk.ts`](hosts/refund_ai_sdk.ts) does the same on the Vercel
-AI SDK, with `tool({ execute })` and `createOpenAI({ fetch })`. `npm run build`
-compiles them to `dist/hosts`, which the package does not ship:
+AI SDK, with `tool({ execute })` and `createOpenAI({ fetch })`, and
+[`hosts/refund_langgraph.ts`](hosts/refund_langgraph.ts) on LangGraph.js, with
+LangChain's `tool` and `new ChatOpenAI({ configuration: { fetch } })`.
+`npm run build` compiles them to `dist/hosts`, which the package does not ship:
 
 ```powershell
 node typescript\dist\hosts\refund_openai_agents.js integrations\agents\ack-loss.json --variant broken --api chat --out out\js-broken
 ```
 
 They read the experiment files of the Python and .NET hosts, and
-`conformance/adapters.py` requires their records from both. An application
-must also treat one error of `fetch` itself as a failed request:
+`conformance/adapters.py` requires their records from each. An application
+must also treat an error that is not the SDK's own as a failed request:
 
 - on the OpenAI SDK, the `TypeError` of a lost connection, because the SDK
   does not retry a body cut while it reads it whole;
 - on the Vercel AI SDK, the `DOMException` named `TimeoutError`, because the
   SDK takes a request that timed out for one that the caller aborted, and does
-  not retry it.
+  not retry it;
+- on LangChain, which retries all of these itself, the `TypeError` of a lost
+  connection and its own `Error` named `TimeoutError`.
 
 ## Model faults over fetch
 
@@ -889,7 +894,7 @@ runtimes wrote. The built-in targets are `refund`, `rag`, `grounded-policy`,
 `delivery`, `parallel`, `refund.v1`, `policy.v1` and `authority.v1`.
 
 `init` writes `experiments/refund.json` and refuses to overwrite it.
-`init --agent plain|openai|openai-agents|ai-sdk` writes a toy refund agent,
+`init --agent plain|openai|openai-agents|ai-sdk|langgraph` writes a toy refund agent,
 `toy-agent.mts`, and its host, `perturb-host.mts`, instead, and overwrites
 neither. Node.js 22.18 or later runs `node perturb-host.mts explore` as it is
 ([guide](../docs/guide/attach.md#a-command-line-for-the-harness)).
@@ -1057,10 +1062,9 @@ The tests run the shared conformance vectors:
 - `rule-ids.json` and `host.json` for the harness and its host.
 
 These three SDKs, the OpenAI Agents SDK, the Vercel AI SDK with its OpenAI
-provider and `@langchain/core` are the package's only other development
-dependencies. No
-module of the package imports them; the tests and the agent host in `hosts`
-do.
+provider, and LangChain with LangGraph and its OpenAI chat model are the
+package's only other development dependencies. No module of the package imports
+them; the tests and the agent hosts in `hosts` do.
 
 `python scripts/qualify.py --quick` runs them with the other SDKs' tests, and
 `python conformance/generate.py --sweep N` runs all three engines on N sampled

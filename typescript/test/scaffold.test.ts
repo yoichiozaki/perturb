@@ -6,8 +6,10 @@
  */
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 
@@ -49,6 +51,7 @@ const AGENTS: readonly (readonly [string, readonly string[]])[] = [
   ["openai", [TWICE, LOST]],
   ["openai-agents", [TWICE, LOST]],
   ["ai-sdk", [TWICE, LOST]],
+  ["langgraph", [TWICE, LOST]],
 ];
 
 for (const [agent, findings] of AGENTS) {
@@ -102,3 +105,49 @@ for (const [agent, findings] of AGENTS) {
     });
   });
 }
+
+test("LangGraph sends nothing to LangSmith, though the environment asks for it", async () => {
+  // The scaffold's agent and the reference host (ADR 0085), which put it under test.
+  const place = scaffold("langgraph");
+  const reference = join(PACKAGE, "dist", "hosts", "refund_langgraph.js");
+  const experiment = {
+    apiVersion: "perturb.dev/v1",
+    name: "quiet",
+    target: "agent-refund",
+    hypothesis: "A failed refund is not repeated.",
+    trials: 1,
+    seed: 0,
+    faults: [{ operation: "issue_refund", kind: "fail", invocation: 1 }],
+    checks: [{ kind: "max", metric: "refunds", limit: 1 }],
+  };
+  writeFileSync(join(place, "quiet.json"), JSON.stringify(experiment));
+  const runs = [
+    // One candidate does not complete the search, which the host reports as 3.
+    [3, HOST, "explore", "--budget", "1"],
+    [0, reference, "quiet.json", "--variant", "fixed", "--out", "reference"],
+  ] as const;
+  const heard: string[] = [];
+  const langsmith = createServer((request, response) => {
+    heard.push(request.url ?? "");
+    request.resume();
+    response.end("{}");
+  });
+  await new Promise<void>((ready) => langsmith.listen(0, "127.0.0.1", ready));
+  try {
+    const env = {
+      ...process.env,
+      LANGSMITH_TRACING: "true",
+      LANGSMITH_API_KEY: "offline",
+      LANGSMITH_ENDPOINT: `http://127.0.0.1:${(langsmith.address() as AddressInfo).port}`,
+      GITHUB_STEP_SUMMARY: "",
+    };
+    for (const [code, ...args] of runs) {
+      const ran = spawn(process.execPath, args, { cwd: place, env, stdio: "ignore" });
+      assert.equal(await new Promise((done) => ran.on("close", done)), code, args[0]);
+      assert.deepEqual(heard, [], args[0]);
+    }
+  } finally {
+    langsmith.closeAllConnections();
+    langsmith.close();
+  }
+});

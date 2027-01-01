@@ -897,3 +897,40 @@ node typescript\dist\hosts\refund_ai_sdk.js integrations\agents\safety.json --va
 ```
 
 **Next acceptance test.** A live run of a Node.js host on a recorded deployment, with its table row beside the Python and .NET hosts.
+
+## Slice 15: LangGraph.js (#89)
+
+**Decisions** ([ADR 0057, amendment](../adr/0057-host-command-line.md#amendment-the-typescript-scaffold-89), [ADR 0085, amendment](../adr/0085-a-nodejs-agent-host.md#amendment-the-langgraphjs-host-89), [ADR 0038, slice 5a](../adr/0038-typescript-engine.md#slice-5a-model-faults-over-fetch)).
+- `init --agent langgraph` and `refund_langgraph.ts` mirror Python's LangGraph scaffold and host: a `StateGraph`, a `ToolNode` and LangChain's OpenAI chat model.
+- A lost connection in `cut` and `response_loss` is `fetch`'s own error, words included. Its cause says what Perturb did.
+- LangSmith tracing is off in both, by deleting its four variables from the process's environment.
+
+**Real SDK paths and fixtures that ran.** `@langchain/langgraph` 1.8.2 and `@langchain/openai` 1.9.1 over `@langchain/core` 1.5.7 and `openai` 7.80.0, offline over the scripted model, on Chat Completions and Responses: the host, the scaffold, and the exit test of grouped calls, streamed or not. Python's `langgraph` 1.3.4 and `langchain-openai` 1.8.11 ran beside it from their hash-locked environment. Local servers that closed their connection, never answered, or stood in for LangSmith gave the real behavior. No live model ran.
+
+**Measured.** On the i7-12700K workstation: 38 runs of each LangGraph host, equal in all. The whole matrix of 752 is CI's.
+
+**Findings.**
+- With Perturb's words in the error of a `cut`, the exploration of LangGraph.js reports `cut` on model #3, which LangChain retries in production.
+- The host first took none of LangChain's errors for a failed request: `instanceof` compared them with the ES module copy of `openai`, and LangChain throws those of the CommonJS copy.
+- With `jsonSchema`, the Vercel AI SDK runs a tool on arguments of the wrong type unless it is given `validate`. LangChain checks the schema and tells the model.
+
+**Negative controls.**
+- With the words, the code or the cause changed, a suite that compares the error with a real one fails.
+- Without the deletion of the variables, the scaffold and the host each reach the local LangSmith endpoint.
+- The broken scaffold is gated out with two findings, and the fixed host passes all 47 single faults on both APIs.
+
+**Open risks.**
+- LangChain's list of `fetch`'s messages is its own copy. A Node.js release that changes a message would end LangChain's retries in production too, and the comparison with a real server would show it.
+- The waits of LangChain make `model-outage` slow. They sleep, in a pool of their own.
+- LangGraph.js 1.x has other ways to build an agent, such as `createReactAgent`. They use the same `ToolNode` and chat model but were not run.
+
+**Commands.**
+
+```powershell
+npm run --prefix typescript build
+node --test typescript\dist\test\scaffold.test.js
+node --test typescript\dist\test\grouped.test.js
+node typescript\dist\hosts\refund_langgraph.js integrations\agents\safety.json --variant broken --api responses --explore --depth 1 --out out\lg-safety
+```
+
+**Next acceptance test.** A live run of a Node.js host on a recorded deployment, with its table row beside the Python and .NET hosts.

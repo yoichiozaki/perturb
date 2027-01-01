@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { Search } from "../src/index.js";
-import { OVERSOLD, PROMPT, agentsSdk, aiSdk, attempt, made, ownLoop, stock } from "./stock.js";
+import { OVERSOLD, PROMPT, agentsSdk, aiSdk, attempt, langGraph, made, ownLoop, stock } from "./stock.js";
 
 const RACE = `${OVERSOLD}, after a fault on release`;
 
@@ -30,6 +30,7 @@ const CASES = (["chat", "responses"] as const).flatMap((api) =>
   [false, true].flatMap((stream) => [
     [api, stream, "the OpenAI Agents SDK", agentsSdk] as const,
     [api, stream, "the Vercel AI SDK", aiSdk] as const,
+    [api, stream, "LangGraph", langGraph] as const,
   ]),
 );
 for (const [api, stream, name, sdk] of CASES) {

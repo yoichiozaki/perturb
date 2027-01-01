@@ -6,8 +6,9 @@ the TypeScript engine. `conformance/adapters.py` runs it as the host
 `openai-agents/typescript`, beside the Python and .NET hosts, and requires
 their evidence from it
 ([#89](https://github.com/yoichiozaki/perturb/issues/89), third slice).
-[An amendment](#amendment-the-vercel-ai-sdk-host-89) adds a second host, on the
-Vercel AI SDK.
+Amendments add a second host, on the
+[Vercel AI SDK](#amendment-the-vercel-ai-sdk-host-89), and a third, on
+[LangGraph.js](#amendment-the-langgraphjs-host-89).
 
 ## Context
 
@@ -113,3 +114,49 @@ runs the same agent on `generateText` of `ai` 7.1.23 with its OpenAI provider,
   finding that the other has not, so a team that changes its JavaScript SDK
   changes which failures reach its agent. A live model, streaming, and hosts on
   other JavaScript frameworks remain open.
+
+## Amendment: the LangGraph.js host (#89)
+
+**Accepted.** [`typescript/hosts/refund_langgraph.ts`](../../typescript/hosts/refund_langgraph.ts)
+runs the same agent on LangGraph.js, as
+[`integrations/langgraph/refund_langgraph.py`](../../integrations/langgraph/refund_langgraph.py)
+does in Python: a `StateGraph` of `@langchain/langgraph` 1.8.2 with a
+`ToolNode` and the `ChatOpenAI` of `@langchain/openai` 1.9.1.
+`conformance/adapters.py` runs it as `langgraph/typescript` on both APIs, which
+`ChatOpenAI` chooses with `useResponsesApi`.
+
+- **The install.** The two packages are development dependencies over the
+  `@langchain/core` and `openai` versions that the lock file already pinned.
+  They bring nine more, and all eleven are under the MIT license.
+- **The evidence required** is the Python LangGraph host's. Every reference
+  experiment and the stop run give the Agent Framework host's record. A
+  malformed call is `dropped`, and the fixed variant answers it with an error
+  itself. A filtered reply is `silent`. Exploring `safety.json` finds the five
+  that every framework finds and nothing else. Run side by side, the two
+  LangGraph hosts gave equal records in all 34 runs and equal candidates, event
+  by event, in the four explorations.
+- **LangChain retries, not the SDK.** `ChatOpenAI` turns the retries of
+  `openai` off and repeats the whole call, the reading of the body included. So
+  a cut body is retried here and not on the OpenAI Agents SDK. The waits are
+  LangChain's own, one to two seconds and then two to four, whatever
+  `retry-after-ms` says, and a `model-outage` run sleeps for about 90 s. A 429
+  without a `Retry-After` header is not retried at all.
+- **What the host found in Perturb.** LangChain retries a `TypeError` only in
+  the words that `fetch` itself uses, and `cut` still had Perturb's. With those,
+  the exploration reports a false way to refund twice, `cut` on model call 3.
+  The adapters now give `fetch`'s words, and their own in the cause
+  ([ADR 0038, slice 5a](0038-typescript-engine.md#slice-5a-model-faults-over-fetch)).
+- **Two copies of one package.** The host loads LangChain with `require`, so
+  what it throws is an error of the CommonJS copy of `openai`. An `instanceof`
+  with the imported copy is false, and at first a failed request ended the arm
+  as Infrastructure Error. An application that mixes `import` and `require` has
+  the same trap.
+- **Tracing.** LangChain sends every prompt and tool result to LangSmith where
+  one of four environment variables is `true`. The host and the scaffold delete
+  the four from their own environment. A test sets them, runs both, and hears
+  nothing at a local endpoint; without the deletion it does.
+- **Consequences.** The matrix grows from 30 to 32 framework, language and API
+  hosts, and from 714 to 752 host runs. LangGraph now runs in Python and in
+  JavaScript, and its two hosts agree on every finding, which those of the
+  OpenAI Agents SDK do not. A live model, streaming, and MCP and A2A hosts on
+  Node.js remain open.

@@ -2770,9 +2770,31 @@ Measured on the workstation, offline, Node.js 22.23.2:
 
 Mutation controls, each run by hand and caught by the suite of its module: eight new ones, and one older one whose line changed.
 
+Remaining for #89 after this slice, besides LangGraph.js, which [the next one](#langgraphjs-scaffold-and-host-89) adds:
+- a live run of a Node.js host.
+
+### LangGraph.js: scaffold and host (#89)
+
+Decision ([ADR 0057, amendment](adr/0057-host-command-line.md#amendment-the-typescript-scaffold-89)): `perturb init --agent langgraph` in the TypeScript command line writes the toy agent of Python's command of that name, on `@langchain/langgraph` 1.8.2 with the `ChatOpenAI` of `@langchain/openai` 1.9.1. `wireTools` takes its LangChain tools, and `wireModel` is the `fetch` of its chat model. LangGraph's `ToolNode` starts an answer's calls together, and they run as a gather with no further change.
+
+Decision ([ADR 0085, amendment](adr/0085-a-nodejs-agent-host.md#amendment-the-langgraphjs-host-89)): [`typescript/hosts/refund_langgraph.ts`](../typescript/hosts/refund_langgraph.ts) runs the reference refund agent as the Python LangGraph host does, on both model APIs. The host matrix grows from 30 to 32 framework, language and API hosts, and from 714 to 752 runs. The two packages and the nine behind them are development dependencies under the MIT license.
+
+What the work showed:
+- **The other half of an unfaithful fault.** LangChain retries a lost connection only in the words that `fetch` itself uses. Perturb's `cut` had the right cause since the Vercel AI SDK host, and still its own words. With those, the exploration reports a false way to refund twice. The TypeScript adapters now give `fetch`'s error whole, and their tests compare the words too.
+- **Nothing of its own to find.** The exploration finds the five that every framework finds. LangChain repeats the whole call, the reading of the body included, so it retries what the OpenAI SDK for Node.js and the Vercel AI SDK each leave to the agent.
+- **A 429 needs its header.** LangChain does not retry a 429 without a `Retry-After`. The faults send one unless `retryAfter` is false, and a test pins both.
+- **A trap in the gate, seen before it closed.** The first test of LangSmith read an experiment that the scratch copy of the mutation gate does not hold, so the gate's baseline would have failed. The test now writes its own.
+
+Measured on the workstation, offline, Node.js 22.23.2:
+- The Python and JavaScript LangGraph hosts, each in its locked environment, gave equal records in all 34 runs, and equal candidates in the four explorations.
+- The 38 runs take 483 s in sum, against 54 s on the OpenAI Agents SDK. 370 s of that are the four `model-outage` runs, in which LangChain waits out its own back-off.
+- Six recorded scripts replay as the reference requires, the one that diverges included.
+- With `LANGSMITH_TRACING` set, neither the scaffold nor the host sent anything to a local endpoint. Without the line that deletes the variable, both did.
+
+Mutation controls, each run by hand and rejected by the gate's own function: six new ones, and seven older ones whose lines changed.
+
 Remaining for #89:
-- a live run of a Node.js host;
-- hosts and scaffolds on other JavaScript frameworks, such as LangGraph.js.
+- a live run of a Node.js host.
 
 ## Resume here
 

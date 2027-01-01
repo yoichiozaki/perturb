@@ -118,6 +118,7 @@ function definitions(session: Session, ledger: Ledger, variant: string) {
 
 /** What a host builds its agent from, in one arm. */
 export interface Kit {
+  readonly variant: string;
   readonly api: "chat" | "responses";
   readonly instructions: string;
   readonly tools: ReturnType<typeof definitions>;
@@ -205,6 +206,7 @@ function scenario(host: Host, variant: string, api: Kit["api"], recorded: Record
         : new ScriptedModel((turn: Turn) => decide(turn.instructions.includes("refund_status"), turn.results));
     const metered = meter(model.fetch);
     const answer = host.agent({
+      variant,
       api,
       instructions: PROMPTS[variant] ?? "",
       tools: instrumentTools(session, definitions(session, ledger, variant), {

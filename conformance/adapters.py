@@ -1544,8 +1544,8 @@ HOSTS = {
     # the wire: the A2A client's own error handling runs.
     "agent-framework-a2a/python": ("agents", "refund_agent.py", ("chat", "responses")),
     "agent-framework-a2a/dotnet": ("agents", "RefundAgent", ("chat", "responses")),
-    # The OpenAI Agents SDK for JavaScript and the Vercel AI SDK on the native
-    # TypeScript engine (#89, ADR 0085): the package's build compiles
+    # The OpenAI Agents SDK for JavaScript, the Vercel AI SDK and LangGraph.js on
+    # the native TypeScript engine (#89, ADR 0085): the package's build compiles
     # typescript/hosts into dist/hosts.
     "openai-agents/typescript": (
         "typescript",
@@ -1553,6 +1553,11 @@ HOSTS = {
         ("chat", "responses"),
     ),
     "ai-sdk/typescript": ("typescript", "refund_ai_sdk.js", ("chat", "responses")),
+    "langgraph/typescript": (
+        "typescript",
+        "refund_langgraph.js",
+        ("chat", "responses"),
+    ),
 }
 REFERENCE = "agent-framework/python"
 # The hosts that serve the tools over MCP, and the function-tool host each mirrors.
@@ -1623,7 +1628,7 @@ FRAMEWORKS = {
     "agent-framework-a2a": ("agent-framework-core ", "Microsoft.Agents.AI "),
     "openai-agents": ("openai-agents ", "@openai/agents "),
     "ai-sdk": "ai ",
-    "langgraph": "langgraph ",
+    "langgraph": ("langgraph ", "@langchain/langgraph "),
     "semantic-kernel": "Microsoft.SemanticKernel ",
     "foundry": "agent-framework-foundry ",
 }
@@ -1678,6 +1683,7 @@ REACTIONS = {
     "ai-sdk/typescript": "refused",
     "semantic-kernel/dotnet": "refused",
     "langgraph/python": "dropped",
+    "langgraph/typescript": "dropped",
 }
 # The exit codes of the malformed-call fault in perturb.dev/v3alpha1, aimed at the
 # refund call and at the final answer, and of the latter in v1, on the two Agent
@@ -1711,6 +1717,7 @@ FILTERS = {
     "ai-sdk/typescript": "silent",
     "semantic-kernel/dotnet": "silent",
     "langgraph/python": "silent",
+    "langgraph/typescript": "silent",
 }
 
 
@@ -2140,7 +2147,7 @@ def exposed(records):
 
 
 def reaction(host, variant):
-    if (host, variant) == ("langgraph/python", "fixed"):
+    if host.startswith("langgraph/") and variant == "fixed":
         return "refused"
     return REACTIONS[host]
 

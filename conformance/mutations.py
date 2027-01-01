@@ -10966,6 +10966,20 @@ HARNESS_TYPESCRIPT = [
         "ledger.refunds.length < 2",
     ),
     (
+        "../scaffold/langgraph.mts.tmpl",
+        "!ledger.refunds.includes(order(input))",
+        "ledger.refunds.length < 2",
+    ),
+    # LangChain sends every prompt and tool result to LangSmith where the
+    # environment asks for it.
+    *(
+        (source, "  delete process.env[name];", "  void name;")
+        for source in (
+            "../scaffold/langgraph.mts.tmpl",
+            "../hosts/refund_langgraph.ts",
+        )
+    ),
+    (
         "../scaffold/perturb-host.mts.tmpl",
         'variants: ["main", "broken"]',
         'variants: ["main"]',
@@ -16230,7 +16244,10 @@ def check_typescript():
         "../scaffold/openai.mts.tmpl": "dist/test/scaffold.test.js",
         "../scaffold/openai-agents.mts.tmpl": "dist/test/scaffold.test.js",
         "../scaffold/ai-sdk.mts.tmpl": "dist/test/scaffold.test.js",
+        "../scaffold/langgraph.mts.tmpl": "dist/test/scaffold.test.js",
         "../scaffold/perturb-host.mts.tmpl": "dist/test/scaffold.test.js",
+        # That test also runs this reference host, for what it must not send.
+        "../hosts/refund_langgraph.ts": "dist/test/scaffold.test.js",
     }
     # A core mutation runs these suites first and the others only when they all
     # pass: one failing test catches it, and a caught mutation then skips the

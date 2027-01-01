@@ -10,7 +10,7 @@ import { closeSync, openSync, readSync } from "node:fs";
 import { ValidationError, checkManifest, ordered } from "./model.js";
 
 /** The toy agents init --agent writes, by framework (ADR 0057); each is a template in scaffold. */
-export const SCAFFOLDS: readonly string[] = ["plain", "openai", "openai-agents", "ai-sdk"];
+export const SCAFFOLDS: readonly string[] = ["plain", "openai", "openai-agents", "ai-sdk", "langgraph"];
 
 export interface Options {
   /** The positional arguments: none for init, before and path for compare, the records for pool, else path. */
