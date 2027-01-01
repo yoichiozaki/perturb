@@ -51,16 +51,20 @@ function markAuthored<E>(error: E): E {
   return error;
 }
 
+/** @internal The class of an Error, or the type of a thrown value that is none: what a summary calls it. */
+export function thrown(error: unknown): string {
+  return error instanceof Error ? (Object.getPrototypeOf(error) as object).constructor.name : typeof error;
+}
+
 /**
- * An exception as a summary states it: the message only when the core wrote
- * it. Any other message can hold a prompt, a reply or customer data that a test
- * log or a JUnit file would keep, so the row's error holds it in memory. A
- * thrown value that is no Error is named by its type.
+ * @internal An exception as a summary states it: the message only when the
+ * core wrote it. Any other message can hold a prompt, a reply or customer data
+ * that a test log or a JUnit file would keep, so the row's error holds it in
+ * memory. A thrown value that is no Error is named by its type.
  */
-function cause(error: unknown): string {
+export function cause(error: unknown): string {
   if (error instanceof Error && AUTHORED.has(error)) return `${error.name}: ${error.message}`;
-  const name = error instanceof Error ? (Object.getPrototypeOf(error) as object).constructor.name : typeof error;
-  return `${name} (message not shown; read the row's error)`;
+  return `${thrown(error)} (message not shown; read the row's error)`;
 }
 
 /** The signal an injected fault raises in the agent's code. */
@@ -1062,8 +1066,8 @@ function sleep(ms: number, signal: AbortSignal, request: AbortSignal | null = nu
   });
 }
 
-/** work, or the request's reason once its signal aborts; work keeps running and its result is dropped. */
-function abortable<T>(work: Promise<T>, request: AbortSignal | null): Promise<T> {
+/** @internal work, or the request's reason once its signal aborts; work keeps running and its result is dropped. */
+export function abortable<T>(work: Promise<T>, request: AbortSignal | null): Promise<T> {
   if (request === null) return work;
   return new Promise<T>((resolve, reject) => {
     const onAbort = (): void => reject(request.reason);
@@ -1180,6 +1184,11 @@ export class Session {
   /** The requests late injections hold, in the order their calls were admitted (ADR 0064). */
   private readonly held: Late[] = [];
   private readonly controller = new AbortController();
+  /**
+   * @internal What an attached agent's request handler threw, for the row's
+   * error in memory only: the harness records the failure as a missing answer.
+   */
+  blamed: unknown = undefined;
 
   constructor(
     private readonly plan: Experiment,
@@ -2910,7 +2919,7 @@ export async function runArms(
           issues,
           metrics,
           events,
-          error,
+          error ?? session.blamed,
           decisive ? reported : [],
           decisive ? decided : [],
         ),

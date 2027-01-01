@@ -23,6 +23,7 @@ import {
   type Intervention,
   type Tape,
 } from "./engine.js";
+import { HarnessError, type Wiring } from "./harness.js";
 import { ValidationError, decode, integer, label } from "./model.js";
 import { DEPTH, DIGITS, DROPPED, read, Unreadable } from "./wire.js";
 import { Fact } from "./obligations.js";
@@ -357,6 +358,80 @@ export function faultFetch(session: Session, inner: Fetch, options: FaultFetchOp
     options.retryAfter ?? true,
   );
   return (input, init) => adapter.send(input, init);
+}
+
+/** How wireModel wires the requests to the model. */
+export interface WireModelOptions {
+  /** The call operation each request is; "model" by default. */
+  readonly operation?: string;
+  /** Whether retried statuses carry retry headers; true by default. */
+  readonly retryAfter?: boolean;
+}
+
+/**
+ * Wrap inner, the fetch that reaches the model, so the model's requests are the
+ * options.operation call of a harness arm and the HTTP faults of faultFetch
+ * apply; a real error records the provider_error note (ADR 0087). Build the
+ * model client on the result, as new OpenAI({ fetch }). While the harness
+ * discovers the agent, the result is inner itself.
+ *
+ * JavaScript gives Perturb no seam between a framework and a tool that was
+ * passed to it unwired, so a tool is checked where the agent offers it: a Chat
+ * Completions or Responses request that offers a function the harness did not
+ * register ends the arm as Infrastructure Error before it is sent. Wire the
+ * tool with wireTools of perturb-agents/tools, or state one that needs no
+ * faults with wiring.offer, which registers it as an opaque call.
+ */
+export function wireModel<E extends object>(wiring: Wiring<E>, inner: Fetch, options: WireModelOptions = {}): Fetch {
+  const operation = options.operation ?? "model";
+  wiring.seam(operation, INTERVENTIONS);
+  if (!wiring.faulted(operation)) return inner;
+  const port = new Port(wiring.session);
+  const send = faultFetch(wiring.session, inner, {
+    operation,
+    agent: wiring.agent,
+    errorNote: "provider_error",
+    retryAfter: options.retryAfter ?? true,
+  });
+  return async (input, init) => {
+    if (api(input) === null) return send(input, init);
+    const [body, sent] = await read(input, init);
+    const unwired = offeredBy(body).find((name) => !port.operations.has(name));
+    if (unwired !== undefined) {
+      throw port.defect(
+        new HarnessError(
+          `The agent offers its model the tool '${unwired}', which is not wired, so its calls would run outside ` +
+            "Perturb; wire it with wireTools, or state it with wiring.offer",
+        ),
+      );
+    }
+    return send(input, sent);
+  };
+}
+
+/** The functions a request offers the model, by name; tools the provider runs itself are not the agent's. */
+function offeredBy(body: Uint8Array): string[] {
+  const named = (tool: unknown): string[] => {
+    if (!isObject(tool)) return [];
+    // A namespace of the Responses API holds functions of its own.
+    const group = get(tool, "tools");
+    if (Array.isArray(group)) return group.flatMap(named);
+    const type = get(tool, "type");
+    if (type !== "function" && type !== "custom") return [];
+    // Chat Completions nests what Responses states beside the type.
+    const nested = get(tool, type);
+    const name = get(isObject(nested) ? nested : tool, "name");
+    return typeof name === "string" ? [name] : [];
+  };
+  let request: unknown;
+  try {
+    request = JSON.parse(utf8(body));
+  } catch {
+    // No request the API could read: the provider refuses it.
+    return [];
+  }
+  const tools = isObject(request) ? get(request, "tools") : undefined;
+  return Array.isArray(tools) ? tools.flatMap(named) : [];
 }
 
 class FaultFetch {

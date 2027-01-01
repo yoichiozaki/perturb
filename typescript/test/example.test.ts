@@ -21,8 +21,18 @@ test("the README's first agent finds the second refund and passes the fix", asyn
   for (const line of broken) assert.match(line, /^ {2}trial \d treatment: check-1, refunds=2$/);
 });
 
-test("the README shows the example as it runs", () => {
-  const source = readFileSync(join(PACKAGE, "examples", "first-agent.ts"), "utf8").replace(/\r\n/g, "\n");
-  const readme = readFileSync(join(PACKAGE, "README.md"), "utf8").replace(/\r\n/g, "\n");
-  assert.ok(readme.includes("```ts\n" + source + "```\n"), "Copy examples/first-agent.ts into README.md");
+const text = (...path: string[]): string => readFileSync(join(PACKAGE, ...path), "utf8").replace(/\r\n/g, "\n");
+
+test("the README shows each example as it runs", () => {
+  for (const name of ["first-agent.ts", "attach-agent.ts"]) {
+    const source = text("examples", name);
+    assert.ok(text("README.md").includes("```ts\n" + source + "```\n"), `Copy examples/${name} into README.md`);
+  }
+});
+
+test("the README's attached agent prints the findings the README shows", async () => {
+  const { stdout } = await promisify(execFile)(process.execPath, [join(PACKAGE, "dist", "examples", "attach-agent.js")]);
+  const printed = stdout.replace(/\r\n/g, "\n").trimEnd();
+  assert.ok(printed.startsWith("Perturb found 1 finding in refunds (broken), in 1 group.\n"), printed);
+  assert.ok(text("README.md").includes("```text\n" + printed + "\n```\n"), printed);
 });

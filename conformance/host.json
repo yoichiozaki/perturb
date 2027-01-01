@@ -1,5 +1,5 @@
 {
-  "description": "One host command line in Python and C# (#73, ADR 0057): perturb.host.main and PerturbHost.ExecuteAsync read these arguments with the shop harness of each suite's harness tests, its cases charge (\"Charge order o-1\") and again (\"Charge order o-1 again\"), and the variants naive (the clerk retries a failed charge) and fixed. Each suite checks the exit code. stdout, when given, must occur in what the host printed; error, when given, must occur in its standard error, and with parser the last line of standard error must be '<parser>: error: <error>'. No case writes a file.",
+  "description": "One host command line in Python, C# and TypeScript (#73, #89, ADR 0057): perturb.host.main, PerturbHost.ExecuteAsync and runHost of perturb-agents/host read these arguments with the shop harness of each suite's harness tests, its cases charge (\"Charge order o-1\") and again (\"Charge order o-1 again\"), and the variants naive (the clerk retries a failed charge) and fixed. Each suite checks the exit code. stdout, when given, must occur in what the host printed; error, when given, must occur in its standard error, and with parser the last line of standard error must be '<parser>: error: <error>'. No case writes a file.",
   "variants": ["naive", "fixed"],
   "cases": [
     {
@@ -39,7 +39,7 @@
       "name": "the first variant is the default",
       "args": ["capabilities"],
       "exit": 0,
-      "stdout": "Agent: shop\n"
+      "stdout": "Agent: shop\n\nFramework: custom\n\nTools:\n  lookup  read   declared\n  charge  write  declared  commit probe\n  notify  call   unknown\n\nSeams: none\n\nFaults:\n  Tool failure (fail): supported\n  Tool timeout (timeout): supported\n  Lost reply after a commit (response_loss): supported on charge\n  Stale read (replace): needs a stale fixture\n  Model errors (fail as 500, timeout, unauthorized 401, forbidden 403; rate_limit 429 on request): model not wired through Perturb\n  Model responses (cut, truncate, malformed_arguments, content_filter, prompt_filter, unknown_tool, wrong_type_arguments, repeated_call, refusal, stream_error): model not wired through Perturb\n  Reordered parallel tool calls (defer): unordered: the adapter does not group an answer's tool calls\n\nGaps:\n  notify: side effects unknown, so a lost reply after a commit and a stale read are not explored; declare it in reads or give it a commit probe\n  the model is not wired through Perturb: no model fault runs\n"
     },
     {
       "name": "gate needs a baseline",

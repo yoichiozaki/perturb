@@ -418,10 +418,27 @@ TS_LAYERS = {
     # also reports the facts of the proposal swap, as Python's transport reports
     # them through perturb.evidence.
     "wire": {"model", "engine"},
-    "fetch": {"model", "engine", "obligations", "wire"},
+    "fetch": {"model", "engine", "obligations", "harness", "wire"},
     "mcp": {"model", "engine", "wire"},
     "a2a": {"model", "engine", "wire"},
-    "tools": {"model", "engine"},
+    "tools": {"model", "engine", "harness"},
+    # The harness that attaches to an agent (ADR 0037, 0087), as Python's
+    # perturb.harness: it runs and searches definitions, reads a search that it
+    # resumes and writes their reports. fetch and tools wire an agent's model
+    # and tools through it, and it knows neither.
+    "harness": {"model", "engine", "exploration", "reader", "report"},
+    # The command line a team runs on its own harness (ADR 0057), a subpath of
+    # the package, and the grammar it shares with the perturb command line.
+    "arguments": {"model"},
+    "host": {
+        "arguments",
+        "model",
+        "engine",
+        "exploration",
+        "harness",
+        "reader",
+        "report",
+    },
     # The scripted model (ADR 0084): a stand-in for a model's HTTP API, as
     # Python's perturb.adapters.scripted; it drives no engine, so it imports
     # nothing, and no other module imports it.
@@ -431,6 +448,7 @@ TS_LAYERS = {
     # line imports it.
     "migration": {"model", "envelope", "report"},
     "cli": {
+        "arguments",
         "model",
         "engine",
         "envelope",
@@ -447,6 +465,7 @@ TS_LAYERS = {
         "envelope",
         "obligations",
         "exploration",
+        "harness",
         "reader",
         "report",
         "targets",
@@ -468,15 +487,24 @@ TS_TOOLS = {
     "@langchain/core",
 }
 # The package's entry points beside its root, each a module of typescript/src.
-TS_SUBPATHS = ("fetch", "mcp", "a2a", "tools", "scripted")
+TS_SUBPATHS = ("fetch", "mcp", "a2a", "tools", "scripted", "host")
+# How typescript/src/index.ts exports names: each from the module it comes from,
+# or a function of its own.
+TS_EXPORT = re.compile(r'^export\s*\{([^}]*)\}\s*from\s*"\./(\w+)\.js";$', re.MULTILINE)
+TS_OWN = re.compile(r"^export\s+(?:async\s+)?function\s+(\w+)\b", re.MULTILINE)
 TS_IMPORT = re.compile(
     r"""(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s+)["']([^"']+)["']""", re.MULTILINE
 )
 
 
+def ts_code(source: str) -> str:
+    """A TypeScript source without its comments."""
+    return re.sub(r"//[^\n]*|/\*.*?\*/", "", source, flags=re.S)
+
+
 def ts_imports(source: str) -> list[str]:
     """The module specifiers a TypeScript source imports or re-exports."""
-    code = re.sub(r"//[^\n]*|/\*.*?\*/", "", source, flags=re.S)
+    code = ts_code(source)
     names = TS_IMPORT.findall(code)
     if re.search(r"\brequire\s*\(", code):
         names.append("require()")
@@ -540,8 +568,11 @@ def ts_problems(manifest: dict, lock: dict, sources: dict[str, str]) -> list[str
         problems.append(
             f"Declare layer rules for {sorted(set(sources) ^ set(TS_LAYERS))}"
         )
-    if re.search(r"\bexport\s*\*", sources.get("index", "")):
-        problems.append("typescript/src/index.ts must name each export for api.json")
+    index = ts_code(sources.get("index", ""))
+    if re.search(r"\bexport\b", TS_OWN.sub("", TS_EXPORT.sub("", index))):
+        problems.append(
+            "typescript/src/index.ts must export names from their modules for api.json"
+        )
     # Before Node.js 24 every AsyncLocalStorage ever created slows each later async
     # step, so a storage per session or per run grows a long sweep quadratically.
     storages = [
@@ -565,15 +596,19 @@ def ts_problems(manifest: dict, lock: dict, sources: dict[str, str]) -> list[str
     return problems
 
 
-def ts_exports(index: str) -> list[str]:
-    """The names typescript/src/index.ts exports, types included."""
-    names = re.findall(r"^export\s+(?:async\s+)?function\s+(\w+)\b", index, re.M)
-    for block in re.findall(r"export\s*\{([^}]*)\}", index):
+def ts_exports(index: str) -> dict[str, str]:
+    """The names typescript/src/index.ts exports, types included, each with the
+    module it exports it from, or ``index`` for its own functions: two modules
+    may use one name inside the package, such as the exploration's search and
+    the harness's."""
+    code = ts_code(index)
+    names = dict.fromkeys(TS_OWN.findall(code), "index")
+    for block, stem in TS_EXPORT.findall(code):
         for item in block.split(","):
             item = item.strip()
             if item:
-                names.append(item.removeprefix("type ").split(" as ")[-1].strip())
-    return sorted(names)
+                names[item.removeprefix("type ").split(" as ")[-1].strip()] = stem
+    return dict(sorted(names.items()))
 
 
 TS_DECLARATION = re.compile(
@@ -607,35 +642,24 @@ def ts_declarations(text: str) -> dict[str, list[str]]:
     return found
 
 
-def ts_surface(names: list[str]) -> dict[str, list[str]]:
-    """What a caller of the package sees of each exported name: its compiled
-    declarations, without the members marked @internal."""
+def ts_surface(names: dict[str, str]) -> dict[str, list[str]]:
+    """What a caller of the package sees of each exported name, by the module the
+    root exports it from: its compiled declarations, without the members marked
+    @internal."""
     built = TS / "dist" / "src"
-    declared: dict[str, list[str]] = {}
-    for stem in (
-        "model",
-        "obligations",
-        "engine",
-        "sim",
-        "exploration",
-        "reader",
-        "report",
-        "targets",
-        "envelope",
-        "index",
-    ):
+
+    def declared(stem: str) -> dict[str, list[str]]:
         path = built / f"{stem}.d.ts"
         assert path.is_file(), f"Build the TypeScript engine first: {path} is missing"
-        for name, texts in ts_declarations(path.read_text(encoding="utf-8")).items():
-            declared.setdefault(name, []).extend(texts)
-    missing = sorted(set(names) - set(declared))
+        return ts_declarations(path.read_text(encoding="utf-8"))
+
+    modules = {stem: declared(stem) for stem in sorted(set(names.values()))}
+    missing = [name for name, stem in names.items() if name not in modules[stem]]
     assert not missing, f"index.ts exports undeclared names: {missing}"
-    surface = {name: declared[name] for name in names}
+    surface = {name: modules[stem][name] for name, stem in names.items()}
     # Each subpath's exports, under its name, as Python's show under their module.
     for stem in TS_SUBPATHS:
-        path = built / f"{stem}.d.ts"
-        assert path.is_file(), f"Build the TypeScript engine first: {path} is missing"
-        for name, texts in ts_declarations(path.read_text(encoding="utf-8")).items():
+        for name, texts in declared(stem).items():
             surface[f"{stem}.{name}"] = texts
     assert not any(
         "@internal" in t or "latched(" in t for d in surface.values() for t in d
@@ -660,9 +684,8 @@ def typescript_contract():
     assert ts_problems(manifest, lock, {**sources, "reader": "const x = require('y');"})
     hooked = {**lock, "packages": {**lock["packages"], "x": {"hasInstallScript": True}}}
     assert ts_problems(manifest, hooked, sources)
-    assert ts_problems(
-        manifest, lock, {**sources, "index": 'export * from "./model.js";'}
-    )
+    for hidden in ('export * from "./model.js";', "export const x = 1;"):
+        assert ts_problems(manifest, lock, {**sources, "index": hidden})
     assert ts_problems(
         {**manifest, "exports": {**manifest["exports"], "./engine": {}}}, lock, sources
     )
@@ -696,6 +719,12 @@ def typescript_contract():
     )
     assert ts_problems(manifest, lock, {**sources, "scripted": 'import "./engine.js";'})
     assert ts_problems(manifest, lock, {**sources, "index": 'import "./scripted.js";'})
+    # The adapters wire an agent through the harness, which knows none of them,
+    # and a host is the team's own program, not part of the package's root.
+    assert ts_problems(manifest, lock, {**sources, "harness": 'import "./fetch.js";'})
+    assert ts_problems(manifest, lock, {**sources, "harness": 'import "./host.js";'})
+    assert ts_problems(manifest, lock, {**sources, "host": 'import "./tools.js";'})
+    assert ts_problems(manifest, lock, {**sources, "index": 'import "./host.js";'})
     # The wire module imports no adapter and no package, and the package
     # exports it neither from its root nor as a subpath.
     assert ts_problems(manifest, lock, {**sources, "wire": 'import "./mcp.js";'})

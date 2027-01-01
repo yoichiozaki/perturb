@@ -2,6 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 import { ExperimentStopped, Injected, Port, Receipt, Session } from "./engine.js";
+import type { Wiring } from "./harness.js";
 import { ValidationError, label } from "./model.js";
 
 export type Probe = () => unknown;
@@ -111,6 +112,66 @@ export function assertWiredTools<T extends Record<string, object>>(session: Sess
   }
 }
 
+/** How wireTools offers the tools of one agent. */
+export interface WireToolsOptions {
+  /**
+   * The agent of a multi-agent system that calls these tools, when it is not
+   * the harness's agent; the capabilities show it and each call records it.
+   */
+  readonly agent?: string;
+}
+
+/**
+ * Offer tool definitions to a harness arm and return them wired through it with
+ * instrumentTools (ADR 0087). Build the framework's tools from the returned
+ * map. The keys are the names the model calls, which a definition that has a
+ * name must share, and the arm's commit probes and stale fixtures apply. While
+ * the harness discovers the agent, the tools are the definitions themselves; a
+ * definition that no arm could wire is refused then.
+ */
+export function wireTools<E extends object, T extends Record<string, object>>(
+  wiring: Wiring<E>,
+  definitions: T,
+  options: WireToolsOptions = {},
+): InstrumentedTools<T> {
+  if (Array.isArray(definitions)) throw new TypeError("Pass a map of tool definitions");
+  wiring.offer(
+    Reflect.ownKeys(definitions).map((key) => {
+      const name = String(key);
+      const definition = Reflect.get(definitions, key) as Record<string, unknown>;
+      executor(name, definition);
+      const own = definition["name"];
+      if (typeof own === "string" && own !== name) {
+        throw new ValidationError(`Tool '${name}' is '${own}' to its framework; key it by the name the model calls`);
+      }
+      const description = definition["description"];
+      return {
+        name,
+        ...(typeof description === "string" ? { description } : {}),
+        ...(options.agent !== undefined ? { agent: options.agent } : {}),
+      };
+    }),
+  );
+  if (wiring.discovering) return definitions as unknown as InstrumentedTools<T>;
+  return instrumentTools(wiring.session, definitions, {
+    commits: wiring.probes(),
+    fixtures: wiring.fixtures(),
+    agent: options.agent ?? wiring.agent,
+  });
+}
+
+/** The method that runs a definition: its execute, else its _call. */
+function executor(name: string, definition: Record<string, unknown>): "execute" | "_call" {
+  const method = typeof definition["execute"] === "function" ? "execute" : "_call";
+  if (typeof definition[method] !== "function") {
+    throw new TypeError(`Tool '${name}' needs an execute or _call function`);
+  }
+  if (functionKind(definition[method]) === "AsyncGeneratorFunction") {
+    throw new TypeError(`Tool '${name}' must not stream`);
+  }
+  return method;
+}
+
 /**
  * Copy tool definitions and instrument their execute or StructuredTool _call
  * methods. Operation names are the keys of definitions.
@@ -164,12 +225,8 @@ function copyTools<T extends Record<string, object>>(
     const kind = session.operations.get(name);
     if (kind === undefined) refuse(new ValidationError(`Register tool '${name}' with the Perturb scenario`));
     if (wired.has(definition)) refuse(new ValidationError(`Tool '${name}' is already instrumented`));
-    const candidate = definition as Record<string, unknown>;
-    const method = typeof candidate["execute"] === "function" ? "execute" : "_call";
-    const original = candidate[method];
-    if (typeof original !== "function") refuse(new TypeError(`Tool '${name}' needs an execute or _call function`));
-    const type = functionKind(original as Function);
-    if (type === "AsyncGeneratorFunction") refuse(new TypeError(`Tool '${name}' must not stream`));
+    const method = executor(name, definition as Record<string, unknown>);
+    const original = (definition as Record<string, unknown>)[method];
     const probe = commits.get(name);
     if (kind === "write" && probe === undefined) refuse(new ValidationError(`Provide a commit probe for ${name}`));
     const fixture = fixtures.get(name) as Fixture | undefined;
@@ -268,7 +325,10 @@ function copyTools<T extends Record<string, object>>(
         }
       },
     });
-    wired.set(copy, { session, name, method, execute: Object.getOwnPropertyDescriptor(copy, method)?.value });
+    const execute = Object.getOwnPropertyDescriptor(copy, method)?.value as Function;
+    // The OpenAI Agents SDK names a tool without a name after its function.
+    Object.defineProperty(execute, "name", { value: (original as Function).name, configurable: true });
+    wired.set(copy, { session, name, method, execute });
     Object.defineProperty(copies, name, {
       value: copy,
       enumerable: Object.getOwnPropertyDescriptor(definitions, name)?.enumerable ?? false,

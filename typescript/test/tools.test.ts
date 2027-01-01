@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 
-import { Experiment, Injected, run } from "../src/index.js";
-import { assertWiredTools, instrumentTools } from "../src/tools.js";
+import { Experiment, Fault, Injected, ValidationError, attach, run } from "../src/index.js";
+import { assertWiredTools, instrumentTools, wireTools } from "../src/tools.js";
 
 const require = createRequire(import.meta.url);
 const { tool: aiTool, jsonSchema } = require("ai") as {
@@ -792,4 +792,101 @@ test("a late write is observed when the host settles", async () => {
   assert.ok(result.results[1]?.events.some((event) => event.kind === "complete"));
   assert.ok(result.results[1]?.events.some((event) => event.kind === "commit"));
   assert.ok(result.results[1]?.events.some((event) => event.kind === "inject" && event.exposure === "applied"));
+});
+
+/** A ledger that each arm of a harness starts empty. */
+class Ledger {
+  readonly refunds: string[] = [];
+}
+
+test("wireTools offers each definition and wires it through the arm", async () => {
+  const seen: unknown[] = [];
+  const discovered: boolean[] = [];
+  const harness = attach(
+    (env: Ledger, wiring) => {
+      const definitions = {
+        status: { description: "Read a refund.", execute: async (_input: { order: string }) => env.refunds.length },
+        refund: {
+          description: 7,
+          execute: async ({ order }: { order: string }) => {
+            env.refunds.push(order);
+            return "refunded";
+          },
+        },
+      };
+      const tools = wireTools(wiring, definitions, { agent: "billing" });
+      if (wiring.discovering) discovered.push(tools.status === (definitions.status as unknown));
+      return { ask: async () => seen.push(await tools.refund.execute({ order: "o-1" }), await tools.status.execute({ order: "o-1" })) };
+    },
+    {
+      environment: () => new Ledger(),
+      send: (agent) => agent.ask(),
+      name: "desk",
+      commits: { refund: (env) => env.refunds.length },
+      stale: { status: (env, input) => `${env.refunds.length} for ${(input as { order: string }).order}, but stale` },
+    },
+  );
+  harness.goal("The order is refunded", (env) => env.refunds.length === 1);
+  const found = await harness.capabilities();
+  // While the harness discovers the agent, the tools are the definitions themselves.
+  assert.deepEqual(discovered, [true]);
+  assert.deepEqual(
+    found.tools.map(({ tool, capability }) => [tool.name, tool.description, tool.agent, capability]),
+    [
+      ["status", "Read a refund.", "billing", "read"],
+      ["refund", undefined, "billing", "write"],
+    ],
+  );
+  const result = await harness.run("o-1", {
+    faults: [Fault.parse({ operation: "status", kind: "replace", value: "stale" })],
+  });
+  result.assertPassed();
+  assert.deepEqual(seen, ["refunded", 1, "refunded", "1 for o-1, but stale"]);
+  for (const row of result.run.results) {
+    const calls = row.events.filter((e) => e.kind === "call");
+    assert.deepEqual(calls.map((e) => [e.name, e.agent]), [["refund", "billing"], ["status", "billing"]]);
+    assert.equal(row.events.filter((e) => e.kind === "commit").length, 1);
+  }
+});
+
+test("wireTools refuses while it discovers what no arm could wire", async () => {
+  const constructed = agentTool({
+    name: "refund",
+    description: "Refund an order",
+    parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
+    strict: true,
+    execute: async () => "refunded",
+  });
+  const execute = async (): Promise<string> => "refunded";
+  for (const [definitions, error, message] of [
+    [{ refund: constructed }, TypeError, /Tool 'refund' needs an execute or _call function/],
+    [{ refund: { async *execute() { yield "refunded"; } } }, TypeError, /Tool 'refund' must not stream/],
+    [{ refund: { name: "issue_refund", execute } }, ValidationError, /'refund' is 'issue_refund' to its framework; key it/],
+    [[{ name: "refund", execute }], TypeError, /Pass a map of tool definitions/],
+    [{ [Symbol("refund")]: { execute } }, ValidationError, /'Symbol\(refund\)' is not a valid operation name/],
+  ] as const) {
+    const harness = attach((_env: Ledger, wiring) => wireTools(wiring, definitions as unknown as Record<string, object>), {
+      environment: () => new Ledger(),
+      send: () => undefined,
+    });
+    await assert.rejects(harness.capabilities(), (raised: Error) => raised instanceof error && message.test(raised.message));
+  }
+});
+
+test("an instrumented tool keeps the name of its function, by which an SDK may name it", async () => {
+  // Checked after the run: the engine records what a scenario throws as the arm's outcome.
+  const names: string[] = [];
+  await run(experiment, async (session) => {
+    const named = { refund: { execute: async function refund_order() { return "refunded"; } } };
+    const tools = instrumentTools(session, named, { commits: { refund: () => 0 } });
+    const built = agentTool({
+      description: "Refund an order",
+      parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
+      strict: true,
+      execute: tools.refund.execute,
+    }) as unknown as { name: string };
+    names.push(tools.refund.execute.name, built.name);
+    return { done: 1, writes: 0 };
+  }, { target: "tools", operations: { refund: "write" } });
+  assert.deepEqual(names, Array(4).fill("refund_order"));
 });

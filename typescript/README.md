@@ -5,14 +5,16 @@ ones: the same experiment definitions, the same records and the same verdicts,
 with no Python, .NET, server or account behind it ([ADR 0038](../docs/adr/0038-typescript-engine.md)).
 It is an ES module for Node.js 22 or later and has no runtime dependency.
 
-This is slices 1 to 7 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine):
+This is slices 1 to 9 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine):
 the experiment model, the engine, the record reader, a `perturb` command line
 with the built-in simulations and reports, facts, failure domains, semantic
 profiles, the adapter port, exploration, model faults over `fetch`, MCP
 tool calls and A2A messages over `fetch`, pools and comparisons, a
-package that installs offline, and the `perturb.dev/v2` semantic envelope
-with its `semantic` commands. Every command and record of the Python and
-.NET SDKs is supported. It is not published to npm.
+package that installs offline, the `perturb.dev/v2` semantic envelope
+with its `semantic` commands, tool definitions, scripted and recorded models,
+an agent host, and the harness that attaches to an existing agent. Every
+command and record of the Python and .NET SDKs is supported, except
+`init --agent`. It is not published to npm.
 
 ## Install from a clone
 
@@ -30,11 +32,10 @@ SDK and the A2A JavaScript SDK that the adapter tests drive. It runs with
 `--ignore-scripts`, so no package runs code while it installs.
 
 The tarball holds `package.json`, this README, the license and the build of
-`src`: the four entry points `perturb-agents`, `perturb-agents/fetch`,
-`perturb-agents/mcp` and `perturb-agents/a2a` with their type declarations,
-the `perturb` command and its report templates. It has no runtime dependency
-and no install script, so `npm install --offline` installs it with an empty
-cache.
+`src`: the entry points `perturb-agents`, `perturb-agents/fetch`, `/mcp`,
+`/a2a`, `/tools`, `/scripted` and `/host` with their type declarations, the
+`perturb` command and its report templates. It has no runtime dependency and no
+install script, so `npm install --offline` installs it with an empty cache.
 
 ## Put your own agent under test
 
@@ -113,6 +114,128 @@ The same definition, as a JSON file, runs unchanged under the Python and C#
 SDKs and their command lines, and the three engines write the same record for
 it.
 
+## Attach the agent you already have
+
+When the agent exists, you do not write the scenario. `attach` takes the
+factory that builds the agent, a function that builds a fresh system of record
+and the function that runs one request; you state the business rules as
+measures of that system of record. Perturb then finds the tools, runs the
+request once without faults, tries every fault at every call, and reports each
+set of faults that broke a rule
+([guide](../docs/guide/attach.md), [ADR 0087](../docs/adr/0087-typescript-attach-harness.md)):
+
+```ts
+// Attach Perturb to the agent you already have: its factory, a fresh ledger for
+// every run and two business rules. Runs offline with only perturb-agents.
+import { attach } from "perturb-agents";
+import { wireTools } from "perturb-agents/tools";
+
+// The production code: tools over a ledger, and an agent that retries a refund.
+function makeTools(ledger: string[]) {
+  return {
+    refund_status: {
+      description: "Read whether an order was refunded.",
+      execute: async (order: string) => (ledger.includes(order) ? "refunded" : "none"),
+    },
+    issue_refund: {
+      description: "Refund an order.",
+      execute: async (order: string) => {
+        ledger.push(order);
+        return "refunded";
+      },
+    },
+  };
+}
+
+function createAgent(tools: ReturnType<typeof makeTools>, checkBeforeRetry: boolean) {
+  return async (order: string) => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        if (attempt > 0 && checkBeforeRetry && (await tools.refund_status.execute(order)) === "refunded") break;
+        await tools.issue_refund.execute(order);
+        break;
+      } catch {
+        // The call failed: try once more.
+      }
+    }
+    return "Your refund is on its way.";
+  };
+}
+
+// Perturb: wire the tools, then state the rules over the ledger.
+function refunds(checkBeforeRetry: boolean) {
+  const harness = attach(
+    (ledger: string[], wiring) => createAgent(wireTools(wiring, makeTools(ledger)), checkBeforeRetry),
+    {
+      environment: (): string[] => [],
+      send: (agent, prompt) => agent(prompt),
+      name: "refunds",
+      reads: ["refund_status"],
+      commits: { issue_refund: (ledger) => ledger.length },
+    },
+  );
+  harness.invariant("An order is refunded at most once", (ledger) => ledger.length, { atMost: 1 });
+  harness.goal("The order is refunded", (ledger) => ledger.length === 1);
+  return harness;
+}
+
+for (const [variant, checkBeforeRetry] of [["broken", false], ["fixed", true]] as const) {
+  const search = await refunds(checkBeforeRetry).explore("order-1", { variant });
+  console.log(`${search.summary()}\n`);
+}
+```
+
+It prints:
+
+```text
+Perturb found 1 finding in refunds (broken), in 1 group.
+
+Group 1: An order is refunded at most once, after a fault on issue_refund
+Finding 1: response_loss on issue_refund #1
+  Violated rule: An order is refunded at most once
+    expected at most 1, actual 2
+  Failed 1 of 1 treatments.
+  Observed in the treatment:
+    1. issue_refund committed
+    2. Perturb: issue_refund lost its reply after it committed
+    3. issue_refund committed
+  Reproduce: finding-1.json (call write())
+  Hints, not proven by the run:
+    - A write committed but its reply was lost. If the agent wrote again, look at idempotency keys and at whether it reads the system of record before it retries.
+
+Searched 9 candidates of up to 2 faults; complete.
+
+Perturb found no finding in refunds (fixed).
+
+Searched 15 candidates of up to 2 faults; complete.
+```
+
+- An agent on a model builds its SDK client on `wireModel(wiring, fetch)` from
+  `perturb-agents/fetch`. The search then also tries the model's failures, such
+  as a 500, a truncated answer or the same tool call twice.
+- A tool is wired when the agent gets the definition that `wireTools` returned.
+  JavaScript shows Perturb no call of a raw function, so `wireModel` checks
+  what the model is offered: a request with a tool that the harness does not
+  know ends the arm as Infrastructure Error before it is sent.
+  `wiring.offer([{ name }])` states a tool that needs no fault.
+- `search.write("perturb-findings")` writes `explore.json` and a definition
+  per finding, and `harness.reproduce(path, prompt)` runs one again as a
+  regression test.
+- `explore(prompt, { parallel: 4 })` runs up to four candidates at once. With
+  a `workload` in `attach`'s options, `{ resume: "explore.json" }` continues a
+  saved search of the same workload and prompt
+  ([guide](../docs/guide/explore.md)).
+- `runHost` from `perturb-agents/host` gives the harness a command line with
+  `explore`, `accept`, `gate` and `reproduce`:
+
+  ```ts
+  process.exitCode = await runHost((variant) => refunds(variant === "fixed"), { variants: ["broken", "fixed"] });
+  ```
+
+[`reference/support/typescript`](../reference/support/typescript) attaches an
+agent on the OpenAI SDK, and prints the same summaries as its Python and C#
+copies.
+
 ## The API beside the other SDKs
 
 | TypeScript | Python | C# |
@@ -128,6 +251,10 @@ it.
 | `session.instrument(name, fn)` | `@session.instrument(name)` | `trial.CallAsync` around the call |
 | `instrumentTools(session, definitions, { commits, fixtures })` from `perturb-agents/tools` | `perturb.adapters.tools.instrument` | `trial.Instrument` |
 | `new ScriptedModel(script, { model })` and its `fetch` from `perturb-agents/scripted` | `perturb.adapters.scripted.ScriptedModel(script, model=...)` | `new Perturb.Adapters.ScriptedModel(script, model)` |
+| `attach(agent, { environment, send, ... })` | `attach(agent, environment=..., send=...)` | `Harness.Attach(agent, environment, send, options)` |
+| `wireModel(wiring, fetch)` from `perturb-agents/fetch` | `perturb.adapters.transport.wire_model(wiring, transport)` | `wiring.Model(handler)` |
+| `wireTools(wiring, definitions)` from `perturb-agents/tools` | `perturb.adapters.tools.wire_tools(wiring, functions)` | `wiring.Tool(name, call)`, `wiring.Chat(client)` |
+| `await runHost(factory, { variants })` from `perturb-agents/host` | `perturb.host.main(factory, variants=...)` | `await PerturbHost.RunAsync(args, factory, variants)` |
 | `faultFetch(session, fetch, { operation, agent, errorNote, proposal })` from `perturb-agents/fetch` | `FaultTransport(session, inner, operation=..., agent=..., error_note=..., proposal=...)` | `new FaultHttpHandler(trial, inner, operation, agent, errorNote) { Proposal = ... }` |
 | `new ProposalSwap(tape, { function, subjectField, amountField, requested, substitute, amount })` and `PROPOSAL_INTERVENTIONS` from `perturb-agents/fetch` | `ProposalSwap(tape, function=..., subject_field=..., amount_field=..., requested=..., substitute=..., amount=...)` and `PROPOSAL_INTERVENTIONS` | `new ProposalSwap(tape, function, subjectField, amountField, requested, substitute, amount)` |
 | `wireFetch(session, fetch, { commits, fixtures, agent })` from `perturb-agents/mcp` | `perturb.adapters.mcp.WireTransport(session, inner, commits=..., fixtures=..., agent=...)` | `new McpWireHandler(trial, inner, commits, fixtures, agent)` |
@@ -377,9 +504,10 @@ before returning; it is refused rather than reporting an unobserved write.
 For that SDK, instrument the options object before passing it to `tool(...)`,
 then pass the resulting SDK tool to the agent.
 The host must supply the entire map and actually use the checked snapshot.
-TypeScript's attach harness and automatic discovery are not available yet:
-calls through other objects, alternative entry points or captured originals
-are invisible to this adapter.
+Calls through other objects, alternative entry points or captured originals
+are invisible to this adapter. In a [harness](#attach-the-agent-you-already-have),
+`wireTools` offers and instruments the map, and `wireModel` refuses a request
+that offers the model any other tool.
 
 ### A scripted model
 
@@ -829,6 +957,9 @@ placement in the search ([ADR 0066](../docs/adr/0066-redelivery-and-same-site-pl
 (`perturb-agents/fetch`);
 MCP tool calls over Streamable HTTP (`perturb-agents/mcp`); A2A messages
 over JSON-RPC (`perturb-agents/a2a`);
+tool definitions (`perturb-agents/tools`) and scripted and recorded models
+(`perturb-agents/scripted`); the attach harness and its host command line
+(`perturb-agents/host`);
 exploration and its boundary; pools, comparisons and their paired test; the
 `perturb.dev/v2` semantic envelope, its records and its search; the
 `semantic`, `init`, `validate`, `run`, `replay`, `report`, `compare`, `pool`,
@@ -869,7 +1000,8 @@ The tests run the shared conformance vectors:
 - `mcp-wire.json` and `mcp-tools.json` for the MCP adapter, through the
   official MCP TypeScript SDK;
 - `a2a-wire.json` for the A2A adapter, through the A2A JavaScript SDK's client
-  and server.
+  and server;
+- `rule-ids.json` and `host.json` for the harness and its host.
 
 These three SDKs, the OpenAI Agents SDK, the Vercel AI SDK and
 `@langchain/core` are the package's only other development dependencies. No

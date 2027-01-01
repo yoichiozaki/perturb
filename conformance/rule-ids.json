@@ -1,11 +1,13 @@
 {
-  "description": "The id an attached harness gives a rule from its text (#59): its ASCII words, [A-Za-z0-9]+, with only ASCII letters lowered, joined by hyphens up to 48 characters, with 'rule-' before a leading digit. Any other character separates words, even one whose lower case is ASCII. A text without an ASCII word has no id, and the host must give one. python/tests/test_harness.py and dotnet/Perturb.Tests/HarnessTests.cs read every case.",
+  "description": "The id an attached harness gives a rule from its text (#59): its ASCII words, [A-Za-z0-9]+, with only ASCII letters lowered, joined by hyphens up to 48 characters, with 'rule-' before a leading digit. Any other character separates words, even one whose lower case is ASCII. A text without an ASCII word has no id, and the host must give one. python/tests/test_harness.py, dotnet/Perturb.Tests/HarnessTests.cs and typescript/test/harness.test.ts read every case.",
   "cases": [
     {"text": "A customer is charged at most once", "id": "a-customer-is-charged-at-most-once"},
     {"text": "Don't refund twice!", "id": "don-t-refund-twice"},
     {"text": "2 approvals before payment", "id": "rule-2-approvals-before-payment"},
     {"text": "Caf\u00e9: no double charge", "id": "caf-no-double-charge"},
     {"text": "every word here counts until the forty eight character limit is hit", "id": "every-word-here-counts-until-the-forty-eight"},
+    {"text": "A refund is posted at most once for every ticket", "id": "a-refund-is-posted-at-most-once-for-every-ticket"},
+    {"text": "A refund is posted at most once for each customer", "id": "a-refund-is-posted-at-most-once-for-each"},
     {"text": "\u0130stanbul orders ship once", "id": "stanbul-orders-ship-once"},
     {"text": "ID \u0130D id", "id": "id-d-id"},
     {"text": "\u212aeep one refund", "id": "eep-one-refund"},

@@ -280,7 +280,7 @@ def main():
                     "--input-type=module",
                     "-e",
                     "for (const entry of ['', '/fetch', '/mcp', '/a2a', '/tools', "
-                    "'/scripted']) "
+                    "'/scripted', '/host']) "
                     "await import('perturb-agents' + entry); "
                     "const p = await import('perturb-agents'); "
                     "if (typeof p.run !== 'function' || typeof p.pool !== 'function') "
@@ -290,19 +290,23 @@ def main():
                 assert (
                     root / "node_modules/perturb-agents/dist/src/index.d.ts"
                 ).is_file()
-                # The README's example as a user saves and runs it (Node.js 22.18 or
-                # later strips the types), printing what the README shows.
-                (root / "first-agent.ts").write_bytes(
-                    (ROOT / "typescript/examples/first-agent.ts").read_bytes()
-                )
-                printed = check("node", "first-agent.ts", cwd=root).decode()
-                printed = printed.replace("\r\n", "\n")
+                # The README's examples as a user saves and runs them (Node.js 22.18
+                # or later strips the types), printing what the README shows.
                 readme = (ROOT / "typescript/README.md").read_text(encoding="utf-8")
-                assert printed.startswith("broken failed\n"), printed
-                assert f"```text\n{printed}```\n" in readme.replace("\r\n", "\n"), (
-                    "typescript/README.md shows other output",
-                    printed,
-                )
+                for example, begins in (
+                    ("first-agent.ts", "broken failed\n"),
+                    ("attach-agent.ts", "Perturb found 1 finding in refunds (broken)"),
+                ):
+                    (root / example).write_bytes(
+                        (ROOT / "typescript/examples" / example).read_bytes()
+                    )
+                    printed = check("node", example, cwd=root).decode()
+                    printed = printed.replace("\r\n", "\n").rstrip("\n")
+                    assert printed.startswith(begins), printed
+                    assert f"```text\n{printed}\n```\n" in readme, (
+                        "typescript/README.md shows other output",
+                        printed,
+                    )
                 scripts = root / "node_modules" / ".bin"
             names = {"typescript": "perturb.cmd"} if os.name == "nt" else {}
             cli = scripts / names.get(

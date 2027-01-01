@@ -9287,6 +9287,656 @@ DISTILL_TYPESCRIPT = [
 ]
 
 
+# The TypeScript harness, its wiring and its host (#89, ADR 0087): each rule that
+# the harness.py, host.py, Harness.cs and Host.cs controls hold, and what only this
+# runtime does. Each must fail the suite of its module.
+HARNESS_TYPESCRIPT = [
+    # The harness: what an arm receives and how its rules are judged.
+    (
+        "harness.ts",
+        "    void operation;\n    return this.arm !== null;\n",
+        "    void operation;\n    return true;\n",
+    ),
+    (
+        "harness.ts",
+        "if (this.seen[what].has(value)) {",
+        "if (this.seen[what].has(value) && false) {",
+    ),
+    (
+        "harness.ts",
+        'if (typeof value !== "object" && typeof value !== "function") {\n      return refuse(\n',
+        'if (typeof value !== "object" && typeof value !== "function") {\n      return void ((text: string): string => text)(\n',
+    ),
+    ("harness.ts", '[Symbol.asyncDispose, Symbol.dispose, "close"]', '["close"]'),
+    (
+        "harness.ts",
+        "      await close(environment);\n",
+        "      if (environment === null) await close(environment);\n",
+    ),
+    (
+        "harness.ts",
+        "const unknown = Object.keys(options).find((name) => !names.includes(name));",
+        "const unknown = Object.keys(options).find((name) => !names.includes(name) && false);",
+    ),
+    (
+        "harness.ts",
+        "text.match(/[A-Za-z0-9]+/g)",
+        "text.toLowerCase().match(/[a-z0-9]+/g)",
+    ),
+    (
+        "harness.ts",
+        "if (longer.length > ID_LENGTH) break;",
+        "if (longer.length > ID_LENGTH + 1) break;",
+    ),
+    ("harness.ts", "`rule-${slug}`.slice(0, ID_LENGTH)", "`rule-${slug}`"),
+    (
+        "harness.ts",
+        '...(this.goal ? { arm: "control" } : {}) });',
+        '...(this.goal && false ? { arm: "control" } : {}) });',
+    ),
+    (
+        "harness.ts",
+        "if (observation.treatment) return true;",
+        "if (observation.treatment && false) return true;",
+    ),
+    (
+        "harness.ts",
+        'if (typeof value !== "boolean") {',
+        'if (typeof value !== "boolean" && typeof value !== "number") {',
+    ),
+    (
+        "harness.ts",
+        'if (typeof value !== "number" || !Number.isInteger(value)) {',
+        'if (typeof value !== "number") {',
+    ),
+    ("harness.ts", "if (value < 0 || value > MAX_METRIC) {", "if (value < 0) {"),
+    (
+        "harness.ts",
+        "(!Number.isInteger(bound) || bound < 0 || bound > MAX_METRIC)",
+        "(!Number.isInteger(bound) || bound < 0)",
+    ),
+    (
+        "harness.ts",
+        "atMost !== null && atLeast !== null && atLeast > atMost",
+        "atMost !== null && atLeast !== null && atLeast > atMost + 1",
+    ),
+    (
+        "harness.ts",
+        "if (this.stated.some((r) => r.id === id)) {",
+        "if (this.stated.some((r) => r.id === id) && false) {",
+    ),
+    (
+        "harness.ts",
+        "options.atMost < 0 || options.atMost > 256",
+        "options.atMost < 0 || options.atMost > 257",
+    ),
+    (
+        "harness.ts",
+        "      ...this.budgets(),\n",
+        "      ...this.budgets().slice(0, 0),\n",
+    ),
+    (
+        "harness.ts",
+        "...(this.answers ? [answerCheck()] : []),",
+        "...(!this.answers ? [answerCheck()] : []),",
+    ),
+    (
+        "harness.ts",
+        "error instanceof HarnessError || session.escaped(error)) throw error;",
+        "error instanceof HarnessError || error instanceof Injected) throw error;",
+    ),
+    (
+        "harness.ts",
+        "error instanceof HarnessError || session.escaped(error)) throw error;",
+        "session.escaped(error)) throw error;",
+    ),
+    (
+        "harness.ts",
+        "if (unfinished(await this.options.send(agent, prompt, session.signal))) {",
+        "if (unfinished(await this.options.send(agent, prompt, session.signal)) && false) {",
+    ),
+    (
+        "harness.ts",
+        "          session.note(NOTE, { agent: this.name });\n",
+        "          void NOTE;\n",
+    ),
+    (
+        "harness.ts",
+        "session.blamed = error ?? new Error(`The request handler threw ${String(error)}`);",
+        "void (error ?? new Error(`The request handler threw ${String(error)}`));",
+    ),
+    (
+        "harness.ts",
+        "if (answered && this.answers) session.mark(",
+        "if ((answered || this.answers) && this.answers) session.mark(",
+    ),
+    ("harness.ts", "        await session.settle();\n", ""),
+    # What the agent offers, and the text that says what cannot be tested.
+    (
+        "harness.ts",
+        "if (tool.agent !== undefined && !LABEL.test(tool.agent)) {",
+        "if (tool.agent !== undefined && !LABEL.test(tool.agent) && false) {",
+    ),
+    (
+        "harness.ts",
+        "if (wiring.seams.has(tool.name) || tools.has(tool.name)) {",
+        "if (wiring.seams.has(tool.name)) {",
+    ),
+    (
+        "harness.ts",
+        "    if (unknown.length > 0) {\n",
+        "    if (unknown.length > 0 && false) {\n",
+    ),
+    (
+        "harness.ts",
+        '!(first === "reads" && second === "stale")',
+        '!(first === "reads" && second !== "")',
+    ),
+    (
+        "harness.ts",
+        'if (tool.readOnly === true) return { tool, capability: "read", source: "metadata" };',
+        'if (tool.readOnly === true) return { tool, capability: "call", source: "metadata" };',
+    ),
+    (
+        "harness.ts",
+        'if (capability === "call" && source === "unknown") {',
+        'if (capability === "call" && source === "declared") {',
+    ),
+    (
+        "harness.ts",
+        '} else if (capability === "call" && tool.readOnly === false) {',
+        '} else if (capability === "call" && tool.readOnly === false && false) {',
+    ),
+    (
+        "harness.ts",
+        'if (!this.seams.includes("model")) gaps.push(',
+        'if (!this.seams.includes("model") && false) gaps.push(',
+    ),
+    ("harness.ts", "if (this.goals === 0) {", "if (this.goals < 0) {"),
+    (
+        "harness.ts",
+        "if (this.invariants === 0) gaps.push(",
+        "if (this.invariants < 0) gaps.push(",
+    ),
+    (
+        "harness.ts",
+        "lines.push(tool.agent !== undefined ? `${row}  by ${tool.agent}` : row);",
+        "lines.push(row);",
+    ),
+    (
+        "harness.ts",
+        "abortable(this.discover(), signal ?? null)",
+        "abortable(this.discover(), null)",
+    ),
+    # A finding run again: judged as the harness judges, and never on a live model.
+    (
+        "harness.ts",
+        'if (scripted) throw new ValidationError("The attached agent cannot run a recorded script");',
+        'if (scripted && false) throw new ValidationError("The attached agent cannot run a recorded script");',
+    ),
+    (
+        "harness.ts",
+        "if (plan.target !== this.name) {",
+        "if (plan.target !== this.name && false) {",
+    ),
+    (
+        "harness.ts",
+        "options.historical === true ? null : this.drift(plan.checks)",
+        "options.historical !== true ? null : this.drift(plan.checks)",
+    ),
+    (
+        "harness.ts",
+        'if (check.kind === "evaluator" && !goals.has(String(check.name))) {',
+        'if (check.kind === "evaluator" && !goals.has(String(check.name)) && false) {',
+    ),
+    (
+        "harness.ts",
+        "if (alike(judged, stated)) continue;",
+        "if (judged.length > 0) continue;",
+    ),
+    (
+        "harness.ts",
+        "for (const budget of budgets) {",
+        "for (const budget of budgets.slice(0, 0)) {",
+    ),
+    (
+        "harness.ts",
+        "budgets.some((b) => same(b, check))) continue;",
+        "budgets.some((b) => same(b, check)) || ids.size > 0) continue;",
+    ),
+    ("harness.ts", "if (answers > 1) return", "if (answers > 2) return"),
+    (
+        "harness.ts",
+        "if ((answers === 1) !== this.answers) {",
+        "if ((answers === 1) !== this.answers && false) {",
+    ),
+    (
+        "harness.ts",
+        'const subject = check.metric === null ? "" : `${check.metric} as `;',
+        'const subject = "";',
+    ),
+    (
+        "harness.ts",
+        'const where = check.arm === "control" ? " in every control" : "";',
+        'const where = "";',
+    ),
+    ("harness.ts", "      manifest: this.manifest,\n", ""),
+    (
+        "harness.ts",
+        "      manifest: this.manifest,\n      ...(signal !== undefined ? { signal } : {}),\n",
+        "      manifest: this.manifest,\n      ...(signal !== undefined ? { signal: new AbortController().signal } : {}),\n",
+    ),
+    # The search: its seams alone, its cases, its clock and its labels.
+    ("harness.ts", "        alone: capabilities.seams,\n", "        alone: [],\n"),
+    (
+        "harness.ts",
+        "const identity = this.identity(manifest, request);",
+        "const identity = this.identity(false ? manifest : {}, request);",
+    ),
+    (
+        "harness.ts",
+        "labels({ ...this.manifest, ...options.manifest })",
+        "labels({ ...options.manifest, ...this.manifest })",
+    ),
+    (
+        "harness.ts",
+        "...capabilities.stale.map((name) => Fault.parse(",
+        "...capabilities.stale.slice(0, 0).map((name) => Fault.parse(",
+    ),
+    ("harness.ts", "minutes > 0 && minutes <= MAX_MINUTES)) {", "minutes > 0)) {"),
+    ("harness.ts", "|| performance.now() >= deadline;", "|| deadline < 0;"),
+    (
+        "harness.ts",
+        "if (cases === undefined || cases.includes(name)) searches.set(",
+        "if (cases === undefined || cases.length > 0) searches.set(",
+    ),
+    ("harness.ts", "n.toLowerCase() === name.toLowerCase()", "n === name"),
+    (
+        "harness.ts",
+        'if (name.endsWith(".") || DEVICE.test(name)) {',
+        'if (name.endsWith(".") || (DEVICE.test(name) && false)) {',
+    ),
+    (
+        "harness.ts",
+        'if (typeof prompt !== "string" || prompt.trim() === "") {',
+        'if (typeof prompt !== "string") {',
+    ),
+    # A search that runs arms at once, or continues a saved one (ADR 0074).
+    (
+        "harness.ts",
+        "if (parallel > 1) await this.probe();",
+        "if (parallel > MAX_PARALLEL) await this.probe();",
+    ),
+    ("harness.ts", "parallel === 1 || broken.length === 0", "broken.length === 0"),
+    ("harness.ts", "stop: () => stopped() || !isolated(),", "stop: stopped,"),
+    (
+        "harness.ts",
+        "if (!isolated()) throw broken[0];",
+        "if (!isolated() && false) throw broken[0];",
+    ),
+    (
+        "harness.ts",
+        "(cases === undefined ? this.named : new Set(cases)).size !== 1",
+        "(cases === undefined ? this.named : new Set(cases)).size === 0",
+    ),
+    (
+        "harness.ts",
+        "if (resume !== undefined && this.workload === null) {",
+        "if (resume !== undefined && this.workload === null && false) {",
+    ),
+    (
+        "harness.ts",
+        "...(saved !== undefined ? { resume: saved } : {}),",
+        "...(saved !== undefined && saved.complete ? { resume: saved } : {}),",
+    ),
+    (
+        "harness.ts",
+        'if (saved.manifest["perturb.sdk"] !== "typescript") {',
+        'if (saved.manifest["perturb.sdk"] === undefined) {',
+    ),
+    (
+        "harness.ts",
+        "stated.get(entry) !== identity[entry])",
+        "stated.has(entry) && Object.hasOwn(identity, entry) && stated.get(entry) !== identity[entry])",
+    ),
+    (
+        "harness.ts",
+        "if (own !== undefined) throw new ValidationError(",
+        "if (own !== undefined && false) throw new ValidationError(",
+    ),
+    ("harness.ts", 'workload.trim() === ""', 'workload === ""'),
+    (
+        "harness.ts",
+        "workload === undefined ? null : fingerprint(workload)",
+        "workload === undefined ? null : workload",
+    ),
+    (
+        "harness.ts",
+        "[PROMPT]: fingerprint(prompt)",
+        "[PROMPT]: fingerprint(prompt.slice(0, 0))",
+    ),
+    # The summaries and the files of a search.
+    ("harness.ts", "        first.unhandled,\n", "        false,\n"),
+    ("harness.ts", "failed + passed + missed,", "failed + (passed + missed) * 0,"),
+    (
+        "harness.ts",
+        "this.findings = [...this.cases.values()].flatMap((s) => s.findings);",
+        "this.findings = [];",
+    ),
+    (
+        "harness.ts",
+        "this.case === null ? file : `${this.case}/${file}`",
+        "this.case === null ? file : file",
+    ),
+    (
+        "harness.ts",
+        'if (this.stopped && failed?.issues.length === 1 && failed.issues[0] === "aborted") {',
+        "if (this.stopped && failed === undefined) {",
+    ),
+    (
+        "harness.ts",
+        "        ...this.whyControlFailed(e),\n",
+        "        ...this.whyControlFailed(e).slice(0, 0),\n",
+    ),
+    (
+        "harness.ts",
+        "const first = Math.max(0, steps.length - LAST_STEPS);",
+        "const first = Math.min(0, steps.length - LAST_STEPS);",
+    ),
+    (
+        "harness.ts",
+        "const trying = alone.length > 0 ?",
+        "const trying = alone.length < 0 ?",
+    ),
+    (
+        "harness.ts",
+        "if (pending > 0) return `incomplete:",
+        "if (pending < 0) return `incomplete:",
+    ),
+    (
+        "harness.ts",
+        "new Set(e.varied.map((v) => JSON.stringify([v.operation, v.agent, v.invocation]))).size",
+        "e.varied.length",
+    ),
+    (
+        "harness.ts",
+        '["violation", "incomplete"] as const).find(',
+        '["incomplete", "violation"] as const).find(',
+    ),
+    (
+        "harness.ts",
+        "for (const name of this.cases.keys()) claim(",
+        "for (const name of [...this.cases.keys()].slice(0, 0)) claim(",
+    ),
+    (
+        "harness.ts",
+        "for (const [name, found] of this.cases) found.write(child(folder, name));",
+        "for (const [, found] of this.cases) found.write(folder);",
+    ),
+    ("harness.ts", '["run.json", "pool.json", "explore.json", "campaign.json"]', "[]"),
+    (
+        "harness.ts",
+        "fault.agent !== null && fault.agent !== agent ?",
+        "fault.agent !== null && fault.agent !== agent && false ?",
+    ),
+    (
+        "harness.ts",
+        'event.name === ANSWERED && who === "") continue;',
+        'event.name === ANSWERED && who !== "") continue;',
+    ),
+    ("harness.ts", "(calls.get(event.call) ?? last)?.name", "last?.name"),
+    (
+        "harness.ts",
+        '    if (check.kind === "calls") {\n      const made =',
+        '    if (check.kind === "calls" && false) {\n      const made =',
+    ),
+    (
+        "harness.ts",
+        "const violation = rule.checks().some((c) => same(c, check))",
+        "const violation = rule.checks().length > 0",
+    ),
+    ("harness.ts", '["unhandled", "exhausted"].includes(', '["unhandled"].includes('),
+    (
+        "harness.ts",
+        "text === thrown(error) ? cause(error) : text",
+        'text === thrown(error) && cause(error) !== "" ? `${text}: ${(error as Error).message}` : text',
+    ),
+    (
+        "harness.ts",
+        "error.errors.length > 0 && error.errors.every(signals)",
+        "error.errors.length > 0 && error.errors.some(signals) && false",
+    ),
+    # How the harness is wired: a tool that is offered but not registered must end
+    # the arm before the model can call it (the negative control of #89).
+    (
+        "fetch.ts",
+        "if (unwired !== undefined) {\n      throw port.defect(",
+        "if (unwired !== undefined && false) {\n      throw port.defect(",
+    ),
+    (
+        "fetch.ts",
+        "      throw port.defect(\n        new HarnessError(\n",
+        "      throw ((error: Error): Error => error)(\n        new HarnessError(\n",
+    ),
+    (
+        "fetch.ts",
+        "if (Array.isArray(group)) return group.flatMap(named);",
+        "if (Array.isArray(group)) return [];",
+    ),
+    (
+        "fetch.ts",
+        'if (type !== "function" && type !== "custom") return [];',
+        'if (type !== "function") return [];',
+    ),
+    (
+        "fetch.ts",
+        'get(isObject(nested) ? nested : tool, "name")',
+        'get(isObject(nested) ? tool : tool, "name")',
+    ),
+    (
+        "fetch.ts",
+        "  wiring.seam(operation, INTERVENTIONS);\n",
+        "  wiring.seam(operation);\n",
+    ),
+    (
+        "fetch.ts",
+        "if (!wiring.faulted(operation)) return inner;",
+        "if (!wiring.faulted(operation) && false) return inner;",
+    ),
+    (
+        "fetch.ts",
+        '    errorNote: "provider_error",\n    retryAfter: options.retryAfter ?? true,\n',
+        "    retryAfter: options.retryAfter ?? true,\n",
+    ),
+    ("fetch.ts", "retryAfter: options.retryAfter ?? true,", "retryAfter: true,"),
+    (
+        "fetch.ts",
+        "return send(input, sent);",
+        "return send(input, sent === init ? sent : init);",
+    ),
+    (
+        "tools.ts",
+        "if (Array.isArray(definitions)) throw",
+        "if (Array.isArray(definitions) && false) throw",
+    ),
+    ("tools.ts", "      executor(name, definition);\n", ""),
+    (
+        "tools.ts",
+        'if (typeof own === "string" && own !== name) {',
+        'if (typeof own === "string" && own !== name && false) {',
+    ),
+    (
+        "tools.ts",
+        "...(options.agent !== undefined ? { agent: options.agent } : {}),",
+        "...(options.agent !== undefined && false ? { agent: options.agent } : {}),",
+    ),
+    (
+        "tools.ts",
+        "if (wiring.discovering) return definitions",
+        "if (wiring.discovering && false) return definitions",
+    ),
+    ("tools.ts", "    commits: wiring.probes(),\n", ""),
+    ("tools.ts", "    fixtures: wiring.fixtures(),\n", ""),
+    ("tools.ts", "agent: options.agent ?? wiring.agent,", "agent: wiring.agent,"),
+    (
+        "tools.ts",
+        "{ value: (original as Function).name, configurable: true }",
+        '{ value: "value", configurable: true }',
+    ),
+    # A team's own host (ADR 0057) and the grammar it shares.
+    (
+        "host.ts",
+        "if (!Array.isArray(variants) || variants.length === 0) {",
+        "if (variants.length === 0) {",
+    ),
+    (
+        "host.ts",
+        "if (new Set(variants).size !== variants.length) throw",
+        "if (new Set(variants).size !== variants.length && false) throw",
+    ),
+    (
+        "host.ts",
+        'error.message.startsWith("unrecognized arguments:") ? PROG : prog',
+        'error.message.startsWith("unrecognized arguments:") ? prog : prog',
+    ),
+    (
+        "host.ts",
+        "if (stopping || !SEARCHES.includes(command)) {",
+        "if (stopping && SEARCHES.includes(command)) {",
+    ),
+    (
+        "host.ts",
+        "if (stopping || !SEARCHES.includes(command)) {",
+        "if (stopping || SEARCHES.includes(command)) {",
+    ),
+    (
+        "host.ts",
+        "if (!(harness instanceof Harness)) throw",
+        "if (!(harness instanceof Harness) && false) throw",
+    ),
+    ("host.ts", "if (harness.cases.size === 0) {", "if (harness.cases.size < 0) {"),
+    (
+        "host.ts",
+        "(stopFile !== null && existsSync(stopFile))",
+        "(stopFile !== null && !existsSync(stopFile))",
+    ),
+    ("host.ts", "    if (signal.aborted) {\n", "    if (signal.aborted && false) {\n"),
+    (
+        "host.ts",
+        "if (!(error instanceof ValidationError || system)) throw error;",
+        "if (!(error instanceof ValidationError || (system && false))) throw error;",
+    ),
+    ("host.ts", '    process.removeListener("SIGINT", interrupt);\n', ""),
+    ("host.ts", "[...new Set(options.cases)]", "[...options.cases]"),
+    (
+        "host.ts",
+        "if (resume !== null && cases.length !== 1) {",
+        "if (resume !== null && cases.length !== 1 && false) {",
+    ),
+    ("host.ts", "{ parallel: Number(options.parallel) }", "{ parallel: 1 }"),
+    (
+        "host.ts",
+        "...(resume === null ? {} : { resume }),",
+        '...(resume === null || resume !== "" ? {} : { resume }),',
+    ),
+    (
+        "host.ts",
+        "minutes >= 1 && minutes <= MAX_MINUTES",
+        "minutes >= 1 && minutes <= MAX_MINUTES + 1",
+    ),
+    ("host.ts", "if (!isFile(path)) {", "if (!isFile(path) && false) {"),
+    (
+        "host.ts",
+        'for (const name of cases) claim(child(out, name), "exploration");',
+        'for (const name of cases.slice(0, 0)) claim(child(out, name), "exploration");',
+    ),
+    ("host.ts", "if (ran % PROGRESS !== 0) return;", "if (ran % PROGRESS < 0) return;"),
+    (
+        "host.ts",
+        "{ budget: Number(options.budget) }",
+        "{ budget: Number(options.budget) + 1 }",
+    ),
+    (
+        "host.ts",
+        "{ depth: Number(options.depth) }",
+        "{ depth: Number(options.depth) + 1 }",
+    ),
+    (
+        "host.ts",
+        "    if (!found.complete) {\n",
+        "    if (!found.complete && false) {\n",
+    ),
+    (
+        "host.ts",
+        'found.control === "violation" ? "violation" : "incomplete"',
+        'found.control === "violation" ? "incomplete" : "incomplete"',
+    ),
+    (
+        "host.ts",
+        "  return exitCode({ verdict });\n",
+        '  return exitCode({ verdict: "passed" });\n',
+    ),
+    (
+        "host.ts",
+        "if (evidence !== undefined) {",
+        "if (evidence !== undefined && false) {",
+    ),
+    (
+        "host.ts",
+        '"explore.json")) && !harness.cases.has(name)) {',
+        '"explore.json")) && !harness.cases.has(name) && false) {',
+    ),
+    (
+        "host.ts",
+        "`## Perturb gate: ${name} ${variant}: ${verdict}`",
+        "`## Perturb gate: ${name}${variant.slice(0, 0)}: ${verdict}`",
+    ),
+    (
+        "host.ts",
+        "if (data.length > DEFINITION_LIMIT) {",
+        "if (data.length > DEFINITION_LIMIT + 1) {",
+    ),
+    ("host.ts", "FINDING.exec(name)?.[1]", "FINDING.exec(name)?.[0]"),
+    (
+        "host.ts",
+        "{ variant: options.variant, signal });",
+        "{ variant: options.variant, ...(signal.aborted ? { signal } : {}) });",
+    ),
+    ("arguments.ts", '  "host accept": ["--baseline"],\n', ""),
+    ("arguments.ts", '  "host gate": ["--baseline"],\n', ""),
+    (
+        "arguments.ts",
+        'command.startsWith("host ") && command !== "host reproduce"',
+        'command.startsWith("host ")',
+    ),
+    (
+        "arguments.ts",
+        '"host gate": [...SEARCHING, "--baseline", "--out"],',
+        '"host gate": [...SEARCHING, "--resume", "--baseline", "--out"],',
+    ),
+    (
+        "arguments.ts",
+        '  "--budget",\n  "--parallel",\n  "--bound",\n',
+        '  "--budget",\n  "--bound",\n',
+    ),
+    (
+        "arguments.ts",
+        '"host capabilities": ["--variant"],',
+        '"host capabilities": ["--variant", "--budget"],',
+    ),
+    (
+        "arguments.ts",
+        'values.get("--variant") ?? variants?.[0] ?? "fixed"',
+        'values.get("--variant") ?? variants?.at(-1) ?? "fixed"',
+    ),
+    (
+        "arguments.ts",
+        '!(variants ?? ["fixed", "broken"]).includes(text)',
+        '!(variants ?? ["fixed", "broken"]).some((v) => text.startsWith(v))',
+    ),
+]
+
+
 # Wrong rules in the TypeScript engine, its reader, built-in targets, reports
 # and command line (ADR 0038). Each must fail its own suite, which runs the
 # shared vectors; conformance/compare.py adds the other two runtimes' records.
@@ -9351,8 +10001,8 @@ TYPESCRIPT = [
     ),
     (
         "tools.ts",
-        'if (type === "AsyncGeneratorFunction") refuse(',
-        'if (type === "AsyncGeneratorFunction" && false) refuse(',
+        'if (functionKind(definition[method]) === "AsyncGeneratorFunction") {',
+        'if (functionKind(definition[method]) === "AsyncGeneratorFunction" && false) {',
     ),
     (
         "tools.ts",
@@ -9689,7 +10339,7 @@ TYPESCRIPT = [
         "JSON.stringify([events, metrics, row.issues, facts.slice(0, 0), decisions.slice(0, 0)])",
     ),
     (
-        "cli.ts",
+        "arguments.ts",
         'if (name === "--stop-file" && BLANK.test(text)) {',
         'if (name === "--stop-file" && BLANK.test(text + "x")) {',
     ),
@@ -10064,7 +10714,7 @@ TYPESCRIPT = [
         "reportExploration(found, out, {});",
     ),
     (
-        "cli.ts",
+        "arguments.ts",
         'if (name === "--dry-run" || name === "--sarif" || name === "--check") {',
         'if (name === "--dry-run" || name === "--check") {',
     ),
@@ -12430,24 +13080,24 @@ TYPESCRIPT = [
         "...(summary.assurance === undefined ? {} : {}),",
     ),
     (
-        "cli.ts",
+        "arguments.ts",
         'if (before !== null) throw new UsageError("option --before',
         'if (before !== null && false) throw new UsageError("option --before',
     ),
     (
-        "cli.ts",
+        "arguments.ts",
         "      while (equals < 0 && value(args[i + 1])) {",
         "      while (equals < 0 && value(args[i + 1]) && before.length < 1) {",
     ),
     (
-        "cli.ts",
+        "arguments.ts",
         "const all = [...unknown, ...extra]",
         "const all = [...unknown, ...extra.slice(extra.length)]",
     ),
     (
-        "cli.ts",
-        'command === "compare" || command === "compare-search" || command === "compare-campaign" ? ["before", "path"]',
-        'command === "compare" || command === "compare-search" || command === "compare-campaign" ? ["path"]',
+        "arguments.ts",
+        'pair ? ["before", "path"]',
+        'pair ? ["path"]',
     ),
     (
         "cli.ts",
@@ -12503,17 +13153,17 @@ TYPESCRIPT = [
     # `--` as argparse reads it: it joins the run of positional arguments it is in,
     # only the first is dropped, and leftovers name the top-level parser.
     (
-        "cli.ts",
+        "arguments.ts",
         "chunk.push([i, arg], ...args.slice(i + 1).map((rest, k): [number, string] => [i + 1 + k, rest]));",
         "chunks.push(args.slice(i + 1).map((rest, k): [number, string] => [i + 1 + k, rest]));",
     ),
     (
-        "cli.ts",
+        "arguments.ts",
         "chunk.filter((_, n) => n !== separator.at);",
         'chunk.filter(([, text], n) => n !== separator.at && text !== "--");',
     ),
     (
-        "cli.ts",
+        "arguments.ts",
         "const records = first === undefined ? [] : strip(first);",
         "const records = first === undefined ? [] : strip([]).concat(first);",
     ),
@@ -12684,7 +13334,7 @@ TYPESCRIPT = [
         "prog = `perturb semantic`;",
     ),
     (
-        "cli.ts",
+        "arguments.ts",
         'command.startsWith("semantic ") ? "broken, fixed" : "fixed, broken"',
         'command.startsWith("semantic ") ? "fixed, broken" : "fixed, broken"',
     ),
@@ -13196,30 +13846,30 @@ TYPESCRIPT = [
     # One command-line grammar and the same bytes in the three command lines
     # (#58, ADR 0046).
     (
-        "cli.ts",
+        "arguments.ts",
         "const NEGATIVE = /^-[0-9]+$|^-[0-9]*\\.[0-9]+$/;",
         "const NEGATIVE = /^-[0-9]+$/;",
     ),
-    ("cli.ts", ' || arg.includes(" ")', ' || arg.includes("\\0")'),
+    ("arguments.ts", ' || arg.includes(" ")', ' || arg.includes("\\0")'),
     (
-        "cli.ts",
+        "arguments.ts",
         'if (arg === "-h" || arg === "--help") throw new Help();',
         'if (arg === "-h") throw new Help();',
     ),
     (
-        "cli.ts",
+        "arguments.ts",
         "      unknown.push([i, arg]);\n      continue;\n",
         "      throw new UsageError(`unrecognized arguments: ${arg}`);\n",
     ),
-    ("cli.ts", "!/^-?[0-9]+$/.test(text)", "!/^[-+]?[0-9]+$/.test(text)"),
-    ("cli.ts", "const BLANK = /^[ \\t\\n\\v\\f\\r]*$/;", "const BLANK = /^$/;"),
+    ("arguments.ts", "!/^-?[0-9]+$/.test(text)", "!/^[-+]?[0-9]+$/.test(text)"),
+    ("arguments.ts", "const BLANK = /^[ \\t\\n\\v\\f\\r]*$/;", "const BLANK = /^$/;"),
     (
-        "cli.ts",
+        "arguments.ts",
         'explore: ["--variant", "--depth", "--budget", "--parallel", "--resume", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],',
         'explore: ["--variant", "--depth", "--budget", "--parallel", "--resume", "--out", "--manifest", "--alone", "--sarif"],',
     ),
     (
-        "cli.ts",
+        "arguments.ts",
         "const [x, y] = [[...a], [...b]];",
         'const [x, y] = [a.split(""), b.split("")];',
     ),
@@ -14153,6 +14803,7 @@ TYPESCRIPT = [
     ("report.ts", 'if (output !== "campaign" && ', "if (false && "),
     ("report.ts", '    ["changes.xml", "changes.xml", "any"],\n', ""),
     *DISTILL_TYPESCRIPT,
+    *HARNESS_TYPESCRIPT,
     # The canonical v3 bytes (#95, ADR 0080), as check() breaks them.
     (
         "model.ts",
@@ -14196,6 +14847,9 @@ def check_typescript():
         "a2a.ts": "dist/test/a2a.test.js",
         "tools.ts": "dist/test/tools.test.js",
         "scripted.ts": "dist/test/scripted.test.js",
+        # The harness and a team's host on it sit above the engine, as adapters do.
+        "harness.ts": "dist/test/harness.test.js",
+        "host.ts": "dist/test/host.test.js",
         # The shared report template, copied into the package by its build.
         "../../python/perturb/explore.html": "dist/test/explore-page.test.js",
         "../../python/perturb/changes.html": "dist/test/changes-page.test.js",
@@ -14205,6 +14859,8 @@ def check_typescript():
     # rest, the command-line suite's 8 s of one core above all. A mutation they
     # miss still meets every suite, so the order costs time, never a verdict.
     first = {
+        # The grammar of both command lines.
+        "arguments.ts": ("arguments", "cli", "host", "sarif"),
         "cli.ts": (
             "arguments",
             "cli",

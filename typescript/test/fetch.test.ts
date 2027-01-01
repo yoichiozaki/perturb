@@ -16,6 +16,7 @@ import {
   Receipt,
   Tape,
   ValidationError,
+  attach,
   decode as strict,
   explore,
   phaseOf,
@@ -30,8 +31,10 @@ import {
   PROPOSAL_INTERVENTIONS,
   ProposalSwap,
   faultFetch,
+  wireModel,
   type Fetch,
   type ProposalFixture,
+  type WireModelOptions,
 } from "../src/fetch.js";
 import type { JsonObject } from "../src/model.js";
 import { pythonJson } from "../src/report.js";
@@ -2342,4 +2345,190 @@ test("a body read that the request's own abort ends records no provider error", 
       ["inject", "truncate"],
     ],
   );
+});
+
+/** What a desk answered in one arm of a harness. */
+class Desk {
+  readonly answers: number[] = [];
+}
+
+interface Asking {
+  /** What one request of the desk sends. */
+  readonly init?: () => RequestInit;
+  readonly url?: string;
+  readonly inner?: Fetch;
+  /** The tools the desk states without wiring them. */
+  readonly offer?: readonly string[];
+}
+
+/** A harness of a desk that sends its model one request, and what the model received. */
+function asking({ init = () => ({}), url = COMPLETIONS, inner, offer = [] }: Asking) {
+  const received: string[] = [];
+  const model: Fetch = async (input, sent) => {
+    received.push(await new Request(input, sent).text());
+    return inner === undefined ? new Response("{}") : inner(input, sent);
+  };
+  const discovered: boolean[] = [];
+  const harness = attach<Desk, { readonly send: Fetch; readonly env: Desk }>(
+    (env, wiring) => {
+      wiring.offer(offer.map((name) => ({ name })));
+      const send = wireModel(wiring, model);
+      if (wiring.discovering) discovered.push(send === model);
+      return { env, send };
+    },
+    {
+      environment: () => new Desk(),
+      send: async ({ env, send }) => {
+        try {
+          env.answers.push((await send(url, { method: "POST", ...init() })).status);
+        } catch {
+          // An SDK reports a failed request; the desk answers without the model.
+        }
+      },
+      name: "desk",
+    },
+  );
+  harness.goal("The desk answers", () => true);
+  return { harness, received, discovered };
+}
+
+const WAIT = [Fault.parse({ operation: "model", kind: "delay", ms: 1 })];
+
+test("wireModel makes the model's requests a seam of the harness", async () => {
+  const { harness, received, discovered } = asking({ inner: async () => new Response("{}", { status: 503 }) });
+  const found = await harness.capabilities();
+  assert.deepStrictEqual([found.seams, discovered, received], [["model"], [true], []]);
+  assert.match(String(found), /\n {2}Model responses \(.*\): supported on Chat Completions and Responses\n/);
+  const limited = Fault.parse({ operation: "model", kind: "rate_limit" }, CUSTOM);
+  const [control, treated] = rows((await harness.run("hello", { faults: [limited] })).run);
+  // A real error is noted for a report; an injected one is not.
+  assert.deepStrictEqual(
+    control.events.map((e) => [e.kind, e.name, e.agent]),
+    [
+      ["call", "model", "desk"],
+      ["note", "provider_error", "desk"],
+      ["mark", "answered", "desk"],
+    ],
+  );
+  assert.deepStrictEqual(
+    treated.events.map((e) => [e.kind, e.name]),
+    [
+      ["call", "model"],
+      ["inject", "rate_limit"],
+      ["mark", "answered"],
+    ],
+  );
+  assert.equal(received.length, 1);
+  // A search tries each kind the adapter offers, and only alone.
+  const search = await harness.explore("hello");
+  const kinds = search.exploration?.candidates.map((c) => c.faults.map((f) => f.kind).join("+"));
+  assert.deepStrictEqual(kinds?.toSorted(), [
+    "content_filter",
+    "cut",
+    "fail",
+    "forbidden",
+    "malformed_arguments",
+    "prompt_filter",
+    "refusal",
+    "repeated_call",
+    "stream_error",
+    "timeout",
+    "truncate",
+    "unauthorized",
+    "unknown_tool",
+    "wrong_type_arguments",
+  ]);
+});
+
+test("wireModel names its operation and states whether retried statuses carry retry headers", async () => {
+  for (const [options, operation, header] of [
+    [{}, "model", "1"],
+    [{ operation: "planner", retryAfter: false }, "planner", null],
+  ] as const satisfies readonly (readonly [WireModelOptions, string, string | null])[]) {
+    let seen: string | null = "";
+    const harness = attach<Desk, Fetch>((_env, wiring) => wireModel(wiring, async () => new Response("{}"), options), {
+      environment: () => new Desk(),
+      send: async (model) => {
+        seen = (await model(COMPLETIONS, { method: "POST", body: "{}" })).headers.get("retry-after-ms");
+      },
+    });
+    harness.goal("The desk answers", () => true);
+    assert.deepStrictEqual((await harness.capabilities()).seams, [operation]);
+    const overloaded = Fault.parse({ operation, kind: "overloaded" }, CUSTOM);
+    (await harness.run("hello", { faults: [overloaded] })).assertPassed();
+    assert.equal(seen, header);
+  }
+});
+
+const FUNCTION = { type: "function", function: { name: "refund", parameters: {} } };
+const RESPONSES = "https://offline.invalid/v1/responses";
+
+for (const [about, url, tool] of [
+  ["a Chat Completions function", COMPLETIONS, FUNCTION],
+  ["a Chat Completions custom tool", COMPLETIONS, { type: "custom", custom: { name: "refund" } }],
+  ["a Responses function", RESPONSES, { type: "function", name: "refund" }],
+  ["a Responses custom tool", RESPONSES, { type: "custom", name: "refund" }],
+  [
+    "a function in a Responses namespace",
+    RESPONSES,
+    { type: "namespace", name: "billing", tools: [{ type: "function", name: "refund" }] },
+  ],
+] as const) {
+  test(`${about} that is offered to the model but not wired ends the arm before the request`, async () => {
+    const init = (): RequestInit => ({ body: JSON.stringify({ tools: [{ type: "web_search" }, tool] }) });
+    const { harness, received } = asking({ url, init });
+    const result = await harness.run("hello", { faults: WAIT });
+    assert.deepStrictEqual(
+      result.run.results.map((row) => row.outcome),
+      ["Infrastructure Error"],
+    );
+    // The desk took the error for a failed request; the model never saw it.
+    assert.deepStrictEqual(received, []);
+    assert.match(result.summary(), /error: The agent offers its model the tool 'refund', which is not wired, so its calls/);
+    // Stated as an opaque call, it is a gap of the report and no defect.
+    const stated = asking({ url, init, offer: ["refund"] });
+    assert.match((await stated.harness.capabilities()).gaps.join("\n"), /^refund: side effects unknown/);
+    (await stated.harness.run("hello", { faults: WAIT })).assertPassed();
+    assert.equal(stated.received.length, 2);
+  });
+}
+
+test("a request whose tools the provider runs, or that the API cannot read, passes", async () => {
+  for (const [url, body] of [
+    [RESPONSES, JSON.stringify({ tools: [{ type: "web_search" }, { type: "mcp", name: "refund" }, null] })],
+    [RESPONSES, JSON.stringify({ tools: "refund" })],
+    [RESPONSES, JSON.stringify([FUNCTION])],
+    [COMPLETIONS, JSON.stringify({ tools: [{ type: "function", function: { name: 7 } }] })],
+    [COMPLETIONS, "not JSON"],
+    // Only the two model APIs are read: another route can name its fields otherwise.
+    ["https://offline.invalid/v1/embeddings", JSON.stringify({ tools: [FUNCTION] })],
+  ] as const) {
+    const { harness, received } = asking({ url, init: () => ({ body }) });
+    (await harness.run("hello", { faults: WAIT })).assertPassed();
+    assert.deepStrictEqual(received, [body, body]);
+  }
+});
+
+test("an unwired tool is found in a request's body of any form, and a stated one still sent whole", async () => {
+  const text = JSON.stringify({ tools: [FUNCTION] });
+  const bytes = new TextEncoder().encode(text);
+  const stream = (): RequestInit =>
+    ({
+      duplex: "half",
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(bytes.slice(0, 9));
+          controller.enqueue(bytes.slice(9));
+          controller.close();
+        },
+      }),
+    }) as RequestInit;
+  for (const init of [() => ({ body: bytes }), () => ({ body: new Blob([text]) }), stream]) {
+    const unwired = asking({ init });
+    assert.equal((await unwired.harness.run("hello", { faults: WAIT })).verdict, "incomplete");
+    assert.deepStrictEqual(unwired.received, []);
+    const stated = asking({ init, offer: ["refund"] });
+    (await stated.harness.run("hello", { faults: WAIT })).assertPassed();
+    assert.deepStrictEqual(stated.received, [text, text]);
+  }
 });

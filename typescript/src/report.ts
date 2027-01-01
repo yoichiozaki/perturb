@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { EOL } from "node:os";
-import { join } from "node:path";
+import { join, parse as parsePath, sep } from "node:path";
 
 import {
   Run,
@@ -896,6 +896,27 @@ function template(name: string): string {
     throw new ValidationError("Report template is incomplete; reinstall Perturb");
   }
   return text;
+}
+
+/**
+ * A path as Python's str(pathlib.Path(path)) writes it: the platform's
+ * separator, without "." segments or repeated separators, but with "..".
+ */
+export function pathlib(path: string): string {
+  const text = sep === "\\" ? path.replaceAll("/", "\\") : path;
+  const root = sep === "/" && /^\/\/(?!\/)/.test(text) ? "//" : parsePath(text).root;
+  const parts = text
+    .slice(root.length)
+    .split(sep)
+    .filter((part) => part !== "" && part !== ".");
+  return root + parts.join(sep) || ".";
+}
+
+/** As Python's str(pathlib.Path(directory) / name). */
+export function child(directory: string, name: string): string {
+  const base = pathlib(directory);
+  if (base === ".") return name;
+  return base.endsWith(sep) || /^[A-Za-z]:$/.test(base) ? base + name : base + sep + name;
 }
 
 /** What a writer puts in a folder; see {@link claim}. */

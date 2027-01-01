@@ -1062,7 +1062,8 @@ export class Search {
   }
 }
 
-function bounded(name: string, value: unknown, maximum: number): number {
+/** @internal An integer option of a search from 1 to maximum. */
+export function bounded(name: string, value: unknown, maximum: number): number {
   try {
     return integer(value, 1, maximum);
   } catch (error) {

@@ -64,6 +64,29 @@ export {
   type ExploreOptions,
 } from "./exploration.js";
 export {
+  Capabilities,
+  Finding,
+  FindingGroup,
+  Harness,
+  HarnessError,
+  HarnessResult,
+  Rule,
+  Search,
+  Wiring,
+  attach,
+  type AgentFactory,
+  type Classified,
+  type CommitProbe,
+  type HarnessExploreOptions,
+  type HarnessOptions,
+  type HarnessRunOptions,
+  type ReproduceOptions,
+  type RuleOptions,
+  type StaleFixture,
+  type Tool,
+  type Violation,
+} from "./harness.js";
+export {
   BUILT_INS,
   CLOCK_LIMIT,
   Check,
@@ -74,8 +97,10 @@ export {
   Fault,
   LEGACY,
   ProfileCase,
+  RECORD_LIMIT,
   Registered,
   SDK_VERSION,
+  V1_RECORD_LIMIT,
   V3,
   VERSION,
   ValidationError,
@@ -93,7 +118,7 @@ export {
   type Slot,
 } from "./model.js";
 export { Decision, Fact, type FactSlots } from "./obligations.js";
-export { RECORD_LIMIT, V1_RECORD_LIMIT, distill, readDocument, readExploration, readRecord } from "./reader.js";
+export { distill, readDocument, readExploration, readRecord } from "./reader.js";
 export {
   MAX_POOL,
   claim,

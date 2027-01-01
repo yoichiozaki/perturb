@@ -7,10 +7,11 @@
  * incomplete).
  */
 
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { EOL } from "node:os";
-import { basename, dirname, join, parse as parsePath, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
+import { Help, UsageError, codePoints, head, manifestOf, parse } from "./arguments.js";
 import { assurance, assuranceText, phaseOf, required, requireRunnable, run, type Intervention, type Run } from "./engine.js";
 import {
   SEMANTIC_LIMIT,
@@ -34,11 +35,9 @@ import {
   LEGACY,
   ValidationError,
   boundedRead,
-  checkManifest,
   decode,
   integer,
   isObject,
-  ordered,
   utf8,
   SDK_VERSION,
   SLOTS,
@@ -51,6 +50,7 @@ import { distill, planCampaign, readCampaignResult, readExploration, readRecord,
 import {
   MAX_POOL,
   campaignComparisonJson,
+  child,
   claim,
   claimCampaign,
   comparison,
@@ -58,6 +58,7 @@ import {
   explain,
   exitCode,
   named,
+  pathlib,
   pool,
   pythonJson,
   report,
@@ -149,231 +150,6 @@ const COMMANDS = [
   "migrate",
 ];
 
-interface Options {
-  /** The positional arguments: none for init, before and path for compare, the records for pool, else path. */
-  readonly positional: readonly string[];
-  readonly path: string;
-  readonly before: readonly string[] | null;
-  readonly variant: string;
-  readonly dryRun: boolean;
-  readonly sarif: boolean;
-  /** migrate --check: write nothing and exit 1 when a definition would change. */
-  readonly check: boolean;
-  readonly stopFile: string | null;
-  readonly manifest: readonly string[];
-  readonly alone: readonly string[];
-  readonly tasks: readonly string[];
-  readonly replicates: string | null;
-  readonly system: string | null;
-  readonly revision: string | null;
-  readonly dataset: string | null;
-  readonly version: string | null;
-  readonly seed: string | null;
-  readonly trial: string | null;
-  readonly model: string;
-  readonly depth: string | null;
-  readonly budget: string | null;
-  readonly parallel: string | null;
-  readonly resume: string | null;
-  readonly bound: string | null;
-  readonly confidence: string | null;
-  readonly out: string | null;
-}
-
-class UsageError extends Error {}
-
-/** -h or --help, met where argparse meets it: the command prints its usage and exits 0. */
-class Help extends Error {}
-
-/** A negative number, which argparse reads as a value rather than an option (Python 3.11 to 3.13). */
-const NEGATIVE = /^-[0-9]+$|^-[0-9]*\.[0-9]+$/;
-
-/** Whether argparse reads arg as a value rather than as an option. */
-function value(arg: string | undefined): boolean {
-  return (
-    arg !== undefined && (!arg.startsWith("-") || arg === "-" || NEGATIVE.test(arg) || arg.includes(" "))
-  );
-}
-
-/** The integer options, which take an optional minus sign and ASCII digits only. */
-const INTEGERS = ["--seed", "--trial", "--depth", "--budget", "--parallel", "--bound", "--confidence", "--replicates"];
-
-/** Space, tab, line feed, vertical tab, form feed and carriage return: what a blank --stop-file holds. */
-const BLANK = /^[ \t\n\v\f\r]*$/;
-
-/**
- * Parse a command's arguments as argparse would, refusing a repeated option.
- * Each option's value is checked as argparse converts it, when the option is
- * read, so an invalid value before -h or --help is an error and one after it
- * is not; arguments argparse does not recognize are reported at the end.
- */
-function parse(command: string, args: readonly string[]): Options {
-  const allowed: Record<string, readonly string[]> = {
-    init: [],
-    validate: [],
-    replay: [],
-    distill: ["--trial", "--out", "--model"],
-    "verify-search": [],
-    report: ["--out", "--sarif"],
-    compare: ["--out", "--sarif"],
-    "compare-campaign": ["--out"],
-    "compare-search": ["--out", "--sarif"],
-    "plan-campaign": ["--task", "--replicates", "--system", "--revision", "--dataset", "--version", "--out"],
-    "verify-campaign": ["--out"],
-    pool: ["--before", "--out", "--bound", "--confidence"],
-    run: ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out", "--sarif"],
-    explore: ["--variant", "--depth", "--budget", "--parallel", "--resume", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],
-    "semantic run": ["--variant", "--out", "--stop-file"],
-    "semantic explore": ["--variant", "--out", "--stop-file", "--budget"],
-    "semantic verify": [],
-    "semantic verify-search": [],
-    migrate: ["--check", "--out"],
-  };
-  const known = allowed[command] ?? [];
-  const values = new Map<string, string>();
-  const manifest: string[] = [];
-  const alone: string[] = [];
-  const tasks: string[] = [];
-  let before: string[] | null = null;
-  // Options argparse does not know, with the place each had, for the message at the end.
-  const unknown: [number, string][] = [];
-  // Each run of positional arguments between options, with the place of each.
-  const chunks: [number, string][][] = [[]];
-  // The run that the first `--` joins, and its place there: every later argument is positional.
-  let dashes: { chunk: [number, string][]; at: number } | null = null;
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i] as string;
-    if (arg === "--") {
-      const chunk = chunks[chunks.length - 1] as [number, string][];
-      dashes = { chunk, at: chunk.length };
-      chunk.push([i, arg], ...args.slice(i + 1).map((rest, k): [number, string] => [i + 1 + k, rest]));
-      break;
-    }
-    if (arg === "-h" || arg === "--help") throw new Help();
-    if (value(arg)) {
-      (chunks[chunks.length - 1] as [number, string][]).push([i, arg]);
-      continue;
-    }
-    chunks.push([]);
-    const equals = arg.indexOf("=");
-    const name = equals < 0 ? arg : arg.slice(0, equals);
-    if (!known.includes(name)) {
-      unknown.push([i, arg]);
-      continue;
-    }
-    if (name === "--dry-run" || name === "--sarif" || name === "--check") {
-      if (equals >= 0) throw new UsageError(`argument ${name}: ignored explicit argument '${arg.slice(equals + 1)}'`);
-      if (values.has(name)) throw new UsageError(`option ${name} specified more than once`);
-      values.set(name, "");
-      continue;
-    }
-    if (name === "--before") {
-      // One or more records, up to the next option.
-      if (before !== null) throw new UsageError("option --before specified more than once");
-      before = equals >= 0 ? [arg.slice(equals + 1)] : [];
-      while (equals < 0 && value(args[i + 1])) {
-        before.push(args[i + 1] as string);
-        i += 1;
-      }
-      if (before.length === 0) throw new UsageError("argument --before: expected at least one argument");
-      continue;
-    }
-    let text: string;
-    if (equals >= 0) {
-      text = arg.slice(equals + 1);
-    } else {
-      const next = args[i + 1];
-      if (!value(next)) throw new UsageError(`argument ${name}: expected one argument`);
-      text = next as string;
-      i += 1;
-    }
-    if (INTEGERS.includes(name) && !/^-?[0-9]+$/.test(text)) {
-      throw new UsageError(`argument ${name}: invalid integer: '${text}'`);
-    }
-    if (name === "--variant" && text !== "fixed" && text !== "broken") {
-      // Each parser lists its choices in the order it declares them.
-      const choices = command.startsWith("semantic ") ? "broken, fixed" : "fixed, broken";
-      throw new UsageError(`argument --variant: invalid choice: '${text}' (choose from ${choices})`);
-    }
-    if (name === "--stop-file" && BLANK.test(text)) {
-      throw new UsageError("argument --stop-file: an empty path names no file");
-    }
-    if (name === "--manifest" || name === "--alone" || name === "--task") {
-      (name === "--manifest" ? manifest : name === "--alone" ? alone : tasks).push(text);
-      continue;
-    }
-    if (values.has(name)) throw new UsageError(`option ${name} specified more than once`);
-    values.set(name, text);
-  }
-  const separator = dashes;
-  // A run without the first `--`; a later `--` is a value.
-  const strip = (chunk: [number, string][]): [number, string][] =>
-    separator === null || separator.chunk !== chunk ? chunk : chunk.filter((_, n) => n !== separator.at);
-  const groups = chunks.filter((chunk) => chunk.length > 0);
-  // What argparse leaves over, in the order of the arguments.
-  const left = (extra: [number, string][]): void => {
-    const all = [...unknown, ...extra].sort(([a], [b]) => a - b);
-    if (all.length > 0) throw new UsageError(`unrecognized arguments: ${all.map(([, arg]) => arg).join(" ")}`);
-  };
-  const required = (names: string[], count: number): void => {
-    const missing = names.slice(count);
-    if (command === "distill") missing.push(...["--trial", "--out"].filter((key) => !values.has(key)));
-    if (command === "plan-campaign" || command === "verify-campaign") {
-      missing.push(...known.filter((name) => name === "--task" ? tasks.length === 0 : !values.has(name)));
-    }
-    if (missing.length > 0) throw new UsageError(`the following arguments are required: ${missing.join(", ")}`);
-  };
-  let positional: string[];
-  if (command === "pool" || command === "verify-campaign") {
-    // The records are the first run of positional arguments, which a `--` and everything
-    // after it join; argparse leaves a later run unrecognized, its `--` included.
-    const [first, ...extra] = groups;
-    const records = first === undefined ? [] : strip(first);
-    if (command === "verify-campaign" && records.length === 1 && extra.length > 0) {
-      records.push(...strip(extra.shift()!));
-    }
-    required(command === "pool" ? ["RECORD"] : ["PLAN", "RECORD"], records.length);
-    left(extra.flat());
-    positional = records.map(([, arg]) => arg);
-  } else {
-    const names =
-      command === "init" ? []       : command === "compare" || command === "compare-search" || command === "compare-campaign" ? ["before", "path"]
-        : command === "plan-campaign" ? ["DEFINITION"] : ["path"];
-    const all = groups.flatMap(strip);
-    required(names, all.length);
-    left(all.slice(names.length));
-    positional = all.map(([, arg]) => arg);
-  }
-  return {
-    positional,
-    path: positional[positional.length - 1] ?? "",
-    before,
-    variant: values.get("--variant") ?? "fixed",
-    dryRun: values.has("--dry-run"),
-    sarif: values.has("--sarif"),
-    check: values.has("--check"),
-    stopFile: values.get("--stop-file") ?? null,
-    manifest,
-    alone,
-    tasks,
-    replicates: values.get("--replicates") ?? null,
-    system: values.get("--system") ?? null,
-    revision: values.get("--revision") ?? null,
-    dataset: values.get("--dataset") ?? null,
-    version: values.get("--version") ?? null,
-    seed: values.get("--seed") ?? null,
-    trial: values.get("--trial") ?? null,
-    model: values.get("--model") ?? "model",
-    depth: values.get("--depth") ?? null,
-    budget: values.get("--budget") ?? null,
-    parallel: values.get("--parallel") ?? null,
-    resume: values.get("--resume") ?? null,
-    bound: values.get("--bound") ?? null,
-    confidence: values.get("--confidence") ?? null,
-    out: values.get("--out") ?? null,
-  };
-}
-
 /** Write lines with the platform's line endings, as Python and .NET print them. */
 function say(stream: NodeJS.WriteStream, text: string): void {
   stream.write(`${text}\n`.replaceAll("\n", EOL));
@@ -388,19 +164,6 @@ function sortedKeys(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortedKeys);
   if (!isObject(value)) return value;
   return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortedKeys(value[key])]));
-}
-
-/** The --manifest KEY=VALUE entries, checked as a run's manifest is. */
-function manifestOf(entries: readonly string[]): Record<string, string> {
-  return checkManifest(
-    ordered(
-      entries.map((item) => {
-        const equals = item.indexOf("=");
-        if (equals < 0) throw new ValidationError("Use --manifest KEY=VALUE");
-        return [item.slice(0, equals), item.slice(equals + 1)];
-      }),
-    ),
-  );
 }
 
 function withSeed(plan: Experiment, seed: number): Experiment {
@@ -554,37 +317,6 @@ function replay(result: Run): void {
   if (value !== null) print(assuranceText(value));
 }
 
-/**
- * A path as Python's str(pathlib.Path(path)) writes it: the platform's
- * separator, without "." segments or repeated separators, but with "..".
- */
-function pathlib(path: string): string {
-  const text = sep === "\\" ? path.replaceAll("/", "\\") : path;
-  const root = sep === "/" && /^\/\/(?!\/)/.test(text) ? "//" : parsePath(text).root;
-  const parts = text
-    .slice(root.length)
-    .split(sep)
-    .filter((part) => part !== "" && part !== ".");
-  return root + parts.join(sep) || ".";
-}
-
-/** As Python's str(pathlib.Path(directory) / name). */
-function child(directory: string, name: string): string {
-  const base = pathlib(directory);
-  if (base === ".") return name;
-  return base.endsWith(sep) || /^[A-Za-z]:$/.test(base) ? base + name : base + sep + name;
-}
-
-/** The order of two names' code points, as Python compares str; a lone surrogate is its own code point. */
-function codePoints(a: string, b: string): number {
-  const [x, y] = [[...a], [...b]];
-  for (let i = 0; i < Math.min(x.length, y.length); i += 1) {
-    const difference = (x[i] as string).codePointAt(0)! - (y[i] as string).codePointAt(0)!;
-    if (difference !== 0) return difference;
-  }
-  return x.length - y.length;
-}
-
 /** The regular files of a folder whose names end in .json (in any case on Windows), in code point order. */
 function definitions(path: string): string[] {
   if (!statSync(path).isDirectory()) return [pathlib(path)];
@@ -646,23 +378,6 @@ function findings(found: Exploration): string[] {
 const SEMANTIC_ACTIONS = ["run", "explore", "verify", "verify-search"];
 /** The roles whose facts a policy pair prints. */
 const PAIR_ROLES = ["meal", "lodging", "abstain", "route", "delivered"];
-
-/** At most limit bytes of a file, as Python's stream.read(limit): the reader refuses what is too long. */
-function head(path: string, limit: number): Uint8Array {
-  const fd = openSync(path, "r");
-  try {
-    const data = new Uint8Array(limit);
-    let size = 0;
-    while (size < limit) {
-      const n = readSync(fd, data, size, limit - size, null);
-      if (n === 0) break;
-      size += n;
-    }
-    return data.subarray(0, size);
-  } finally {
-    closeSync(fd);
-  }
-}
 
 /**
  * A definition of a built-in target, read with the custom kinds its host

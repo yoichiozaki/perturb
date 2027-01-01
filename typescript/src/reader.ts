@@ -841,8 +841,6 @@ export function withinStructure(data: Uint8Array): void {
   }
 }
 
-export { RECORD_LIMIT, V1_RECORD_LIMIT };
-
 /** Read and verify a run.json record. */
 export function readRecord(path: string): Run {
   const data = boundedRead(path, RECORD_LIMIT, "Record");

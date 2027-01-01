@@ -1332,6 +1332,9 @@
     "scenarios.builtin": "def builtin(target: str, variant: str) -> tuple[Scenario, dict[str, Capability]]"
   },
   "typescript": {
+    "AgentFactory": [
+      "export type AgentFactory<E extends object, A extends object> = (environment: E, wiring: Wiring<E>) => A | Promise<A>;"
+    ],
     "AlreadyReversed": [
       "export declare class AlreadyReversed extends Error { name: string; }"
     ],
@@ -1356,6 +1359,9 @@
     "CandidateVerdict": [
       "export type CandidateVerdict = Verdict | \"ineffective\";"
     ],
+    "Capabilities": [
+      "export declare class Capabilities { readonly name: string; readonly framework: string; readonly tools: readonly Classified[]; readonly seams: readonly string[]; readonly stale: readonly string[]; readonly goals: number; readonly invariants: number; readonly gathers: boolean; constructor(name: string, framework: string, tools: readonly Classified[], seams: readonly string[], stale: readonly string[], goals: number, invariants: number, gathers?: boolean); get operations(): ReadonlyMap<string, Capability>; get faults(): readonly (readonly [string, string])[]; get gaps(): readonly string[]; toString(): string; }"
+    ],
     "Capability": [
       "export type Capability = \"read\" | \"write\" | \"call\";"
     ],
@@ -1365,8 +1371,14 @@
     "Check": [
       "export declare class Check { readonly kind: string; readonly metric: string | null; readonly limit: number | null; readonly event: string | null; readonly prior: string | null; readonly reset: string | null; readonly then: string | null; readonly steps: number | null; readonly name: string | null; readonly reference: string | null; readonly operation: string | null; readonly role: string | null; readonly min: number | null; readonly max: number | null; readonly per: readonly Slot[] | null; readonly grant: readonly string[] | null; readonly consume: readonly string[] | null; readonly revoke: readonly string[] | null; readonly scope: readonly Slot[] | null; readonly closed: string | null; readonly arm: \"control\" | null; readonly agent: string | null; constructor(kind: string, metric?: string | null, limit?: number | null, event?: string | null, prior?: string | null, reset?: string | null, then?: string | null, steps?: number | null, name?: string | null, reference?: string | null, operation?: string | null, facts?: FactCheckFields); get roles(): readonly string[]; static parse(item: unknown, legacy?: boolean): Check; document(): JsonObject; }"
     ],
+    "Classified": [
+      "export interface Classified { readonly tool: Tool; readonly capability: Capability; readonly source: \"declared\" | \"metadata\" | \"unknown\"; }"
+    ],
     "Clock": [
       "export declare class Clock { get now(): number; sleep(ms: number): Promise<void>; }"
+    ],
+    "CommitProbe": [
+      "export type CommitProbe<E> = (environment: E) => unknown;"
     ],
     "Comparison": [
       "export interface Comparison { readonly before: Statistics; readonly after: Statistics; readonly difference: number | null; readonly newcombe95: readonly [number, number] | null; readonly verdict: Change; readonly method: \"exact\" | \"newcombe\" | null; readonly warnings: readonly string[]; readonly paired: Paired; readonly registered?: RegisteredChange; }"
@@ -1430,6 +1442,30 @@
     ],
     "FaultContext": [
       "export declare class FaultContext { readonly fault: Fault; readonly trial: number; readonly rule: number; readonly call: number; readonly agent: string; readonly attempt: number; constructor(fault: Fault, trial: number, rule: number, call: number, agent: string, attempt?: number); }"
+    ],
+    "Finding": [
+      "export declare class Finding { readonly number: number; readonly faults: readonly Fault[]; readonly violations: readonly Violation[]; readonly failed: number; readonly treatments: number; readonly steps: readonly string[]; readonly hints: readonly string[]; readonly definition: Experiment; readonly unhandled: boolean; constructor(number: number, faults: readonly Fault[], violations: readonly Violation[], failed: number, treatments: number, steps: readonly string[], hints: readonly string[], definition: Experiment, unhandled?: boolean); get trigger(): string; }"
+    ],
+    "FindingGroup": [
+      "export declare class FindingGroup { readonly rules: readonly string[]; readonly operation: string; readonly findings: readonly Finding[]; readonly unhandled: boolean; constructor(rules: readonly string[], operation: string, findings: readonly Finding[], unhandled?: boolean); get title(): string; }"
+    ],
+    "Harness": [
+      "export declare class Harness<E extends object, A extends object> { readonly name: string; readonly framework: string; get rules(): readonly Rule<E>[]; get limits(): ReadonlyMap<string, number>; get cases(): ReadonlyMap<string, string>; invariant(text: string, measure: (environment: E) => unknown, options?: RuleOptions): void; goal(text: string, measure: (environment: E) => unknown, options?: RuleOptions): void; limit(operation: string, options: { readonly atMost: number; }): void; case(name: string, prompt: string): void; capabilities(options?: { readonly signal?: AbortSignal; }): Promise<Capabilities>; run(prompt: string, options: HarnessRunOptions): Promise<HarnessResult>; reproduce(definition: string | Experiment, prompt: string, options?: ReproduceOptions): Promise<HarnessResult>; explore(prompt?: string | null, options?: HarnessExploreOptions): Promise<Search>; }"
+    ],
+    "HarnessError": [
+      "export declare class HarnessError extends ValidationError { name: string; }"
+    ],
+    "HarnessExploreOptions": [
+      "export interface HarnessExploreOptions { readonly budget?: number; readonly depth?: number; readonly parallel?: number; readonly resume?: string; readonly trials?: number; readonly variant?: string; readonly cases?: readonly string[]; readonly stop?: () => boolean; readonly minutes?: number; readonly manifest?: Readonly<Record<string, string>>; readonly progress?: (name: string, ran: number) => void; readonly signal?: AbortSignal; }"
+    ],
+    "HarnessOptions": [
+      "export interface HarnessOptions<E extends object, A extends object> { readonly environment: () => E | Promise<E>; readonly send: (agent: A, prompt: string, signal: AbortSignal) => unknown; readonly instrument?: (agent: A, wiring: Wiring<E>) => void; readonly name?: string; readonly framework?: string; readonly reads?: readonly string[]; readonly commits?: Readonly<Record<string, CommitProbe<E>>>; readonly stale?: Readonly<Record<string, StaleFixture<E>>>; readonly calls?: readonly string[]; readonly trials?: number; readonly seed?: number; readonly maxCalls?: number; readonly deadlineMs?: number; readonly answers?: boolean; readonly manifest?: Readonly<Record<string, string>>; readonly workload?: string; }"
+    ],
+    "HarnessResult": [
+      "export declare class HarnessResult { readonly run: Run; get verdict(): Verdict; get passed(): boolean; get violations(): readonly (readonly [Trial, readonly Violation[]])[]; summary(): string; assertPassed(): void; write(directory: string): string; }"
+    ],
+    "HarnessRunOptions": [
+      "export interface HarnessRunOptions { readonly faults: readonly Fault[]; readonly trials?: number; readonly variant?: string; readonly signal?: AbortSignal; }"
     ],
     "IdempotencyConflict": [
       "export declare class IdempotencyConflict extends Error { name: string; }"
@@ -1539,8 +1575,17 @@
     "ReplicaView": [
       "export declare class ReplicaView { read(name: string, { subject, agent }?: ReplicaReadOptions): Promise<readonly Entry[]>; }"
     ],
+    "ReproduceOptions": [
+      "export interface ReproduceOptions { readonly variant?: string; readonly historical?: boolean; readonly signal?: AbortSignal; }"
+    ],
     "RevisionConflict": [
       "export declare class RevisionConflict extends Error { name: string; }"
+    ],
+    "Rule": [
+      "export declare class Rule<E = never> { readonly id: string; readonly text: string; readonly goal: boolean; readonly atMost: number | null; readonly atLeast: number | null; readonly measure: (environment: E) => unknown; constructor(id: string, text: string, goal: boolean, atMost: number | null, atLeast: number | null, measure: (environment: E) => unknown); static slug(text: string): string; get counted(): boolean; get expected(): string; actual(value: number | null): string; holds(value: number): boolean; }"
+    ],
+    "RuleOptions": [
+      "export interface RuleOptions { readonly atMost?: number; readonly atLeast?: number; readonly id?: string; }"
     ],
     "Run": [
       "export declare class Run { readonly name: string; readonly target: string; readonly variant: string; readonly results: readonly Trial[]; readonly design: Experiment; readonly manifest: Readonly<Record<string, string>>; readonly apiVersion: string; readonly registered: Registered | null; constructor(name: string, target: string, variant: string, results: readonly Trial[], design: Experiment, manifest?: Readonly<Record<string, string>>, apiVersion?: string, registered?: Registered | null); document(): JsonObject; get assurance(): Assurance | null; get verdict(): Verdict; get passed(): boolean; assertPassed(): void; }"
@@ -1559,6 +1604,9 @@
     ],
     "Scenario": [
       "export type Scenario = (session: Session) => Promise<MetricsLike> | MetricsLike;"
+    ],
+    "Search": [
+      "export declare class Search { readonly exploration: Exploration | null; readonly cases: ReadonlyMap<string, Search>; readonly case: string | null; readonly findings: readonly Finding[]; readonly groups: readonly FindingGroup[]; get control(): Verdict; get complete(): boolean; get verdict(): Verdict; get passed(): boolean; summary(): string; assertPassed(): void; write(directory: string): string; }"
     ],
     "SearchChange": [
       "export interface SearchChange { readonly finding: number; readonly faults: readonly JsonObject[]; readonly issues: readonly string[]; readonly before: string; readonly after: string; readonly earlier?: { readonly finding: number; readonly faults: readonly JsonObject[]; }; readonly by?: readonly number[]; }"
@@ -1602,11 +1650,17 @@
     "Slot": [
       "export type Slot = (typeof SLOTS)[number];"
     ],
+    "StaleFixture": [
+      "export type StaleFixture<E> = (environment: E, args: unknown) => unknown;"
+    ],
     "Statistics": [
       "export interface Statistics { readonly planned: number; readonly treated: number; readonly suppressed: number; readonly evaluated: number; readonly failed: number; readonly excluded: number; readonly distinct: number; readonly failure_rate: number | null; readonly wilson95: readonly [number, number] | null; }"
     ],
     "Tape": [
       "export declare class Tape { constructor(session: Session); add(fact: Fact): void; }"
+    ],
+    "Tool": [
+      "export interface Tool { readonly name: string; readonly description?: string; readonly parameters?: unknown; readonly readOnly?: boolean; readonly agent?: string; }"
     ],
     "Treatments": [
       "export declare class Treatments { readonly passed: number; readonly failed: number; readonly missed: number; constructor(passed?: number, failed?: number, missed?: number); document(): JsonObject; }"
@@ -1635,6 +1689,12 @@
     "Verdict": [
       "export type Verdict = \"passed\" | \"violation\" | \"incomplete\";"
     ],
+    "Violation": [
+      "export interface Violation { readonly rule: string; readonly expected: string; readonly actual: string; }"
+    ],
+    "Wiring": [
+      "export declare class Wiring<E extends object> { readonly agent: string; readonly environment: E; get discovering(): boolean; faulted(operation: string): boolean; get session(): Session; offer(tools: Iterable<Tool>): void; gather(): void; seam(operation: string, interventions?: Readonly<Record<string, Intervention>>): void; probes(): Record<string, () => unknown>; fixtures(): Record<string, (label: string, args: unknown) => unknown>; }"
+    ],
     "a2a.Fetch": [
       "export type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;"
     ],
@@ -1655,6 +1715,9 @@
     ],
     "assuranceText": [
       "export declare function assuranceText(value: Assurance): string;"
+    ],
+    "attach": [
+      "export declare function attach<E extends object, A extends object>(agent: AgentFactory<E, A>, options: HarnessOptions<E, A>): Harness<E, A>;"
     ],
     "builtin": [
       "export declare function builtin(target: string, variant: string): [Scenario, Map<string, Capability>];"
@@ -1713,11 +1776,29 @@
     "fetch.STATUS": [
       "export declare const STATUS: Readonly<Record<string, number>>;"
     ],
+    "fetch.WireModelOptions": [
+      "export interface WireModelOptions { readonly operation?: string; readonly retryAfter?: boolean; }"
+    ],
     "fetch.faultFetch": [
       "export declare function faultFetch(session: Session, inner: Fetch, options?: FaultFetchOptions): Fetch;"
     ],
+    "fetch.wireModel": [
+      "export declare function wireModel<E extends object>(wiring: Wiring<E>, inner: Fetch, options?: WireModelOptions): Fetch;"
+    ],
     "fingerprint": [
       "export declare function fingerprint(content: string): string;"
+    ],
+    "host.HostOptions": [
+      "export interface HostOptions { readonly variants: readonly string[]; readonly args?: readonly string[]; readonly stdout?: HostWriter; readonly stderr?: HostWriter; }"
+    ],
+    "host.HostWriter": [
+      "export interface HostWriter { write(text: string): unknown; }"
+    ],
+    "host.PROG": [
+      "export declare const PROG = \"perturb-host\";"
+    ],
+    "host.runHost": [
+      "export declare function runHost<E extends object, A extends object>(factory: (variant: string) => Harness<E, A> | Promise<Harness<E, A>>, options: HostOptions): Promise<number>;"
     ],
     "mcp.Fetch": [
       "export type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;"
@@ -1815,11 +1896,17 @@
     "tools.ToolOptions": [
       "export interface ToolOptions { readonly commits?: Readonly<Record<string, Probe>>; readonly fixtures?: Readonly<Record<string, Fixture>>; readonly agent?: string; }"
     ],
+    "tools.WireToolsOptions": [
+      "export interface WireToolsOptions { readonly agent?: string; }"
+    ],
     "tools.assertWiredTools": [
       "export declare function assertWiredTools<T extends Record<string, object>>(session: Session, definitions: T): Readonly<T>;"
     ],
     "tools.instrumentTools": [
       "export declare function instrumentTools<T extends Record<string, object>>(session: Session, definitions: T, options?: ToolOptions): InstrumentedTools<T>;"
+    ],
+    "tools.wireTools": [
+      "export declare function wireTools<E extends object, T extends Record<string, object>>(wiring: Wiring<E>, definitions: T, options?: WireToolsOptions): InstrumentedTools<T>;"
     ]
   }
 }
