@@ -169,16 +169,21 @@ def file_evidence(raw, name):
     return (b"".join(parts), hosts) if hosts else MANIFEST.sub(b"", raw)
 
 
-def same_files(*sides, names=("run.json", "stats.json", "junit.xml", "report.html")):
+def same_files(
+    *sides,
+    names=("run.json", "stats.json", "junit.xml", "report.html"),
+    schemas=DERIVED,
+):
     """The .NET and TypeScript writers copy Python's bytes, line endings
     included (ADR 0038, ADR 0046): the same files from each command line on
     each platform, apart from the manifest. Each derived file follows its
-    schema."""
+    schema; a command whose file shares a name with another's states its own
+    ``schemas``."""
     assert len(sides) > 1, sides
     for name in names:
-        if name in DERIVED:
+        if name in schemas:
             for side in sides:
-                DERIVED[name].validate(json.loads((side / name).read_bytes()))
+                schemas[name].validate(json.loads((side / name).read_bytes()))
         ours, *theirs = (
             file_evidence((side / name).read_bytes(), name) for side in sides
         )
@@ -1022,7 +1027,12 @@ def verify_campaign_comparison():
             printed.append(lines[:-1])
         assert all(value == documents[0] for value in documents[1:]), documents
         assert printed[0] == printed[1] == printed[2], printed
-        same_files(*(root / name for name, _ in THREE), names=("comparison.json",))
+        # compare-campaign writes a campaign comparison, not a record comparison.
+        same_files(
+            *(root / name for name, _ in THREE),
+            names=("comparison.json",),
+            schemas={"comparison.json": validator},
+        )
         paired = documents[0]["paired"]
         assert (
             paired["pairs"],
@@ -1042,7 +1052,9 @@ def verify_campaign_comparison():
             assert re.search(r'"difference"\s*:\s*0\.0', text), (name, text)
             assert re.search(r'"mcnemar_p"\s*:\s*1\.0', text), (name, text)
         same_files(
-            *(root / f"equal-{name}" for name, _ in THREE), names=("comparison.json",)
+            *(root / f"equal-{name}" for name, _ in THREE),
+            names=("comparison.json",),
+            schemas={"comparison.json": validator},
         )
 
         for case, mutate in (

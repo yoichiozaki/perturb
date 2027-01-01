@@ -585,6 +585,102 @@ def check():
             'if what != "env" and any(r() is value for r in seen):',
         ),
     ]
+    # Readers refuse each case of conformance/invalid-inputs.json and write
+    # nothing (#95). Its suite, test_invalid_inputs.py, is too slow to run
+    # for every control, so only these run it, beside the others.
+    reader_cases = [
+        # A reader refuses an invalid input before it writes anything: the
+        # matrix of conformance/invalid-inputs.json (#95).
+        (
+            "cli.py",
+            '            claim(args.out, "pool")\n',
+            '            claim(args.out, "pool")\n'
+            "            args.out.mkdir(parents=True, exist_ok=True)\n",
+        ),
+        (
+            "cli.py",
+            '            claim(args.out, "comparison")\n',
+            '            claim(args.out, "comparison")\n'
+            "            args.out.mkdir(parents=True, exist_ok=True)\n",
+        ),
+        (
+            "cli.py",
+            '            if args.command != "replay":\n                claim(args.out, "report")\n',
+            '            if args.command != "replay":\n                claim(args.out, "report")\n'
+            "                args.out.mkdir(parents=True, exist_ok=True)\n",
+        ),
+        # The reader rules of the contract (V-*), each broken by a case of
+        # conformance/invalid-inputs.json that no other check refuses (#95).
+        (
+            "reporting.py",
+            "    document = decode(data.decode())\n    if len(data) > V1_RECORD_LIMIT",
+            '    document = decode(data.decode("utf-8-sig"))\n'
+            "    if len(data) > V1_RECORD_LIMIT",
+        ),
+        ("model.py", "    if len(obj) != len(pairs):\n", "    if False:\n"),
+        (
+            "model.py",
+            "        not isinstance(value, int)\n        or isinstance(value, bool)\n",
+            "        not isinstance(value, (int, float))\n"
+            "        or isinstance(value, bool)\n",
+        ),
+        (
+            "model.py",
+            "        or not low <= value <= high\n",
+            "        or not low <= value\n",
+        ),
+        (
+            "model.py",
+            "        not isinstance(obj, dict)\n        or not set(required.split())",
+            "        not set(required.split())",
+        ),
+        (
+            "model.py",
+            "        or (obj.keys() - set(required.split()) - set(optional.split()))\n",
+            "",
+        ),
+        (
+            "reporting.py",
+            "    if not isinstance(raw, dict) or len(raw) > 40:\n",
+            "    if not isinstance(raw, dict):\n",
+        ),
+        (
+            "model.py",
+            'r"[A-Za-z][A-Za-z0-9_.-]{0,63}", value',
+            'r"[A-Za-z][A-Za-z0-9_. -]{0,63}", value',
+        ),
+        (
+            "reporting.py",
+            "{label(k): text(v, 128) for k, v in raw.items()}",
+            "{label(k): text(v, 129) for k, v in raw.items()}",
+        ),
+        (
+            "reporting.py",
+            '        obj["name"],\n        obj["target"],\n        "redacted",',
+            '        plan.name,\n        obj["target"],\n        "redacted",',
+        ),
+        ("reporting.py", '            or row["arm"] != arm\n', ""),
+        (
+            "reporting.py",
+            "        rows[-1].trial != plan.trials\n",
+            "        False\n",
+        ),
+        (
+            "reporting.py",
+            '                or integer(event["seq"], 1, 2048) != seq\n',
+            "",
+        ),
+        (
+            "reporting.py",
+            '    if "verdict" in obj and obj["verdict"] != record.verdict:\n',
+            "    if False:\n",
+        ),
+        (
+            "reporting.py",
+            "        if before.design != after.design:\n",
+            "        if False:\n",
+        ),
+    ]
     cases = [
         # Each arm of a synchronous scenario or send has a daemon thread of its own
         # (#90): not the loop's thread, and not one of the shared executor's.
@@ -2207,97 +2303,7 @@ def check():
             "",
         ),
         ("cli.py", '            claim(args.out, "exploration")\n', ""),
-        # A reader refuses an invalid input before it writes anything: the
-        # matrix of conformance/invalid-inputs.json (#95).
-        (
-            "cli.py",
-            '            claim(args.out, "pool")\n',
-            '            claim(args.out, "pool")\n'
-            "            args.out.mkdir(parents=True, exist_ok=True)\n",
-        ),
-        (
-            "cli.py",
-            '            claim(args.out, "comparison")\n',
-            '            claim(args.out, "comparison")\n'
-            "            args.out.mkdir(parents=True, exist_ok=True)\n",
-        ),
-        (
-            "cli.py",
-            '            if args.command != "replay":\n                claim(args.out, "report")\n',
-            '            if args.command != "replay":\n                claim(args.out, "report")\n'
-            "                args.out.mkdir(parents=True, exist_ok=True)\n",
-        ),
-        # The reader rules of the contract (V-*), each broken by a case of
-        # conformance/invalid-inputs.json that no other check refuses (#95).
-        (
-            "reporting.py",
-            "    document = decode(data.decode())\n    if len(data) > V1_RECORD_LIMIT",
-            '    document = decode(data.decode("utf-8-sig"))\n'
-            "    if len(data) > V1_RECORD_LIMIT",
-        ),
-        ("model.py", "    if len(obj) != len(pairs):\n", "    if False:\n"),
-        (
-            "model.py",
-            "        not isinstance(value, int)\n        or isinstance(value, bool)\n",
-            "        not isinstance(value, (int, float))\n"
-            "        or isinstance(value, bool)\n",
-        ),
-        (
-            "model.py",
-            "        or not low <= value <= high\n",
-            "        or not low <= value\n",
-        ),
-        (
-            "model.py",
-            "        not isinstance(obj, dict)\n        or not set(required.split())",
-            "        not set(required.split())",
-        ),
-        (
-            "model.py",
-            "        or (obj.keys() - set(required.split()) - set(optional.split()))\n",
-            "",
-        ),
-        (
-            "reporting.py",
-            "    if not isinstance(raw, dict) or len(raw) > 40:\n",
-            "    if not isinstance(raw, dict):\n",
-        ),
-        (
-            "model.py",
-            'r"[A-Za-z][A-Za-z0-9_.-]{0,63}", value',
-            'r"[A-Za-z][A-Za-z0-9_. -]{0,63}", value',
-        ),
-        (
-            "reporting.py",
-            "{label(k): text(v, 128) for k, v in raw.items()}",
-            "{label(k): text(v, 129) for k, v in raw.items()}",
-        ),
-        (
-            "reporting.py",
-            '        obj["name"],\n        obj["target"],\n        "redacted",',
-            '        plan.name,\n        obj["target"],\n        "redacted",',
-        ),
-        ("reporting.py", '            or row["arm"] != arm\n', ""),
-        (
-            "reporting.py",
-            "        rows[-1].trial != plan.trials\n",
-            "        False\n",
-        ),
-        (
-            "reporting.py",
-            '                or integer(event["seq"], 1, 2048) != seq\n',
-            "",
-        ),
-        (
-            "reporting.py",
-            '    if "verdict" in obj and obj["verdict"] != record.verdict:\n',
-            "    if False:\n",
-        ),
-        (
-            "reporting.py",
-            "        if before.design != after.design:\n",
-            "        if False:\n",
-        ),
+        *reader_cases,
         (
             "cli.py",
             '    if args.action in ("run", "explore"):\n        claim(args.out, "semantic")\n',
@@ -3542,7 +3548,16 @@ def check():
                     ],
                 )
 
-            baseline = verify()
+            def verify_readers(*options):
+                return verify(
+                    *options,
+                    selected=[
+                        *tests,
+                        str(ROOT / "python/tests/test_invalid_inputs.py"),
+                    ],
+                )
+
+            baseline = verify_readers()
             assert baseline.returncode == 0, baseline.stdout
             baseline = verify_search()
             assert baseline.returncode == 0, baseline.stdout
@@ -3553,7 +3568,13 @@ def check():
                 content = path.read_text(encoding="utf-8")
                 assert content.count(old) == 1, old
                 path.write_text(content.replace(old, new), encoding="utf-8")
-                run = verify_search if case in search_cases else verify
+                run = (
+                    verify_search
+                    if case in search_cases
+                    else verify_readers
+                    if case in reader_cases
+                    else verify
+                )
                 result = _caught(run, caught)
                 assert caught(result), (old, result.stdout)
                 path.write_text(content, encoding="utf-8")
