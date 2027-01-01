@@ -949,18 +949,9 @@ def test_shared_moved_finding_vectors():
             assert [finding["faults"] for finding in change["moved"]] == [
                 finding["faults"] for finding in vector.get("moved", [])
             ]
-            # changes.schema.json declares exact faults only, so a moved late
-            # fault's calls must validate; lasting faults are not declared.
-            sides = (section["searches"][vector[side]] for side in ("before", "after"))
-            if all(
-                "invocation" in fault
-                for side in sides
-                for finding in side["findings"]
-                for fault in finding["faults"]
-            ):
-                Draft202012Validator(CHANGES_SCHEMA).validate(
-                    json.loads(json.dumps(change))
-                )
+            Draft202012Validator(CHANGES_SCHEMA).validate(
+                json.loads(json.dumps(change))
+            )
 
 
 def test_moved_findings_require_the_same_fault_identity_and_a_joint_call_lcs():
@@ -1153,11 +1144,47 @@ def test_a_failure_that_lasts_is_masked_by_the_fail_it_contains():
     ] == [(lasting, [1])]
     assert change["new"] == []
     assert change["verdict"] == "passed"
+    Draft202012Validator(CHANGES_SCHEMA).validate(json.loads(json.dumps(change)))
     # Negative control: an earlier agent that looked first listed its tell at
     # call 2, so it never skipped a failure that lasts from call 1.
     moved = compare_searches(_told(1, 0), _told(0, 1))
     assert [n["faults"] for n in moved["new"]] == [lasting]
     assert moved["verdict"] == "violation"
+    Draft202012Validator(CHANGES_SCHEMA).validate(json.loads(json.dumps(moved)))
+
+
+def test_a_comparison_of_outage_findings_follows_its_schema():
+    """A change document states an outage finding in the same form as the
+    search that found it."""
+    plan = Experiment.parse(
+        {
+            "apiVersion": V3,
+            "name": "down",
+            "target": "probe",
+            "hypothesis": "A payment an outage fails is paid later.",
+            "trials": 1,
+            "seed": 1,
+            "faults": [{"kind": "outage", "domain": "payments", "ms": 1000}],
+            "domains": {"payments": ["pay"]},
+            "checks": [{"kind": "min", "metric": "paid", "limit": 1}],
+        }
+    )
+
+    async def scenario(s):
+        try:
+            await s.call("pay", lambda: asyncio.sleep(0))
+        except Injected:
+            return {"paid": 0}
+        return {"paid": 1}
+
+    found = asyncio.run(
+        explore(plan, scenario, target="probe", operations={"pay": "call"}, depth=1)
+    )
+    change = json.loads(json.dumps(compare_searches(found, found)))
+    assert [finding["faults"] for finding in change["persisting"]][-1] == [
+        {"kind": "outage", "domain": "payments", "start": 1, "limit": 256, "ms": 1000}
+    ]
+    Draft202012Validator(CHANGES_SCHEMA).validate(change)
 
 
 def test_comparison_of_exact_and_lasting_failures_does_not_crash():

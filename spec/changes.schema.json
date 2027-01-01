@@ -65,18 +65,54 @@
       }
     },
     "fault": {
+      "description": "A fault as explore.json writes it: exact, lasting or an outage.",
+      "oneOf": [{"$ref": "#/$defs/exact"}, {"$ref": "#/$defs/lasting"}, {"$ref": "#/$defs/outage"}]
+    },
+    "exact": {
       "type": "object",
       "additionalProperties": false,
       "required": ["operation", "kind", "agent", "invocation"],
-      "description": "An exact fault, as explore.json writes it.",
+      "description": "An exact fault: its effect at one call, the invocation-th of operation by agent. Unlisted fields take their definition defaults.",
       "properties": {
         "operation": {"$ref": "#/$defs/label"},
         "kind": {"$ref": "#/$defs/label"},
         "agent": {"$ref": "#/$defs/label"},
         "invocation": {"type": "integer", "minimum": 1, "maximum": 256},
-        "ms": {"type": "integer", "minimum": 1, "maximum": 86400000},
+        "ms": {"type": "integer", "minimum": 1, "maximum": 86400000, "description": "A delay's wait, at most 60000, or a late request's virtual time to complete."},
         "value": {"$ref": "#/$defs/label"},
-        "calls": {"type": "integer", "minimum": 1, "maximum": 256}
+        "calls": {"type": "integer", "minimum": 1, "maximum": 256, "description": "A late fault only (ADR 0064): the later calls its request waits for, unless ms times it."}
+      },
+      "allOf": [
+        {"if": {"properties": {"kind": {"const": "late"}}}, "then": {"not": {"required": ["ms", "calls"]}}, "else": {"not": {"required": ["calls"]}, "properties": {"ms": {"maximum": 60000}}}},
+        {"if": {"properties": {"kind": {"const": "delay"}}}, "then": {"required": ["ms"]}, "else": {"if": {"properties": {"kind": {"const": "late"}}}, "else": {"not": {"required": ["ms"]}}}},
+        {"if": {"properties": {"kind": {"const": "replace"}}}, "then": {"required": ["value"]}, "else": {"not": {"required": ["value"]}}}
+      ]
+    },
+    "lasting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation", "kind", "agent", "start", "limit"],
+      "description": "A failure that lasts (#76): up to limit calls of operation by agent from the arm's call start on. Unlisted fields take their definition defaults.",
+      "properties": {
+        "operation": {"$ref": "#/$defs/label"},
+        "kind": {"enum": ["fail", "timeout"]},
+        "agent": {"$ref": "#/$defs/label"},
+        "start": {"type": "integer", "minimum": 1, "maximum": 256},
+        "limit": {"type": "integer", "minimum": 2, "maximum": 256}
+      }
+    },
+    "outage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "domain", "start", "limit"],
+      "description": "An outage the definition names (#76), placed from the arm's call start, the ordinal of a call into its domain. Unlisted fields take their definition defaults.",
+      "properties": {
+        "kind": {"const": "outage"},
+        "domain": {"$ref": "#/$defs/label"},
+        "start": {"type": "integer", "minimum": 1, "maximum": 256},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 256},
+        "ms": {"type": "integer", "minimum": 1, "maximum": 86400000},
+        "until": {"$ref": "#/$defs/label"}
       }
     },
     "change": {
