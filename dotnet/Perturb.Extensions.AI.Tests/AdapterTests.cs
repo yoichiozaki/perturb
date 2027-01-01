@@ -2202,6 +2202,58 @@ public sealed class AdapterTests
             e => Assert.Equal("provider_error", e.Name));
     }
 
+    [Theory]
+    [InlineData("chat")]
+    [InlineData("responses")]
+    public async Task RecordedProviderErrorConsumesOneModelInvocationAcrossSdkRetries(string api)
+    {
+        var registry = new ScenarioRegistry();
+        registry.RegisterRecorded("adapters", new Dictionary<string, OperationKind>
+        {
+            ["model"] = OperationKind.Call,
+            ["lookup"] = OperationKind.Call
+        }, (_, script) => new Lambda(async (trial, ct) =>
+        {
+            var model = ScriptedModel.Recorded(script!, _ => new(), trial.Arm);
+            using var http = new HttpClient(new FaultHttpHandler(trial, model, errorNote: "provider_error"));
+            var transport = new HttpClientPipelineTransport(http);
+            var endpoint = new Uri("https://offline.invalid/v1/");
+            var credential = new ApiKeyCredential("offline");
+            var retries = new ClientRetryPolicy(2);
+#pragma warning disable OPENAI001 // The Responses client is marked for evaluation.
+            using var client = api == "chat"
+                ? new ChatClient("m", credential, new OpenAIClientOptions
+                {
+                    Endpoint = endpoint,
+                    Transport = transport,
+                    RetryPolicy = retries
+                }).AsIChatClient()
+                : new ResponsesClient(credential, new ResponsesClientOptions
+                {
+                    Endpoint = endpoint,
+                    Transport = transport,
+                    RetryPolicy = retries
+                }).AsIChatClient("m");
+#pragma warning restore OPENAI001
+            var reply = await client.GetResponseAsync("x", cancellationToken: ct);
+            var call = Assert.Single(reply.Messages.SelectMany(m => m.Contents).OfType<FunctionCallContent>());
+            int done = await trial.CallAsync(call.Name, _ => Task.FromResult(1));
+            return new Dictionary<string, int> { ["done"] = done };
+        }));
+        var runner = new Runner(registry, FaultHttpHandler.Faults);
+        var run = await runner.RunAsync(runner.Parse("""
+            {"apiVersion":"perturb.dev/v3alpha1","name":"retry","target":"adapters","hypothesis":"Lookup runs",
+             "trials":1,"seed":1,"faults":[{"operation":"model","kind":"rate_limit","invocation":2}],
+             "checks":[{"kind":"min","metric":"done","limit":1}],
+             "script":{"operation":"model","control":[["lookup"]],"treatment":[{"error":"provider"},["lookup"]]}}
+            """));
+        Assert.True(run.Passed);
+        // Every SDK retry re-enters the engine. The injected second attempt never reaches the recorded model.
+        Assert.Equal(["call:model", "note:provider_error", "call:model", "inject:rate_limit", "call:model", "call:lookup"],
+            run.Results[1].Events.Select(e => $"{e.Kind}:{e.Name}"));
+        Assert.Equal(run, Run.Parse(Encoding.UTF8.GetBytes(run.ToJson())));
+    }
+
     [Fact]
     public async Task HttpFaultKindsOutsideTheHandlerFailClosed()
     {

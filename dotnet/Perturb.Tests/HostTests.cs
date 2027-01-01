@@ -193,8 +193,8 @@ public sealed class HostTests
             var (code, output, _) = await HostAsync("gate", "--baseline", baseline, "--out", gate);
             Assert.Equal(1, code);
             string[] lines = output.TrimEnd('\n').Split('\n');
-            Assert.Equal("charge fixed to naive: violation; 1 new, 0 persisting, 0 masked, 0 unsearched, 0 fixed, " +
-                "0 unresolved, 0 lost", lines[0]);
+            Assert.Equal("charge fixed to naive: violation; 1 new, 0 persisting, 0 moved, 0 masked, 0 unsearched, " +
+                "0 fixed, 0 unresolved, 0 lost", lines[0]);
             Assert.Contains("  new finding-1: response_loss on charge #1 by shop (before: passed): ", output);
             Assert.Equal(Path.Combine(gate, "changes"), lines[^1]);
             foreach (string name in new[] { "charge", "again" })

@@ -29,6 +29,7 @@ const RULES = [
   "persisting",
   "masked",
   "assurance",
+  "moved",
 ];
 
 function perturb(...args: string[]): number | null {

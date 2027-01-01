@@ -477,6 +477,8 @@ async def main() -> int:
     parser.add_argument("--budget", type=int, default=256, metavar="N")
     args = parser.parse_args()
     if args.provision:
+        if args.experiment is not None:
+            parser.error("--provision does not take an experiment")
         if args.project == "scripted":
             parser.error("--provision needs a Foundry project endpoint in --project")
         await provision(args.project, args.provision)
@@ -485,6 +487,9 @@ async def main() -> int:
         parser.error("an experiment, --variant and --out are required")
     if (args.agent_version is None) != (args.model is None):
         parser.error("supply --agent-version and --model together")
+    plan = Experiment.load(args.experiment, custom=frozenset(INTERVENTIONS))
+    if plan.script is not None:
+        parser.error("The Foundry host cannot run a recorded script")
     version = args.agent_version
     model = args.model if args.model is not None else "foundry"
     if args.project == "scripted":
@@ -497,7 +502,6 @@ async def main() -> int:
         await verify_version(args.project, args.variant, version, model)
     # FoundryAgent warns on every turn that the local tools are not sent; by design.
     logging.getLogger("agent_framework.foundry").setLevel(logging.ERROR)
-    plan = Experiment.load(args.experiment, custom=frozenset(INTERVENTIONS))
     arm = scenario(args.variant, project_factory(args.project), version)
     if args.explore:
         found = await explore(

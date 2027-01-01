@@ -1,5 +1,11 @@
 # Attach an existing agent
 
+TypeScript does not yet have this attach harness. Its
+`perturb-agents/tools` subpath can instrument registered tool definitions
+directly inside a `run` scenario; see the [TypeScript README](../../typescript/README.md#tool-definitions).
+`assertWiredTools` refuses unwired entries in the supplied map, but cannot
+detect a call made through an original definition outside that map.
+
 When the agent already exists, you do not write the scenario: the harness writes it from the production factory ([ADR 0037](../adr/0037-attach-an-existing-agent.md)). You give it three things:
 
 - `agent(environment, wiring)`: the factory that production uses, which builds the agent on the arm's fresh environment and builds the model client and tools through `wiring`;
@@ -116,7 +122,7 @@ return await PerturbHost.RunAsync(args, variant => Support.Harness(variant), "ma
 `perturb init --agent NAME` writes a toy refund agent with one invariant and one goal, and its host, into the current folder, with the variants `main` and `broken`: the main agent checks a refund's status before it tries again, and the broken one retries blindly, so a lost reply refunds twice. Python writes `toy_agent.py` and `perturb_host.py` for `plain`, `agent-framework`, `openai-agents` or `langgraph`; C# writes `PerturbHost.csproj`, `Program.cs` and `ToyAgent.cs` for `plain` or `extensions-ai`, pinned to the SDK's version. Neither overwrites a file, and C# refuses a folder that holds any `.cs` or `.csproj`, which its project would compile. `python perturb_host.py accept --baseline perturb-baseline` (`dotnet run -- accept ...`) then writes the baseline, and `gate --baseline perturb-baseline --variant broken` exits 1 after printing:
 
 ```text
-refund main to broken: violation; 1 new, 0 persisting, 0 masked, 0 unsearched, 0 fixed, 0 unresolved, 0 lost
+refund main to broken: violation; 1 new, 0 persisting, 0 moved, 0 masked, 0 unsearched, 0 fixed, 0 unresolved, 0 lost
   new finding-1: response_loss on issue_refund #1 by refunds (before: passed): check-1
 perturb-gate/changes
 ```

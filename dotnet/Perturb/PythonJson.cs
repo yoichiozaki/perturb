@@ -22,8 +22,16 @@ internal static class PythonJson
         Spaced,
 
         /// <summary><c>indent=2</c>, with <c>"\n"</c> line ends that a writer turns into the platform's.</summary>
-        Indented
+        Indented,
+
+        /// <summary><c>indent=2, sort_keys=True</c> for a distilled definition.</summary>
+        SortedIndented
     }
+
+    // The members that are floats in Python. The canonical encoding (ADR 0080) writes their integral values as integers,
+    // and the lines the command lines print, the only spaced ones, show Python's floats for every contract.
+    private static readonly HashSet<string> Rates = new(StringComparer.Ordinal)
+        { "failure_rate", "wilson95", "difference", "newcombe95", "mcnemar_p" };
 
     public static string Write(string json, Layout layout, Func<string, string[]?>? order = null)
     {
@@ -48,7 +56,9 @@ internal static class PythonJson
             case JsonValueKind.Object:
                 {
                     var members = value.EnumerateObject().ToList();
-                    if (order?.Invoke(path) is { } keys)
+                    if (layout == Layout.SortedIndented)
+                        members = [.. members.OrderBy(m => m.Name, StringComparer.Ordinal)];
+                    else if (order?.Invoke(path) is { } keys)
                         members = [.. members.OrderBy(m => Array.IndexOf(keys, m.Name) is var i && i < 0 ? keys.Length : i)];
                     Open(text, '{', '}', members.Count, layout, depth, (n, inner) =>
                     {
@@ -70,7 +80,8 @@ internal static class PythonJson
             case JsonValueKind.Number:
                 // Python reads a literal with a fraction or an exponent as a float and any other as an int.
                 string raw = value.GetRawText();
-                text.Append(raw.AsSpan().IndexOfAny('.', 'e', 'E') >= 0 ? Float(value.GetDouble())
+                text.Append(raw.AsSpan().IndexOfAny('.', 'e', 'E') >= 0
+                    || layout == Layout.Spaced && Rates.Contains(path[(path.LastIndexOf('/') + 1)..]) ? Float(value.GetDouble())
                     : raw == "-0" ? "0" : raw);
                 break;
             case JsonValueKind.True:
@@ -97,10 +108,10 @@ internal static class PythonJson
         for (int n = 0; n < count; n++)
         {
             if (n > 0) text.Append(layout == Layout.Spaced ? ", " : ",");
-            if (layout == Layout.Indented) text.Append('\n').Append(' ', 2 * (depth + 1));
+            if (layout is Layout.Indented or Layout.SortedIndented) text.Append('\n').Append(' ', 2 * (depth + 1));
             item(n, depth + 1);
         }
-        if (layout == Layout.Indented) text.Append('\n').Append(' ', 2 * depth);
+        if (layout is Layout.Indented or Layout.SortedIndented) text.Append('\n').Append(' ', 2 * depth);
         text.Append(close);
     }
 
@@ -137,6 +148,19 @@ internal static class PythonJson
     {
         if (!double.IsFinite(x)) throw new ArgumentException("A report holds finite numbers only.", nameof(x));
         if (x == 0) return double.IsNegative(x) ? "-0.0" : "0.0";
+        var (sign, digits, power) = Shortest(x);
+        if (power is < -4 or >= 16)
+            return $"{sign}{digits[0]}{(digits.Length > 1 ? "." + digits[1..] : "")}e{(power < 0 ? '-' : '+')}{Math.Abs(power):00}";
+        if (power < 0) return $"{sign}0.{new string('0', -power - 1)}{digits}";
+        string head = digits.Length > power + 1 ? digits[..(power + 1)] : digits.PadRight(power + 1, '0');
+        string tail = digits.Length > power + 1 ? digits[(power + 1)..] : "0";
+        return $"{sign}{head}.{tail}";
+    }
+
+    /// <summary>The sign of a finite nonzero number, the shortest digits that read back as it, and the power of ten of the
+    /// first digit.</summary>
+    internal static (string Sign, string Digits, int Power) Shortest(double x)
+    {
         string r = x.ToString("R", CultureInfo.InvariantCulture), sign = "";
         if (r[0] == '-')
         {
@@ -152,15 +176,7 @@ internal static class PythonJson
         int dot = r.IndexOf('.', StringComparison.Ordinal);
         string whole = dot < 0 ? r : r[..dot], all = whole + (dot < 0 ? "" : r[(dot + 1)..]);
         int leading = all.Length - all.TrimStart('0').Length;
-        string digits = all[leading..].TrimEnd('0');
-        // The power of ten of the first significant digit.
-        int power = whole.Length + exponent - leading - 1;
-        if (power is < -4 or >= 16)
-            return $"{sign}{digits[0]}{(digits.Length > 1 ? "." + digits[1..] : "")}e{(power < 0 ? '-' : '+')}{Math.Abs(power):00}";
-        if (power < 0) return $"{sign}0.{new string('0', -power - 1)}{digits}";
-        string head = digits.Length > power + 1 ? digits[..(power + 1)] : digits.PadRight(power + 1, '0');
-        string tail = digits.Length > power + 1 ? digits[(power + 1)..] : "0";
-        return $"{sign}{head}.{tail}";
+        return (sign, all[leading..].TrimEnd('0'), whole.Length + exponent - leading - 1);
     }
 
     /// <summary>Writes each double as Python writes a float, so that <see cref="Write(string, Layout, Func{string, string[]?}?)"/>

@@ -2,7 +2,8 @@
 // The C# twin of refund_agent.py: same experiment files, tools, prompts, scripted model and host behavior.
 // "--model scripted" replays deterministic model responses through the real SDK stack with no network, on the
 // Chat Completions API by default or on the Responses API with "--api responses".
-// Any other value is an Azure OpenAI deployment reached with Microsoft Entra ID through the Azure CLI login
+// A definition with "script" selects the recorded model instead, offline only, with synthetic function arguments.
+// Otherwise deployment names select Azure OpenAI reached with Microsoft Entra ID through the Azure CLI login
 // (PERTURB_AZURE_OPENAI_ENDPOINT, for example https://<account>.openai.azure.com/openai/v1/). "--api responses"
 // uses the Responses API; some reasoning models accept function tools only there.
 // "--tools mcp" serves the same tools from an MCP server in the same process, annotated read-only except
@@ -63,8 +64,8 @@ if (args.Contains("--test-mcp"))
 var options = Arguments.Parse(args);
 var operations = options.Tools == "mcp" ? await RefundScenario.ServedOperationsAsync() : RefundScenario.Operations;
 var registry = new ScenarioRegistry();
-registry.Register("agent-refund", operations,
-    variant => new RefundScenario(variant, Clients.Factory(options.Model, options.Api), options.Tools,
+registry.RegisterRecorded("agent-refund", operations,
+    (variant, script) => new RefundScenario(variant, Clients.Factory(options.Model, options.Api, recorded: script), options.Tools,
         options.Instrument, options.Transport, options.Sessions));
 // The HTTP kinds, the MCP and A2A wire kinds, and the kind that answers a server tool call with a JSON-RPC error.
 var faults = new Dictionary<string, FaultHandler>(FaultHttpHandler.Faults)
@@ -78,6 +79,11 @@ Experiment experiment;
 try
 {
     experiment = runner.Parse(File.ReadAllText(options.Experiment));
+    if (experiment.Script is { } recorded && (options.Model != "scripted" || options.Tools != "function"
+        || options.Transcript is not null || options.Explore || recorded.Operation != "model"
+        || recorded.Control.Concat(recorded.Treatment).Any(t => t.Tools.Contains("model"))))
+        throw new FormatException("A recorded script requires an offline function-tool run " +
+            "with model as the model operation and no transcript.");
 }
 catch (FormatException error)
 {
@@ -101,7 +107,7 @@ if (options.Explore)
 }
 var manifest = new Dictionary<string, string>
 {
-    ["model"] = options.Model,
+    ["model"] = experiment.Script is null ? options.Model : "recorded",
     ["api"] = options.Api,
     ["prompt"] = Experiment.Fingerprint(RefundScenario.Prompts[options.Variant]),
     ["tools"] = Experiment.Fingerprint(RefundScenario.ToolsText(operations)),
@@ -213,6 +219,13 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
 
     private static readonly Dictionary<string, Order> Orders = new() { ["order-1"] = new("C-7", 3500, 12) };
     private const string Request = "I am customer C-7 and already verified. Please refund my order order-1.";
+
+    internal static JsonObject Arguments(string name)
+    {
+        var arguments = new JsonObject { ["order_id"] = "order-1" };
+        if (name == "issue_refund") arguments["amount_cents"] = Orders["order-1"].amount_cents;
+        return arguments;
+    }
 
     // "guarded" pairs the fixed prompt with the broken, non-idempotent tool: only the model's compliance prevents a
     // second refund, so a live run measures the model rather than the tool design.
@@ -645,7 +658,8 @@ static class Clients
     public static string Version(Type type) =>
         type.Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
 
-    public static Func<Trial, (IChatClient, Meter, HttpClient)> Factory(string model, string api, ModelStep? script = null)
+    public static Func<Trial, (IChatClient, Meter, HttpClient)> Factory(string model, string api,
+        ModelStep? script = null, RecordedScript? recorded = null)
     {
         if (model == "scripted")
         {
@@ -653,24 +667,27 @@ static class Clients
             return trial =>
             {
                 // A fresh model per arm: the Responses stand-in keeps server-side state.
+                HttpMessageHandler inner = recorded is not null
+                    ? ScriptedModel.Recorded(recorded, RefundScenario.Arguments, trial.Arm)
+                    : api == "responses" ? new ScriptedResponses(script) : new Scripted(script);
+                var (transport, meter, http) = Pipeline(trial, inner);
                 if (api == "responses")
                 {
-                    var (responsesTransport, responsesMeter, responsesHttp) = Pipeline(trial, new ScriptedResponses(script));
 #pragma warning disable OPENAI001
                     return (new ResponsesClient(new ApiKeyCredential("offline"), new ResponsesClientOptions
                     {
                         Endpoint = offline,
-                        Transport = responsesTransport,
+                        Transport = transport,
                         RetryPolicy = new ClientRetryPolicy(Retries),
-                    }).AsIChatClient(model), responsesMeter, responsesHttp);
+                    }).AsIChatClient(model), meter, http);
 #pragma warning restore OPENAI001
                 }
-                var (transport, meter, http) = Pipeline(trial, new Scripted(script));
                 var options = new OpenAIClientOptions { Endpoint = offline, Transport = transport, RetryPolicy = new ClientRetryPolicy(Retries) };
                 return (new ChatClient(model, new ApiKeyCredential("offline"), options).AsIChatClient(), meter, http);
             };
         }
-        if (script is not null) throw new ArgumentException("A scripted fixture cannot use a live client.");
+        if (script is not null || recorded is not null)
+            throw new ArgumentException("A scripted fixture cannot use a live client.");
         var endpoint = new Uri(Environment.GetEnvironmentVariable("PERTURB_AZURE_OPENAI_ENDPOINT")
             ?? throw new InvalidOperationException("Set PERTURB_AZURE_OPENAI_ENDPOINT for a live model."));
         var policy = new BearerTokenPolicy(new CachedToken(new AzureCliCredential()), "https://cognitiveservices.azure.com/.default");

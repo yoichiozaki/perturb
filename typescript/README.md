@@ -126,6 +126,8 @@ it.
 | `await explore(plan, scenario, { target, operations, depth, budget })` | `await explore(plan, scenario, target=..., operations=...)` | `await runner.ExploreAsync(plan, variant, depth)` |
 | `new Port(session)`, `port.call(name, action, { offers })` | `Port(session)`, `port.call(name, action, offers=...)` | `new Port(trial)`, `port.CallAsync(name, action, offers: ...)` |
 | `session.instrument(name, fn)` | `@session.instrument(name)` | `trial.CallAsync` around the call |
+| `instrumentTools(session, definitions, { commits, fixtures })` from `perturb-agents/tools` | `perturb.adapters.tools.instrument` | `trial.Instrument` |
+| `new ScriptedModel(script, { model })` and its `fetch` from `perturb-agents/scripted` | `perturb.adapters.scripted.ScriptedModel(script, model=...)` | `new Perturb.Adapters.ScriptedModel(script, model)` |
 | `faultFetch(session, fetch, { operation, agent, errorNote, proposal })` from `perturb-agents/fetch` | `FaultTransport(session, inner, operation=..., agent=..., error_note=..., proposal=...)` | `new FaultHttpHandler(trial, inner, operation, agent, errorNote) { Proposal = ... }` |
 | `new ProposalSwap(tape, { function, subjectField, amountField, requested, substitute, amount })` and `PROPOSAL_INTERVENTIONS` from `perturb-agents/fetch` | `ProposalSwap(tape, function=..., subject_field=..., amount_field=..., requested=..., substitute=..., amount=...)` and `PROPOSAL_INTERVENTIONS` | `new ProposalSwap(tape, function, subjectField, amountField, requested, substitute, amount)` |
 | `wireFetch(session, fetch, { commits, fixtures, agent })` from `perturb-agents/mcp` | `perturb.adapters.mcp.WireTransport(session, inner, commits=..., fixtures=..., agent=...)` | `new McpWireHandler(trial, inner, commits, fixtures, agent)` |
@@ -340,6 +342,91 @@ injection ends the arm as Infrastructure Error, because the record could not
 show the fault the experiment selected
 ([ADR 0043](../docs/adr/0043-cancelled-requests-and-joined-children.md)). The
 `fetch`, MCP and A2A wrappers pass the signal of the request they wrap.
+
+### Tool definitions
+
+`instrumentTools` copies a map of tool definitions and wraps each `execute`
+function, or the tested LangChain `DynamicStructuredTool`'s `_call`. The map
+key is the registered operation. Writes need a commit probe; a read's optional
+fixture receives the replacement label and the first execution argument.
+Fixtures must return synchronously. The original definitions are not rewired;
+use the returned definitions in the agent. Unregistered definitions and
+missing probes are refused as infrastructure errors, even if the agent catches
+the exception.
+Async generator definitions and asynchronous iterable results are refused.
+Execution methods are always asynchronous after instrumentation; the exported
+`InstrumentedTools` type maps their return values to `Promise<Awaited<T>>`.
+
+Before handing the complete tool map to an agent, use the returned snapshot:
+
+```ts
+const checked = assertWiredTools(session, instrumentTools(session, definitions, {
+  commits: { refund: () => ledger.version },
+}));
+```
+
+Import both functions from `perturb-agents/tools`. The check refuses raw,
+replaced, renamed or cross-session definitions as infrastructure errors. The
+returned map is frozen, but its definitions are not: do not modify them after
+checking. For OpenAI, check the options before constructing SDK tools.
+
+This slice supports Vercel AI SDK tool definitions and the tested LangChain
+`DynamicStructuredTool` invocation path. A constructed OpenAI Agents SDK tool
+exposes `invoke`, not its `execute` function, and may consume execution errors
+before returning; it is refused rather than reporting an unobserved write.
+For that SDK, instrument the options object before passing it to `tool(...)`,
+then pass the resulting SDK tool to the agent.
+The host must supply the entire map and actually use the checked snapshot.
+TypeScript's attach harness and automatic discovery are not available yet:
+calls through other objects, alternative entry points or captured originals
+are invisible to this adapter.
+
+### A scripted model
+
+`perturb-agents/scripted` is the port of the Python and C# `ScriptedModel`
+([ADR 0084](../docs/adr/0084-typescript-scripted-model.md)). Its `fetch`
+answers Chat Completions and Responses requests offline from a script. Pass
+it to the real SDK, whose parsing, retries and errors then run as with a live
+model, or wrap it in `faultFetch`:
+
+```ts
+import OpenAI from "openai";
+import { ScriptedModel, type Turn } from "perturb-agents/scripted";
+
+const model = new ScriptedModel((turn: Turn) =>
+  turn.called("lookup") === 0
+    ? { name: "lookup", arguments: { order: "o-1" } }
+    : `Order o-1 is ${turn.last?.[1]}.`,
+);
+const client = new OpenAI({ apiKey: "scripted", baseURL: "https://scripted.invalid/v1", fetch: model.fetch });
+```
+
+The script gets a `Turn` with the instructions, the user's prompt, each tool
+result so far as `[name, text]` and the names of the offered tools. It returns
+a `ToolCall`, a non-empty array of them, or the final answer as a string.
+Other paths get 404, and `tool_choice: "none"` turns a call into an empty
+answer. The model does not stream. The three runtimes answer the shared
+vectors of [`conformance/scripted-model.json`](../conformance/scripted-model.json)
+alike.
+
+### An agent host
+
+[`hosts/refund_openai_agents.ts`](hosts/refund_openai_agents.ts) puts the
+reference refund agent under test on the OpenAI Agents SDK for JavaScript
+([ADR 0085](../docs/adr/0085-a-nodejs-agent-host.md)). It instruments the tool
+options before `tool(...)` and wraps the scripted model's `fetch` in
+`faultFetch` under `new OpenAI({ fetch })`. `npm run build` compiles it to
+`dist/hosts`, which the package does not ship:
+
+```powershell
+node typescript\dist\hosts\refund_openai_agents.js integrations\agents\ack-loss.json --variant broken --api chat --out out\js-broken
+```
+
+It reads the experiment files of the Python and .NET hosts, and
+`conformance/adapters.py` requires their records from it. A Node.js host
+must treat a `TypeError` from the agent's run as a failed request, as it
+treats the SDK's `APIError`: `fetch` rejects a lost connection with it, and
+the SDK does not retry a body cut while it reads it whole.
 
 ## Model faults over fetch
 
@@ -590,8 +677,8 @@ const result = await run(
 
 ## The command line
 
-The package installs a `perturb` command with nine of the Python and C#
-commands. It runs the definitions in [`experiments/`](../experiments) against
+The package installs a `perturb` command. It runs the definitions in
+[`experiments/`](../experiments) against
 the same built-in simulations and writes the same files, byte for byte apart
 from the manifest that names the runtime:
 
@@ -633,6 +720,42 @@ records by seed and trial, and writes `pool.json` and `comparison.json`;
 A definition that declares `sampling` refuses them: its independent trials
 are judged by its own tolerance. Python's command line writes the same
 `comparison.json` and `pool.json` bytes.
+
+### Distill a recorded failure
+
+```powershell
+node typescript/dist/src/cli.js distill integrations/agents/results/dotnet/gpt-6-luna/model-outage/broken/run.json --trial 3 --out distilled.json
+```
+
+`distill(path, trial, operation = "model")` verifies the record and returns
+an `Experiment`; the command writes a new file. Use `--model OP` for another
+model operation. The one-trial `v3alpha1` definition keeps the redacted
+design, exact fault sites and tool names, not the conversation or manifest.
+The selected treatment must be Failed or Inconclusive, with a decision, an
+answered model request and every fault exercised.
+
+The built-in scenarios of `run` and `explore` refuse a definition with a
+`script`, and no search replays one. A host replays it offline with
+`RecordedModel` from `perturb-agents/scripted`, one per arm, which answers
+each request with the arm's next recorded turn and builds each tool's
+arguments from its name:
+
+```ts
+const model = new RecordedModel(plan.script!, (tool) => ({ order_id: "order-1" }), {
+  arm: session.treatment ? "treatment" : "control",
+});
+const client = new OpenAI({ fetch: faultFetch(session, model.fetch, { errorNote: "provider_error" }) });
+// ...
+await run(plan, scenario, { target, operations, recorded: plan.script });
+```
+
+`run` refuses a script that the host did not bind with `recorded`, or a
+different one. The model never reads a request, a recorded provider error
+answers a 503 that the SDK retries, and each request, a retry too, takes the
+next turn, so build the client on `faultFetch`, which records each attempt as
+its own model call. When a subsequent request reveals missing tools or goes
+beyond the script, `replay` requires `diverged`: Inconclusive unless a check
+failed. Stopping early is allowed.
 
 ## Semantic cases
 
@@ -686,7 +809,7 @@ over JSON-RPC (`perturb-agents/a2a`);
 exploration and its boundary; pools, comparisons and their paired test; the
 `perturb.dev/v2` semantic envelope, its records and its search; the
 `semantic`, `init`, `validate`, `run`, `replay`, `report`, `compare`, `pool`,
-`explore`, `verify-search` and `compare-search` commands.
+`explore`, `verify-search`, `compare-search` and `distill` commands.
 
 The [roadmap](../ROADMAP.md#typescript--a-third-native-engine) lists what each
 slice added.
@@ -725,8 +848,10 @@ The tests run the shared conformance vectors:
 - `a2a-wire.json` for the A2A adapter, through the A2A JavaScript SDK's client
   and server.
 
-These three SDKs are the package's only other development dependencies; no
-source imports them.
+These three SDKs, the OpenAI Agents SDK, the Vercel AI SDK and
+`@langchain/core` are the package's only other development dependencies. No
+module of the package imports them; the tests and the agent host in `hosts`
+do.
 
 `python scripts/qualify.py --quick` runs them with the other SDKs' tests, and
 `python conformance/generate.py --sweep N` runs all three engines on N sampled

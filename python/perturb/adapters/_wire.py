@@ -16,6 +16,7 @@ import json
 import math
 import re
 from collections.abc import Callable, Iterable, Mapping
+from contextvars import ContextVar
 from typing import Any, Protocol, TypeVar, cast
 
 from ..engine import ExperimentStopped, Port
@@ -29,6 +30,10 @@ Req = TypeVar("Req")
 Resp = TypeVar("Resp")
 RequestT = TypeVar("RequestT", contravariant=True)
 ResponseT = TypeVar("ResponseT", covariant=True)
+
+# Each monitored HTTP attempt is its own model invocation (ADR 0006), even
+# when the SDK retries. An unmonitored SDK call has no such inner boundary.
+_MODEL_ATTEMPT: ContextVar[int | None] = ContextVar("model_attempt", default=None)
 
 
 class _AsyncTransport(Protocol[RequestT, ResponseT]):

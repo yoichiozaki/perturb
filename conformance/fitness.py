@@ -108,9 +108,12 @@ def py_contract():
                     path,
                     names,
                 )
+        # Canonical encoding is a leaf of the core, with only standard-library imports.
+        if path.stem == "_encoding":
+            assert not deps, path
         # The core: the model, the obligations decided over its facts, and the engine.
         if path.stem in {"engine", "model", "obligations"}:
-            assert deps <= {"model", "obligations"}, path
+            assert deps <= {"model", "obligations", "_encoding"}, path
         assert not any(d.startswith("adapters") for d in deps), path
         graph.add(path.stem, *deps)
         api.update(_extract_members(tree, "", names=set(perturb.__all__)))
@@ -417,6 +420,11 @@ TS_LAYERS = {
     "fetch": {"model", "engine", "obligations", "wire"},
     "mcp": {"model", "engine", "wire"},
     "a2a": {"model", "engine", "wire"},
+    "tools": {"model", "engine"},
+    # The scripted model (ADR 0084): a stand-in for a model's HTTP API, as
+    # Python's perturb.adapters.scripted; it drives no engine, so it imports
+    # nothing, and no other module imports it.
+    "scripted": set(),
     # perturb migrate (ADR 0083): a definition or a v2 plan in the current
     # contract, written as the report writer writes JSON; only the command
     # line imports it.
@@ -446,18 +454,20 @@ TS_LAYERS = {
     },
 }
 # The only packages the TypeScript engine has, all to build and test it: the
-# OpenAI SDK, the official MCP SDK and the A2A JavaScript SDK only for the
-# adapter tests to drive the fetch, MCP and A2A adapters, as the Python and .NET
-# adapter tests drive theirs; no source imports them.
+# OpenAI, MCP, A2A, Vercel AI, OpenAI Agents and LangChain SDKs only for
+# adapter tests; no source imports them.
 TS_TOOLS = {
     "typescript",
     "@types/node",
     "openai",
     "@modelcontextprotocol/sdk",
     "@a2a-js/sdk",
+    "ai",
+    "@openai/agents",
+    "@langchain/core",
 }
 # The package's entry points beside its root, each a module of typescript/src.
-TS_SUBPATHS = ("fetch", "mcp", "a2a")
+TS_SUBPATHS = ("fetch", "mcp", "a2a", "tools", "scripted")
 TS_IMPORT = re.compile(
     r"""(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s+)["']([^"']+)["']""", re.MULTILINE
 )
@@ -673,6 +683,17 @@ def typescript_contract():
     assert ts_problems(
         manifest, lock, {**sources, "a2a": 'import { Client } from "@a2a-js/sdk";'}
     )
+    assert ts_problems(
+        manifest, lock, {**sources, "tools": 'import { tool } from "ai";'}
+    )
+    assert ts_problems(manifest, lock, {**sources, "tools": 'import "./mcp.js";'})
+    # The scripted model stands in for the SDKs its tests drive: it imports none
+    # of them, and no module of the engine.
+    assert ts_problems(
+        manifest, lock, {**sources, "scripted": 'import OpenAI from "openai";'}
+    )
+    assert ts_problems(manifest, lock, {**sources, "scripted": 'import "./engine.js";'})
+    assert ts_problems(manifest, lock, {**sources, "index": 'import "./scripted.js";'})
     # The wire module imports no adapter and no package, and the package
     # exports it neither from its root nor as a subpath.
     assert ts_problems(manifest, lock, {**sources, "wire": 'import "./mcp.js";'})
@@ -728,6 +749,39 @@ def numbered_rules(contract: str, oracle: list[str], cases: list[dict]) -> list[
                     f"{case['name']} cites {rule}, which the contract does not define"
                 )
     return problems
+
+
+def reader_rules(contract: str, cases: list[dict]) -> list[str]:
+    """Every reader rule of the contract (V-*) is broken by a case of
+    conformance/invalid-inputs.json, and every case names one (#95)."""
+    defined = re.findall(r"^- \*\*(V-[A-Z]+-\d+)\.\*\*", contract, re.MULTILINE)
+    problems = [
+        f"{r} is defined twice" for r in sorted(set(defined)) if defined.count(r) > 1
+    ]
+    problems += [
+        f"{r} is cited but not defined"
+        for r in sorted(set(re.findall(r"\bV-[A-Z]+-\d+\b", contract)) - set(defined))
+    ]
+    named = {case.get("rule") for case in cases}
+    problems += [f"{r} has no invalid input" for r in defined if r not in named]
+    problems += [
+        f"{case['name']} names {case.get('rule')}, which the contract does not define"
+        for case in cases
+        if case.get("rule") not in defined
+    ]
+    return problems
+
+
+def check_reader_rules():
+    contract = (ROOT / "spec/contract.md").read_text(encoding="utf-8")
+    cases = json.loads((ROOT / "conformance/invalid-inputs.json").read_bytes())["cases"]
+    problems = reader_rules(contract, cases)
+    assert not problems, problems
+    # Negative control: the gate notices a rule whose cases are gone.
+    rule = cases[0]["rule"]
+    assert reader_rules(contract, [c for c in cases if c["rule"] != rule]) == [
+        f"{rule} has no invalid input"
+    ]
 
 
 def foreign_imports(source: str) -> list[str]:
@@ -953,6 +1007,7 @@ def check_versions():
 
 def main():
     check_numbered_rules()
+    check_reader_rules()
     check_target_lists()
     check_versions()
     for adapter in (ROOT / "integrations").iterdir():
@@ -988,8 +1043,8 @@ def main():
         "API surface changed. Review compatibility before updating api.json."
     )
     print(
-        "Layer, import graph, public declaration, numbered rule, target list "
-        "and version gates passed"
+        "Layer, import graph, public declaration, numbered rule, reader rule, "
+        "target list and version gates passed"
     )
 
 

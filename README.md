@@ -10,7 +10,7 @@ Perturb finds this kind of defect before production. It runs your agent twice pe
 
 Perturb has native SDKs for **Python** and **C#** with one shared experiment format, and a preview engine for **TypeScript** on Node.js that reads the same definitions and writes the same records ([`typescript`](typescript/README.md)). No SDK needs another language, a server or an account.
 
-**Works with:** Microsoft Agent Framework in both languages, the OpenAI SDKs and Azure OpenAI, run against live model deployments; the OpenAI Agents SDK, LangGraph, Semantic Kernel, Microsoft Foundry prompt agents, Microsoft.Extensions.AI, the Model Context Protocol, the Agent2Agent protocol, OpenTelemetry and pytest, run offline with the real framework code and a scripted model. On a hosted agent service Perturb reaches the client-side tools and HTTP traffic only. LangChain agents outside LangGraph have not been tested. [Integrations](docs/integrations.md) has the details.
+**Works with:** Microsoft Agent Framework in both languages, the OpenAI SDKs and Azure OpenAI, run against live model deployments; the OpenAI Agents SDK in Python and JavaScript, LangGraph, Semantic Kernel, Microsoft Foundry prompt agents, Microsoft.Extensions.AI, the Model Context Protocol, the Agent2Agent protocol, OpenTelemetry and pytest, run offline with the real framework code and a scripted model. On a hosted agent service Perturb reaches the client-side tools and HTTP traffic only. LangChain agents outside LangGraph have not been tested. [Integrations](docs/integrations.md) has the details.
 
 ## What it shows on a real model
 
@@ -347,6 +347,6 @@ Read the [known limitations](docs/known-limitations.md) before relying on a resu
 ## Project map
 
 - Product and design: [vision](docs/vision.md), [research](docs/research/landscape.md), [domain model](docs/architecture/domain.md), [decisions](docs/adr), [reviews](docs/reviews).
-- Contract: [specification](spec/contract.md), [experiment schema](spec/experiment.schema.json), [record schema](spec/run.schema.json), [exploration schema](spec/explore.schema.json), [search comparison schema](spec/changes.schema.json).
+- Contract: [specification](spec/contract.md), [experiment schema](spec/experiment.schema.json), [record schema](spec/run.schema.json), [exploration schema](spec/explore.schema.json), [search comparison schema](spec/changes.schema.json), [statistics](spec/stats.schema.json), [pool](spec/pool.schema.json) and [comparison](spec/comparison.schema.json) schemas.
 - Code: [Python](python), [.NET](dotnet), [TypeScript (preview)](typescript), [adapters and reference agents](integrations), [samples](samples), [conformance tests](conformance), [benchmarks](benchmarks).
 - Using it: [build or adopt](docs/build-or-adopt.md), [SDK guide](docs/api.md), [integrations](docs/integrations.md), [interpreting results](docs/measurement.md), [compatibility](docs/compatibility.md), [releasing](docs/releasing.md), [security](SECURITY.md), [contributing](CONTRIBUTING.md), [roadmap](ROADMAP.md), [change log](CHANGELOG.md).
