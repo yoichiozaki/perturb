@@ -4,6 +4,7 @@
   "type":"object","additionalProperties":false,
   "required":["apiVersion","name","target","variant","design","results"],
   "allOf":[
+    {"if":{"properties":{"design":{"required":["script"]}}},"else":{"properties":{"results":{"items":{"properties":{"issues":{"items":{"not":{"const":"diverged"}}}}}}}}},
     {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v1alpha1"}}},
      "then":{"not":{"anyOf":[{"required":["manifest"]},{"required":["verdict"]}]},"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v1alpha1"}}},
@@ -96,7 +97,7 @@
         "trial":{"type":"integer","minimum":1,"maximum":100},
         "arm":{"enum":["control","treatment"]},
         "outcome":{"enum":["Passed","Failed","Aborted","Not Exercised","Inconclusive","Infrastructure Error"]},
-        "issues":{"type":"array","items":{"type":"string","pattern":"^((check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure|exhausted)(?!\\n)$","description":"unexposed-N (v3alpha1 only): rule N fired but none of its injections applied. exhausted (v3alpha1 only, ADR 0062) ends the issues of a Failed row without metrics or facts that the call cap stopped: it follows the check-N of every calls check the row breaks, and the row has max_calls calls or more than 2,028 events."}},
+        "issues":{"type":"array","items":{"type":"string","pattern":"^((check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure|exhausted|diverged)(?!\\n)$","description":"unexposed-N (v3alpha1 only): rule N fired but none of its injections applied. exhausted (v3alpha1 only, ADR 0062) ends the issues of a Failed row without metrics or facts that the call cap stopped: it follows the check-N of every calls check the row breaks, and the row has max_calls calls or more than 2,028 events. diverged requires a recorded model script."}},
         "metrics":{"type":"object","maxProperties":256,"propertyNames":{"$ref":"#/$defs/label"},"additionalProperties":{"type":"integer","minimum":0,"maximum":1000000}},
         "events":{"type":"array","maxItems":2048,"items":{
           "type":"object","additionalProperties":false,"required":["seq","kind","name","agent","rule"],

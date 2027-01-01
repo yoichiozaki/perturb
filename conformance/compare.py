@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -37,6 +38,19 @@ RECORD = Draft202012Validator(
         "experiment.schema.json", Resource.from_contents(PLAN)
     ),
 )
+# The files a report, pool or comparison derives from records (#95).
+DERIVED = {
+    f"{name}.json": Draft202012Validator(
+        json.loads(Path(f"spec/{name}.schema.json").read_bytes()),
+        registry=Registry().with_resource(
+            "stats.schema.json",
+            Resource.from_contents(
+                json.loads(Path("spec/stats.schema.json").read_bytes())
+            ),
+        ),
+    )
+    for name in ("stats", "pool", "comparison")
+}
 
 
 def invoke(cmd, *args, expected=0):
@@ -158,9 +172,13 @@ def file_evidence(raw, name):
 def same_files(*sides, names=("run.json", "stats.json", "junit.xml", "report.html")):
     """The .NET and TypeScript writers copy Python's bytes, line endings
     included (ADR 0038, ADR 0046): the same files from each command line on
-    each platform, apart from the manifest."""
+    each platform, apart from the manifest. Each derived file follows its
+    schema."""
     assert len(sides) > 1, sides
     for name in names:
+        if name in DERIVED:
+            for side in sides:
+                DERIVED[name].validate(json.loads((side / name).read_bytes()))
         ours, *theirs = (
             file_evidence((side / name).read_bytes(), name) for side in sides
         )
@@ -2521,6 +2539,66 @@ def verify_profiles():
     )
 
 
+def verify_distill():
+    """Distil selected failures, including a provider error, byte for byte."""
+    vectors = json.loads(Path("conformance/distill.json").read_bytes())
+    with TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        cases = (
+            (
+                vectors["record"],
+                vectors["trial"],
+                vectors["script"],
+                vectors["faults"],
+            ),
+            (
+                vectors["providerErrorRecord"],
+                vectors["providerErrorTrial"],
+                vectors["providerErrorScript"],
+                vectors["providerErrorFaults"],
+            ),
+        )
+        for index, (record, trial, script, faults) in enumerate(cases):
+            outputs = []
+            for name, cli in THREE:
+                output = directory / f"{index}-{name}.json"
+                invoke(
+                    cli,
+                    "distill",
+                    record,
+                    "--trial",
+                    str(trial),
+                    "--out",
+                    output,
+                )
+                data = output.read_bytes()
+                definition = json.loads(data)
+                Draft202012Validator(PLAN).validate(definition)
+                assert definition["apiVersion"] == "perturb.dev/v3alpha1"
+                assert definition["trials"] == 1
+                assert definition["script"] == script
+                assert len(definition["faults"]) == len(faults)
+                for actual, expected in zip(definition["faults"], faults, strict=True):
+                    assert {key: actual[key] for key in expected} == expected
+                outputs.append(data)
+            assert outputs[0] == outputs[1] == outputs[2]
+        for name, cli in THREE:
+            for trial in [vectors["passingTrial"], *vectors["outOfRangeTrials"]]:
+                refused = directory / f"{name}-{trial}.json"
+                invoke(
+                    cli,
+                    "distill",
+                    vectors["record"],
+                    "--trial",
+                    str(trial),
+                    "--out",
+                    refused,
+                    expected=2,
+                )
+                assert not refused.exists()
+    print("Distillation: all three CLIs agree on both scripts and exact fault sites")
+
+
 def verify_outage():
     """The exit test of #37: a refund's reply is lost while payments go down
     with their status check for thirty virtual seconds. All three CLIs write
@@ -3297,6 +3375,135 @@ def verify_output_claims():
     )
 
 
+def _invalid_input(base, edits):
+    """The base bytes with the edits of a conformance/invalid-inputs.json case:
+    structural edits to the parsed document, then textual ones to its compact
+    bytes, as the file's description states."""
+
+    def compact(document):
+        return json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode()
+
+    def parent(document, pointer):
+        *parents, last = [int(p) if p.isdigit() else p for p in pointer.split("/")[1:]]
+        for part in parents:
+            document = document[part]
+        return document, last
+
+    document, data = json.loads(base), None
+    for edit in edits:
+        if {"text", "bytes", "append", "whole"}.isdisjoint(edit):
+            assert data is None, edit
+            before = compact(document)
+            if "set" in edit:
+                node, key = parent(document, edit["set"])
+                node[key] = edit["value"]
+            elif "remove" in edit:
+                node, key = parent(document, edit["remove"])
+                del node[key]
+            elif "swap" in edit:
+                (a, i), (b, j) = (parent(document, p) for p in edit["swap"])
+                a[i], b[j] = b[j], a[i]
+            elif "repeat" in edit:
+                node, key = parent(document, edit["repeat"])
+                node[key] = node[key] * edit["times"]
+            else:
+                assert edit == {"wrap": "array"}, edit
+                document = [document]
+            assert compact(document) != before, edit
+            continue
+        data = compact(document) if data is None else data
+        if "append" in edit:
+            data += bytes.fromhex(edit["append"])
+        elif "whole" in edit:
+            data = edit["whole"].encode()
+        else:
+            old, new = (
+                (part.encode() for part in edit["text"])
+                if "text" in edit
+                else (bytes.fromhex(part) for part in edit["bytes"])
+            )
+            assert old in data, edit
+            data = data.replace(old, new, 1)
+    return compact(document) if data is None else data
+
+
+def verify_invalid_inputs():
+    """The invalid-input matrix of #95 across the runtimes: the Python command
+    line writes each base of conformance/invalid-inputs.json, and every reader
+    of every command line refuses each edited file with exit 2, one line on
+    stderr, nothing on stdout and no output folder. The unedited bases pass
+    every reader of the three with the same exit code."""
+    vectors = json.loads(Path("conformance/invalid-inputs.json").read_bytes())
+
+    def arguments(template, names):
+        args = []
+        for part in template:
+            for name, value in names.items():
+                part = part.replace("{" + name + "}", value)
+            args.append(part)
+        return args
+
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        bases = {}
+        for name, base in vectors["bases"].items():
+            out = root / "bases" / name
+            invoke(
+                PY, *arguments(base["args"], {"out": str(out)}), expected=base["exit"]
+            )
+            bases[name] = str(out / base["file"])
+        controls = [
+            {"name": f"unedited-{base}", "base": base, "edits": []}
+            for base in vectors["readers"]
+        ]
+        runs = []
+        for case in [*vectors["cases"], *controls]:
+            path = root / "inputs" / f"{case['name']}.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(
+                _invalid_input(Path(bases[case["base"]]).read_bytes(), case["edits"])
+            )
+            readers = case.get("readers") or vectors["readers"][case["base"]]
+            for index, template in enumerate(readers):
+                for name, cli in THREE:
+                    out = root / "out" / case["name"] / str(index) / name
+                    args = arguments(
+                        template, {**bases, "input": str(path), "out": str(out)}
+                    )
+                    runs.append((case["name"], index, name, cli, args, out))
+
+        def execute(run):
+            *_, cli, args, out = run
+            result = subprocess.run([*cli, *args], capture_output=True, timeout=120)
+            return result, out.exists()
+
+        with ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(execute, runs))
+        codes = {}
+        for (case, index, name, _, args, _), (result, written) in zip(
+            runs, results, strict=True
+        ):
+            if case.startswith("unedited-"):
+                assert result.returncode in (0, 1, 3), (name, args, result)
+                codes.setdefault((case, index), set()).add(result.returncode)
+                continue
+            lines = result.stderr.decode("utf-8", "replace").splitlines()
+            assert result.returncode == 2, (name, case, args, result)
+            assert len(lines) == 1 and lines[0].startswith("perturb: "), (
+                name,
+                case,
+                lines,
+            )
+            assert result.stdout == b"", (name, case, result.stdout)
+            assert not written, (name, case, args)
+        assert all(len(seen) == 1 for seen in codes.values()), codes
+    print(
+        f"Invalid inputs: the three CLIs refuse {len(vectors['cases'])} edits of "
+        f"Python's files with every reader, {len(runs) - len(codes) * 3} runs, "
+        "and write nothing"
+    )
+
+
 def verify_manifest():
     """The test of #68 at the command lines: run --manifest refuses each
     credential form of conformance/manifest.json with exit 2, naming the key
@@ -3958,6 +4165,7 @@ def main():
     verify_migrate()
     verify_facts()
     verify_tolerance()
+    verify_distill()
     verify_outage()
     verify_budgets()
     verify_reconciled()
@@ -3967,6 +4175,7 @@ def main():
     verify_parallel()
     verify_domain_order()
     verify_output_claims()
+    verify_invalid_inputs()
     verify_manifest()
     verify_canonical_bytes()
     verify_goals()

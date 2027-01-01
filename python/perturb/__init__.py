@@ -39,6 +39,8 @@ from .model import (
     Fault,
     Phase,
     ProfileCase,
+    RecordedScript,
+    RecordedTurn,
     Registered,
     fingerprint,
 )
@@ -82,6 +84,8 @@ __all__ = [
     "Port",
     "ProfileCase",
     "Receipt",
+    "RecordedScript",
+    "RecordedTurn",
     "Registered",
     "ReplicaView",
     "RevisionConflict",

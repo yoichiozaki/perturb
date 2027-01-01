@@ -47,7 +47,16 @@ from .engine import (
 from .engine import run as _run
 from .exploration import MAX_BUDGET, MAX_DEPTH, Exploration, _bounded
 from .exploration import explore as _explore
-from .model import V3, Capability, Check, Experiment, Fault, check_manifest, label
+from .model import (
+    V3,
+    Capability,
+    Check,
+    Experiment,
+    Fault,
+    _read_definition,
+    check_manifest,
+    label,
+)
 from .reporting import claim, report, report_exploration
 
 E = TypeVar("E")
@@ -1093,13 +1102,26 @@ class Harness(Generic[E, A]):
         nothing runs. With ``historical``, the definition's own checks judge
         the arms, as they were saved, and a rule it does not name is measured
         but not judged."""
+        # Discovering the custom fault kinds builds an agent. Reject a script
+        # before that can construct a live client, even for a file definition.
+        source = (
+            definition
+            if isinstance(definition, Experiment)
+            else _read_definition(definition)
+        )
+        scripted = (
+            source.script is not None
+            if isinstance(source, Experiment)
+            else "script" in source
+        )
+        if scripted:
+            raise ValueError("The attached agent cannot run a recorded script")
         capabilities = await self.capabilities()
-        if isinstance(definition, Experiment):
-            plan = definition
-        else:
-            plan = Experiment.load(
-                definition, custom=frozenset(self._interventions or {})
-            )
+        plan = (
+            source
+            if isinstance(source, Experiment)
+            else Experiment.parse(source, custom=frozenset(self._interventions))
+        )
         if plan.target != self.name:
             raise ValueError(
                 f"The definition tests {plan.target!r}, not this harness ({self.name!r})"

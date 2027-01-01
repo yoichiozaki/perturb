@@ -29,6 +29,7 @@ from .engine import (
     _evaluable,
     _exhausted,
     _Facts,
+    _model_turns,
     _Schedule,
     evaluate,
 )
@@ -73,6 +74,8 @@ from .model import (
     Experiment,
     Fault,
     Outcome,
+    RecordedScript,
+    RecordedTurn,
     Registered,
     _fields,
     _items,
@@ -616,11 +619,16 @@ _ENDS = {
 }
 
 
-def _trace(row: Trial, plan: Experiment) -> tuple[bool, bool]:
-    """Replay a v1 or v1alpha1 trace; returns what ``_attempts`` returns."""
+def _trace(
+    row: Trial, plan: Experiment, owners: dict[int, int] | None = None
+) -> tuple[bool, bool]:
+    """Replay a v1 or v1alpha1 trace; returns what ``_attempts`` returns.
+    For distillation, also identify the call of each injection, including a
+    lost response of a deferred write."""
     schedule = _Schedule(plan, row.trial, row.arm == "treatment")
     reads = frozenset(f.operation for f in plan.faults if f.kind == "replace")
     call = None
+    committed_call = None
     last_commit = None
     pending: list[int] = []
     loss = None
@@ -690,6 +698,7 @@ def _trace(row: Trial, plan: Experiment) -> tuple[bool, bool]:
             if same and (
                 loss == wanted or not any(held[n][1] == wanted for n in candidates)
             ):
+                committed_call = call
                 call, owed_rule = None, loss
             else:
                 match = next(
@@ -700,7 +709,7 @@ def _trace(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                     raise ValueError("Commit must match a call")
                 # An intervening non-deferred call must have finished before a held call resumed.
                 call = None
-                _, owed_rule = held.pop(match)
+                committed_call, owed_rule = held.pop(match)
             owed_loss = owed_rule is not None
         elif event.kind == "inject":
             index = integer(event.rule, 1, len(plan.faults)) - 1
@@ -718,6 +727,11 @@ def _trace(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                 or fault.kind != event.name
             ):
                 raise ValueError("Injection does not match schedule or phase")
+            if owners is not None:
+                owner = committed_call if fault.kind == "response_loss" else call
+                if owner is None:
+                    raise ValueError("Injection has no call")
+                owners[event.seq] = owner.seq
             schedule.hits[index] += 1
             injected = True
             if fault.kind == "response_loss":
@@ -749,7 +763,10 @@ def _verdict(
     seen_miss = False
     last_check = 0
     last_miss = 0
-    for issue in row.issues:
+    for position, issue in enumerate(row.issues, 1):
+        if issue == "diverged" and position == len(row.issues):
+            declared.append(issue)
+            continue
         kind, _, suffix = issue.partition("-")
         if kind not in ("miss", "unexposed", "check", "missing"):
             raise ValueError("Unrecognized issue")
@@ -777,7 +794,7 @@ def _verdict(
         "Failed"
         if any(i.startswith("check-") for i in row.issues)
         else "Inconclusive"
-        if any(i.startswith("missing-") for i in row.issues)
+        if any(i.startswith("missing-") or i == "diverged" for i in row.issues)
         else "Not Exercised"
         if row.issues
         else "Passed"
@@ -798,13 +815,19 @@ def _within_structure(data: bytes) -> None:
     # decisions of at most 4.
     declared = 32 * 6 + 32 * 4
     facts, decisions = 64, 32
-    objects = 64 + 32 + text + rows * (events + 2 + facts + decisions)
-    arrays = 64 + declared + text + rows * 4
+    # A script adds an array and up to 256 unordered groups or errors per arm.
+    script = 2 * (1 + 256)
+    objects = 64 + 32 + text + script + rows * (events + 2 + facts + decisions)
+    arrays = 64 + declared + text + script + rows * 4
     # Per row: 9 per event (8 between the fields of a timed v3alpha1 injection,
-    # 1 after it), 7 between fields, 47 between at most 48 issues, 255 between
+    # 1 after it), 7 between fields, 48 between at most 49 issues, 255 between
     # metrics, and 10 per fact and 4 per decision.
     values = (
-        8192 + 32 * 64 + text + rows * (events * 9 + 322 + facts * 10 + decisions * 4)
+        8192
+        + 32 * 64
+        + text
+        + script * 16
+        + rows * (events * 9 + 323 + facts * 10 + decisions * 4)
     )
     if (
         data.count(b"{") > objects
@@ -842,6 +865,101 @@ def read_record(path: Path) -> Run:
     return _read_document(document)
 
 
+def _recorded_turns(events: tuple[Event, ...], model: str) -> tuple[RecordedTurn, ...]:
+    turns = []
+    for tools in _model_turns(events, model):
+        if tools is None:
+            turns.append(RecordedTurn((), error="provider"))
+            continue
+        unordered = any(tool.gather for tool in tools)
+        names = tuple(tool.name for tool in tools)
+        turns.append(
+            RecordedTurn(tuple(sorted(names)) if unordered else names, unordered)
+        )
+    return tuple(turns)
+
+
+def distill(path: Path, trial: int, *, model: str = "model") -> Experiment:
+    """Verify a run record and distill a non-passing treatment into an offline
+    definition. Keep only the redacted design, exact treatment fault sites
+    and the model decisions of both arms."""
+    record = read_record(path)
+    if record.api_version not in (VERSION, V3):
+        raise ValueError("Distillation needs a v1 or v3alpha1 run record")
+    plan = record.design
+    integer(trial, 1, plan.trials)
+    label(model)
+    row = next(
+        (r for r in record.results if r.trial == trial and r.arm == "treatment"),
+        None,
+    )
+    if (
+        row is None
+        or row.outcome not in ("Failed", "Inconclusive")
+        or row.issues == ("unhandled",)
+        or row.issues[-1:] == ("exhausted",)
+        or any(i.startswith(("miss-", "unexposed-")) for i in row.issues)
+    ):
+        raise ValueError(
+            "Distill a non-passing treatment that reached a decision with "
+            "every rule applied"
+        )
+    events = row.events
+    if record.api_version == VERSION:
+        owners: dict[int, int] = {}
+        _trace(row, plan, owners)
+        events = tuple(
+            replace(e, call=owners[e.seq]) if e.kind == "inject" else e for e in events
+        )
+    counts: dict[tuple[str, str], int] = {}
+    invocations: dict[int, int] = {}
+    faults = []
+    for event in events:
+        if event.kind == "call":
+            key = (event.name, event.agent)
+            counts[key] = counts.get(key, 0) + 1
+            invocations[event.seq] = counts[key]
+        elif event.kind == "inject" and event.exposure in (None, "applied"):
+            fault = plan.faults[event.rule - 1]
+            if fault.kind == "outage":
+                raise ValueError("An outage cannot be placed on one invocation")
+            call = events[event.call - 1]
+            faults.append(
+                Fault(
+                    call.name,
+                    fault.kind,
+                    call.agent,
+                    invocation=invocations[call.seq],
+                    ms=fault.ms,
+                    value=fault.value,
+                    calls=fault.calls,
+                )
+            )
+    if not 1 <= len(faults) <= 16:
+        raise ValueError("Distill a treatment with 1..16 applied injections")
+    turns = _recorded_turns(events, model)
+    if not any(turn.error is None for turn in turns):
+        raise ValueError("The treatment has no answered model request")
+    control = next(r for r in record.results if r.trial == trial and r.arm == "control")
+    distilled = replace(
+        plan,
+        api_version=V3,
+        trials=1,
+        faults=tuple(faults),
+        sampling="scripted",
+        tolerance=None,
+        confidence=None,
+        script=RecordedScript(model, _recorded_turns(control.events, model), turns),
+    )
+    if record.registered is not None:
+        _fits(distilled, record.registered)
+    else:
+        Experiment.parse(
+            distilled.definition(), custom=frozenset(f.kind for f in faults)
+        )
+    return distilled
+
+
 def _read_document(
     document: dict[str, object],
     controls: bool = False,
@@ -870,7 +988,9 @@ def _read_document(
         obj["design"],
         "apiVersion name target hypothesis seed trials faults checks max_calls"
         + ("" if legacy else " deadline_ms"),
-        "facts profile sampling tolerance confidence domains" if attempts else "",
+        "facts profile sampling tolerance confidence domains script"
+        if attempts
+        else "",
     )
     # A v3alpha1 design may name only the custom kinds its record registered.
     kinds = (
@@ -991,7 +1111,7 @@ def _read_document(
             or any(
                 not isinstance(i, str)
                 or not re.fullmatch(
-                    r"(?:check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure|exhausted",
+                    r"(?:check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure|exhausted|diverged",
                     i,
                 )
                 for i in issues
@@ -1130,11 +1250,10 @@ def _fits(plan: Experiment, registered: Registered) -> None:
 
 def _within_exploration(data: bytes) -> None:
     """Reject input with more JSON containers or values than a valid
-    exploration of its size has, before decoding. Every object of one takes at
-    least 32 bytes; arrays are a few per candidate, one per searched call and
-    two per row, which takes more than 64 bytes."""
+    exploration of its size has, before decoding. Allow for the 256 possible
+    small unordered groups or errors per arm in addition to the search itself."""
     if (
-        data.count(b"{") > len(data) // 32 + 64
+        data.count(b"{") > len(data) // 32 + 64 + 2 * 256
         or data.count(b"[") > 8 * MAX_BUDGET + 128 + len(data) // 32
         or data.count(b",") > len(data) // 4 + 2 * MAX_BUDGET + 64
     ):
@@ -1272,7 +1391,7 @@ def _read_extension(
 
 _ISSUE = re.compile(
     r"(check|missing|miss|unexposed)-([1-9][0-9]*)|unhandled|aborted|deadline|infrastructure"
-    r"|exhausted"
+    r"|exhausted|diverged"
 )
 
 
@@ -1341,7 +1460,9 @@ def _read_candidate(
     issues = tuple(
         i
         for i in listed
-        if isinstance(i, str) and _issue(i, len(plan.checks), len(faults))
+        if isinstance(i, str)
+        and _issue(i, len(plan.checks), len(faults))
+        and (i != "diverged" or plan.script is not None)
     )
     if len(set(issues)) != len(listed) or bool(issues) == (verdict == "passed"):
         raise ValueError("A candidate lists the issues of its arms that did not pass")
@@ -1493,7 +1614,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
         obj["design"],
         "apiVersion name target hypothesis seed trials faults checks max_calls "
         "deadline_ms",
-        "facts profile sampling tolerance confidence domains",
+        "facts profile sampling tolerance confidence domains script",
     )
     plan = Experiment.parse(design, custom=frozenset(kinds))
     if plan.sampling == "independent":

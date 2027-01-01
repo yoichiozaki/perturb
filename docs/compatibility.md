@@ -14,7 +14,21 @@ Each runtime states the same release: the version of the newest released heading
 
 The unreleased TypeScript `perturb-agents/tools` subpath adds tool definition instrumentation without changing record or definition formats. Async generator definitions and async iterable results are refused; synchronous definitions are wrapped with an accurately mapped promise return type. Constructed OpenAI Agents SDK tools and automatic discovery are not yet supported; instrument OpenAI tool options before construction. Unsupported definitions are refused ([ADR 0077](adr/0077-typescript-tools.md)).
 
+The unreleased TypeScript `perturb-agents/scripted` subpath adds `ScriptedModel`, an offline model for the OpenAI SDKs. It changes no record or definition format, and the Python and C# models keep their behaviour, which the shared vectors in [`conformance/scripted-model.json`](../conformance/scripted-model.json) now pin ([ADR 0084](adr/0084-typescript-scripted-model.md)).
+
 ## Contract versions
+
+Distilled scripts are opt-in `v3alpha1` definitions with separate required
+`control` and `treatment` turn lists. A provider-error turn is
+`{"error":"provider"}`; it contains no provider message. Older readers reject
+`script` and the `diverged` issue; upgrade all writers and readers before
+sharing a distilled definition or its records. Existing definitions and
+records without a script keep their meaning. The TypeScript engine replays
+scripts through `RecordedModel` from `perturb-agents/scripted`, as Python and
+C# do through their recorded models. `[]` represents a
+text response regardless of finality; adapters synthesize text from turn
+position rather than retaining the original reply, and the host controls
+whether another request follows.
 
 The wire format has its own version, separate from the package version:
 
@@ -585,6 +599,13 @@ The three command lines gain `perturb migrate PATH [--check] [--out PATH]` ([ADR
 - **What to do.** Run `perturb migrate experiments --check` to see what would change, then `perturb migrate experiments` to rewrite the files that change, or `--out` to write them elsewhere. Run each migrated definition broken and fixed and compare the exit codes with the old ones before committing: the lines name what may change, and a run shows whether it did. The shipped `v1alpha1` and `v1` definitions and `v2` plans of one case all keep their exit codes.
 - **Records.** Migrate refuses a record. Keep old records as they are; `replay`, `report` and `compare` read them under their own contract.
 - **Usage.** The usage text and the choice list of an unknown command name `migrate`, in the three command lines.
+
+### Schemas for the derived files (1.21.0)
+
+[`spec/stats.schema.json`](../spec/stats.schema.json), [`spec/pool.schema.json`](../spec/pool.schema.json) and [`spec/comparison.schema.json`](../spec/comparison.schema.json) state the shapes of `stats.json`, `pool.json` and `comparison.json` ([#95](https://github.com/yoichiozaki/perturb/issues/95)). No writer, reader, file or exit code changes: the schemas describe what every 1.x version writes, for `v1` and `v3alpha1` records alike.
+
+- **References.** `pool.schema.json` and `comparison.schema.json` refer to `stats.schema.json` by that name, as `explore.schema.json` refers to `run.schema.json`, so a validator needs the three in one registry or folder.
+- **Conditions.** Beyond types and ranges the schemas relate fields that depend on each other, for example that nothing evaluated has no rate, that an `exact` comparison has no interval, and that `improved` has a negative difference. The [contract](../spec/contract.md) lists the relations no schema can state.
 
 ### Reproducible NuGet packages (1.21.0)
 

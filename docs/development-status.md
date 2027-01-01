@@ -2042,6 +2042,89 @@ Qualified by run 53031390125, dispatched on the branch at `c6bdbd6`: all 47 jobs
 
 Remaining for #95: the invalid-input matrix per reader; schemas for stats, pool and comparison; Draft 2020-12 `prefixItems` and conditionals; the checks beyond JSON Schema; and the XML declaration difference between `Reports.cs` and `reporting.py`.
 
+### Schemas for the derived files (#95, slice 2)
+
+`spec/stats.schema.json`, `spec/pool.schema.json` and `spec/comparison.schema.json` state the three files that no schema covered. They use `prefixItems` for an interval's two ends and 16 conditions for fields that depend on each other. The contract lists what they relate and the relations no schema can state.
+
+How it is tested:
+- `python/tests/test_outputs.py` validates every kind of file the writers produce: 12 statistics, 12 pools that cover every assurance reason, and 30 comparisons that cover every method and verdict, unpaired and paired.
+- It also validates the files as `report` and `report_pool` write them, and the 20 derived files of the committed live results.
+- It checks that the written fields follow the schemas' order. With `before` and `after` swapped in the schema, that test fails alone.
+- 46 edits that no writer makes are refused, each valid before its edit. A test removes each condition in turn and requires one of them to pass, so every condition is needed.
+- `conformance/compare.py` validates every `stats.json`, `pool.json` and `comparison.json` in `same_files`, which every command-line comparison of the three runtimes calls.
+
+No writer or reader changed, so there are no mutation controls: the conditions' own control is that removal test.
+
+The XML declaration item was already resolved (the issue comment says why). Remaining for #95:
+- the invalid-input matrix per reader, after the v3 freeze gives it a corpus (done in slice 3 below, on today's formats);
+- the enumerated checks of the records beyond JSON Schema.
+
+### The invalid-input matrix (#95, slice 3)
+
+`conformance/invalid-inputs.json` gives 35 edits of four files that the command line writes to every reader of their kind:
+- a broken v3alpha1 run of `experiments/stock/hold.json` and a v1 run of `experiments/refund.json`, read by `replay`, `report`, `compare` and `pool`;
+- a depth-1 search of `experiments/stock/hold.json`, read by `verify-search` and `compare-search`;
+- a semantic run of `experiments/semantic/refund.json`, read by `semantic verify`.
+
+An edit is structural (`set`, `swap`, `repeat`, `wrap`) or textual (`text`, `bytes`, `append`, `whole`). A structural edit must change the document and a textual one must find its text, so no case passes unedited.
+
+Decisions:
+- The issue's "impossible change categories" became impossible outcome, arm and verdict values, the categories that a record and a search state. Its "wrong decision order" became two decisions that differ, swapped. An early probe swapped two identical decisions, which changed no byte, and that is why edits must now change the document.
+- Each reader must exit 2, write one line on standard error that starts `perturb: `, print nothing on standard output and create no output folder. The message is not compared: C# words some refusals differently ("Check the experiment schema and target capabilities", or a System.Text.Json converter's message), and messages are not contract.
+- The matrix runs on today's v1 and v3alpha1 files rather than waiting for the v3 freeze (#96). A frozen corpus adds bases, not cases.
+
+Before this slice, a probe ran every case against the three command lines, and all three already refused each one: exit 2, empty standard output, no folder. No reader changed. The matrix now pins that behaviour:
+- `python/tests/test_invalid_inputs.py`, `dotnet/Perturb.Tests/InvalidInputTests.cs` and `typescript/test/invalid.test.ts` write the bases with their own command line and run 40 tests each: 35 cases, four unedited bases and a self-test of the edits.
+- The unedited base passes every reader with exit 0, 1 or 3, the negative control.
+- `verify_invalid_inputs` in `conformance/compare.py` gives the edits of the Python command line's files to the three command lines: 339 refusals and 33 unedited runs, in 83 s locally with four workers. The unedited runs must end with the same exit code in the three.
+
+Nine mutation controls, three in each runtime, create the output folder after the pool, comparison or report claim, before the input is read; run by hand, each fails the new suite (Python 1 failed with `-x`, C# 24, 8 and 24 of 40, TypeScript 24, 8 and 24 of 40). `InvalidInputTests` joins the C# `ORACLE`. The TypeScript controls are caught in the second wave, because `cli.ts`'s first wave does not hold the `invalid` suite.
+
+The TypeScript suite runs the command line in its own process: each case imports `dist/src/cli.js` under a new query string, which runs `main` once, with `process.argv`, the working folder and the string writes to standard output and error swapped for the call. Spawning a process per reader took 27 s alone here, and in the quick gate's parallel `npm test` it passed the 60-second limit per file and pushed `cli.test.js` past it too. In its own process the suite takes 4 s, and the three mutants still fail 24, 8 and 24 of its 40 tests. `conformance/compare.py` still spawns the TypeScript command line for every case.
+
+Alongside: pull request #104's Windows `adapter-mutations` baseline failed `test_proposal_rejected[chat]` with an `IndexError`. Its run with a 250 ms deadline expects the treatment, which waits forever, to end at the deadline, but on the loaded runner the control passed 250 ms first, so the run stopped after the control and had no treatment row. The deadline is now 2,000 ms, and the test first requires two rows, naming their issues. The test passes in 16 s for both APIs.
+
+Remaining for #95: the enumerated checks of the records beyond JSON Schema, and the v3 corpus of #96 as more bases.
+
+### Reader rules (#95, slice 4)
+
+The "Reader rules" section of the [contract](../spec/contract.md#reader-rules) lists what a reader enforces beyond the JSON Schema, in 22 rules:
+- `V-LEX-1..5`: UTF-8 without a byte order mark, one JSON text, unique members, integer syntax and integer range;
+- `V-SHAPE-1..6`: a known version, the exact fields, JSON types with `null` only where the schema allows it, bounds, categories, and labels and manifest text of at most 128 characters;
+- `V-REL-1..8`: the design matches the definition; the rows come in trial and arm order; the event sequence and its links hold; `Passed` if and only if there is no issue; the decisions and the verdict and assurance hold; a replay under the numbered rules gives the same record; records compared or pooled come from one executable definition;
+- `V-HOST-1..3`: registrations in ordinal order, a design that fits them, and only registered operations called or committed.
+
+`conformance/invalid-inputs.json` now has 62 cases, sorted by the `rule` each names. There are 27 new cases and a `remove` edit, which the three suites and `conformance/compare.py` apply alike; a check over the Python command line's bases gives identical bytes from the suite's editor and `compare.py`'s for all 62. Before the cases were written, a probe gave each new case to the three command lines, and all three refused it with exit 2, so no reader changed. `conformance/fitness.py` gains `check_reader_rules`, which requires:
+- each rule defined once;
+- every cited `V-` rule defined;
+- a case for every rule;
+- a defined rule named by every case.
+
+Its negative control drops the cases of one rule and expects exactly that problem.
+
+Mutation controls leave out one check at a time, and each was caught by hand before it joined the list:
+- **Python, 15:** BOM, duplicate members, an integer written as a float, the integer range, `null` for an object, unknown fields, manifest entries, the label pattern, manifest text, the record's name, the arm order, the trial count, the sequence, the verdict and the compared designs. Each fails the suite with an `AssertionError`.
+- **TypeScript, 16:** the same 15 and trailing data after the JSON text. Each fails the suite; the trailing-data mutant fails one of its 67 tests.
+- **C#, 13:**
+  - lexical and shape: a BOM stripped before deserializing; `AllowDuplicateProperties`; the metric range; `UnmappedMemberHandling.Skip`; 41 manifest entries; a space in the label pattern; 129 characters of manifest text;
+  - relations: the name; the arm order; the trial count; the sequence; the verdict; the designs in `Statistics`.
+  - Each fails one to three of the 67 tests.
+
+Decisions:
+- The rules use the prefix `V-` so that `fitness.py`'s gate over the reference oracle's numbered `R-` rules does not count them.
+- Some rules have a case but no mutation control in a runtime, because a second check refuses the same input and a mutant of the first survives:
+  - V-LEX-2 in Python: the standard library parser refuses trailing data;
+  - V-LEX-2 and V-LEX-4 in C#: System.Text.Json refuses trailing data and a fraction for an `int`;
+  - V-SHAPE-3 in C#: `RespectNullableAnnotations = false` survived, because later checks refuse the `null`;
+  - the version, outcome, kind and issue categories, the design version, call links, issues and evidence, and pooling, in every runtime.
+  - Earlier controls already cover V-REL-5 (the number of decisions) and V-HOST-1..3 (sorted registrations, a design that fits, registered operations).
+- A record without a verdict is accepted, because `verdict` and `assurance` are optional in the schema; only a verdict that differs from the one the rows give is refused.
+- V-REL-8 states the tests that `compare` and `pool` already apply, not a new one: compared records come from one executable definition, and pooled ones from one definition apart from its seed.
+
+The three suites pass 67 tests each, fitness passes, and all 2,228 mutation targets in the Python, C# and TypeScript lists occur exactly once.
+
+Remaining for #95: the v3 corpus of #96 as more bases.
+
 ### Progress on the 2.0 issues
 Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, [#48](https://github.com/yoichiozaki/perturb/issues/48) in `ba7f9bb`, [#56](https://github.com/yoichiozaki/perturb/issues/56) in `768c022`, [#55](https://github.com/yoichiozaki/perturb/issues/55) in `fd438d7`, [#57](https://github.com/yoichiozaki/perturb/issues/57) in `057560e`, [#58](https://github.com/yoichiozaki/perturb/issues/58) in `66f485d`, [#59](https://github.com/yoichiozaki/perturb/issues/59) in `5d91009`, [#61](https://github.com/yoichiozaki/perturb/issues/61) in `3383737`, [#62](https://github.com/yoichiozaki/perturb/issues/62) in `ebe3815`, [#63](https://github.com/yoichiozaki/perturb/issues/63) in `a7bf7a3`, [#65](https://github.com/yoichiozaki/perturb/issues/65) in `f8b377e`, [#66](https://github.com/yoichiozaki/perturb/issues/66) in `caeb190`, [#67](https://github.com/yoichiozaki/perturb/issues/67) in `3eac927`, [#68](https://github.com/yoichiozaki/perturb/issues/68) in `a356814`, [#69](https://github.com/yoichiozaki/perturb/issues/69) in `98d0732`, [#71](https://github.com/yoichiozaki/perturb/issues/71) in `ce32160`, the delegated [#92](https://github.com/yoichiozaki/perturb/issues/92) in `dd36914` (pull request #99), the delegated [#64](https://github.com/yoichiozaki/perturb/issues/64) in `cf73ca3` (pull request #101) and the delegated [#60](https://github.com/yoichiozaki/perturb/issues/60) in `5385920` (pull request #98), the delegated [#70](https://github.com/yoichiozaki/perturb/issues/70) in `578f445` (pull request #100; its six C# mutation controls were caught by hand after the merge, and `Check.Arm` from #72 passes through the factory because nulls are not written).
 
@@ -2332,6 +2415,67 @@ Remaining for #89:
 - detection of calls made outside the adapter;
 - shared cross-runtime vectors;
 - the scripted model, the Node.js host, the harness API and the TypeScript reference application.
+
+### A TypeScript scripted model (#89, slice 2)
+
+Decision ([ADR 0084](adr/0084-typescript-scripted-model.md)): the preview subpath `perturb-agents/scripted` exports `ScriptedModel`, a port of the Python and C# models. Its `fetch` answers Chat Completions and Responses requests offline from a script, and it imports neither an SDK nor the engine. No vectors had held the two existing models to each other. [`conformance/scripted-model.json`](../conformance/scripted-model.json) now holds six cases, written once from Python's model:
+- a chat tool loop with two calls in one answer;
+- a result whose call the history lacks, and a string that is not JSON;
+- a Responses loop through `previous_response_id` that ends with `tool_choice: "none"`;
+- messages in the Responses input;
+- an unknown route (404);
+- a refused step.
+
+The Python, C# and TypeScript suites read every case, with the call arguments compared as JSON values because Python spaces them as `json.dumps` does. The three runtimes answered all six alike; no difference needed a decision.
+
+Measured on the workstation:
+- C# `ScriptedModelTests` pass 6 of 6. Their negative control changes one call id in the vectors to `call_7`, and then exactly that case fails.
+- Python `test_adapters.py -k scripted_model` passes 7 tests.
+- TypeScript `scripted.test.ts` passes 16, including the real OpenAI SDK, both models of the OpenAI Agents SDK and `faultFetch` over the model.
+- `typescript_contract()` passes with three new negative controls: `scripted` importing `openai`, importing the engine, and `index` importing `scripted`.
+- The README's example ran against the OpenAI SDK and printed `call_1 lookup {"order":"o-1"}` and `Order o-1 is shipped. 2`.
+
+Remaining for #89:
+- constructed OpenAI Agents tools;
+- detection of calls made outside the adapter;
+- the Node.js host, the harness API and the TypeScript reference application.
+
+### A Node.js agent host (#89, slice 3)
+
+Decision ([ADR 0085](adr/0085-a-nodejs-agent-host.md)): [`typescript/hosts/refund_openai_agents.ts`](../typescript/hosts/refund_openai_agents.ts) ports the Python OpenAI Agents host to the OpenAI Agents SDK for JavaScript (`@openai/agents` 0.25.0, `openai` 7.80.0) on the TypeScript engine. It keeps the same experiment files, tools, prompts, variants and model rule, and uses `instrumentTools`, `faultFetch` and the scripted model. The package build compiles it to `dist/hosts`, which the package does not ship. `conformance/adapters.py` runs it as `openai-agents/typescript` on both APIs: 28 framework, language and API hosts and 676 host runs, against 26 and 638. Each `adapter-hosts` shard sets up Node.js and builds the engine before the hosts run (`scripts/qualify.py` `split`, the `NODE` condition in `scripts/workflows.py` and `ci.yml`).
+
+Measured on the workstation, by running the host and the Python reference hosts on the same definitions:
+- Every reference experiment (ack-loss, model-outage, stale-status, filtered-prompt, repeated-call) in each of its variants, and the stop run, gave the Agent Framework host's record on both APIs.
+- The malformed call reacted `refused`, with the record of the refusing hosts.
+- The broken filtered reply was `raised` on both APIs, with the Python OpenAI Agents host's record; the fixed one gave the reference record. A probe of the caught errors showed `ModelRefusalError` on Chat Completions, `ModelBehaviorError` on Responses and `BadRequestError` for the filtered prompt, the classes of the Python SDK.
+- No file of the runs holds a private text (the `unwritten` scan over 61 files).
+
+The first exploration of `safety.json` was incomplete. `cut` on each model call ended its treatment as Infrastructure Error (`TypeError`), on both APIs and in both variants. The Node.js SDK reads a whole body after its retry loop, so a cut body reaches the agent as `fetch`'s `TypeError` (`fetch.test.ts` pins that). The host caught only `OpenAI.APIError` and `AgentsError`. It now also catches `TypeError`, as a Node.js application must for a lost connection. The four explorations then tried the same 47 faults as the reference and gave only `passed` and `violation`. The fixed host had no finding. The broken host found what the Python OpenAI Agents host finds on each API, plus `cut` on model #3: the failure comes after the refund, and the broken host runs the agent again. `unsafe()` adds that finding for the TypeScript host. It is the first finding that depends on the language of one vendor's SDK.
+
+Remaining for #89:
+- constructed OpenAI Agents tools;
+- detection of calls made outside the adapter;
+- the harness API and the TypeScript reference application;
+- a live run of the host, and hosts on other JavaScript frameworks.
+
+### A TypeScript recorded model (#89)
+
+Decision ([ADR 0075, amendment](adr/0075-distilled-trials.md#amendment-the-typescript-recorded-model-89)): `perturb-agents/scripted` exports `RecordedModel(script, args, { arm })`, the TypeScript twin of Python's `RecordedModel` and C#'s `ScriptedModel.Recorded`. It gives each request the arm's next recorded turn: tool calls with the arguments `args` builds from each name, `""` for an empty turn before the last, `"Done."` for the last empty turn and after the script, and for a provider error a 503 with `retry-after: 0` and `retry-after-ms: 1`. It never reads a request body. The chat and Responses answer builders moved out of `ScriptedModel` into shared functions, and the scripted model's vectors still pass. `run` now takes `recorded` and refuses a script that the host did not bind, a different one, or a binding without a script (`The host must bind the definition's recorded script to an offline model`), as Python's `run(..., recorded=)` does; `explore` passes no binding, so no search replays a script. The command line's `run` and `explore` refuse a script with Python's message, `Built-in scenarios cannot run a recorded script`.
+
+A retry takes the next turn, as in C#. Python also keeps answering 503 to a retry of the same model invocation, which only a host without `FaultTransport` sends. The TypeScript fetch has no invocation context, so the documents ask hosts to build the client on `faultFetch`, which records each SDK retry as its own model call. A test drives the real OpenAI SDK through `faultFetch` on both APIs: the statuses were 200, 503, 200, 200, and the treatment recorded three model calls and one `provider_error` note.
+
+The Node.js host replays a definition with a script through `RecordedModel`, with `refundArguments` (order-1, and 3500 cents for `issue_refund`), and writes `"model": "recorded"`. It exits 2 with one line, before any arm and without an output folder, for a script in a search, a script whose model operation is not `model`, or a definition its registration refuses. Measured on the workstation, with the three hosts on the six offline cases of `distilled_trials`, on Chat Completions:
+- outage trial 3, broken and fixed; the scripted ack-loss control (guarded); ack-loss recorded, guarded and fixed: the TypeScript records equal the Python and C# ones;
+- the recorded ack-loss on Responses, guarded and fixed: equal to the Python host's;
+- the divergent replay (`unknown_tool` on the model): the Python and C# hosts keep calling tools and end Inconclusive with `diverged` (exit 3). The OpenAI Agents SDK for JavaScript ends its run on the unknown tool, so the fixed host hands off before any refund, and the treatment fails its goal (exit 1, no refunds).
+
+`distilled_trials` in `conformance/adapters.py` now runs the offline cases on the Node.js host too. It requires the other hosts' record in five cases, and in the divergent one exit 1 without a refund.
+
+Fifteen TypeScript mutation controls were caught by hand, each failing one to three tests of `scripted.test.js` or the binding test of `distill.test.js`. They cover:
+- the binding, the key-order-free comparison, and the refusals of the command line's `run` and `explore`;
+- the recorded model's arm, abort, unknown route, unread body, 503, synthetic arguments, empty-turn rule and call numbering.
+
+Four existing `scripted.ts` controls were reworded for the shared builders.
 
 ## Resume here
 

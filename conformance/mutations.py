@@ -207,9 +207,11 @@ ORACLE = "|".join(
         "ReconciledTests",
         "ParallelTests",
         "UnchangedTests",
+        "DistillTests",
         "EncodingTests",
         "SarifTests",
         "MigrationTests",
+        "InvalidInputTests",
     )
 )
 
@@ -321,6 +323,164 @@ def _caught(verify, caught):
     stops otherwise is repeated in full, so the verdict is always the full run's."""
     result = verify("-x")
     return result if caught(result) else verify()
+
+
+# Distillation (#86): keep each arm's decisions and the treatment's exact
+# fault sites. A provider error consumes a turn and counts as an invocation.
+# Divergence must never pass, even when reading a forged record.
+DISTILL_PYTHON = [
+    (
+        "model.py",
+        'if "script" in obj:\n            if obj["apiVersion"] != V3:',
+        'if "script" in obj:\n            if obj["apiVersion"] == V3:',
+    ),
+    (
+        "model.py",
+        " or self.tools != tuple(sorted(self.tools))",
+        " or self.tools == tuple(sorted(self.tools))",
+    ),
+    (
+        "model.py",
+        "*(tool for turn in turns for tool in turn.tools),\n"
+        "            ):\n                if operation not in operations:",
+        "*(tool for turn in turns for tool in turn.tools),\n"
+        "            ):\n                if operation in operations:",
+    ),
+    (
+        "reporting.py",
+        'or row.outcome not in ("Failed", "Inconclusive")',
+        'or row.outcome in ("Failed", "Inconclusive")',
+    ),
+    (
+        "reporting.py",
+        'or any(i.startswith(("miss-", "unexposed-")) for i in row.issues)',
+        'or not any(i.startswith(("miss-", "unexposed-")) for i in row.issues)',
+    ),
+    (
+        "reporting.py",
+        "invocation=invocations[call.seq],",
+        "invocation=1,",
+    ),
+    (
+        "reporting.py",
+        "counts[key] = counts.get(key, 0) + 1",
+        "counts[key] = counts.get(key, 0) + "
+        'int(event.seq == len(events) or events[event.seq].name != "provider_error")',
+    ),
+    (
+        "reporting.py",
+        'turns.append(RecordedTurn((), error="provider"))',
+        "turns.append(RecordedTurn(()))",
+    ),
+    (
+        "reporting.py",
+        "    if not 1 <= len(faults) <= 16:",
+        "    if 1 <= len(faults) <= 16:",
+    ),
+    (
+        "reporting.py",
+        "unordered = any(tool.gather for tool in tools)",
+        "unordered = False",
+    ),
+    (
+        "reporting.py",
+        "if not any(turn.error is None for turn in turns):",
+        "if any(turn.error is None for turn in turns):",
+    ),
+    (
+        "reporting.py",
+        "trials=1,\n        faults=tuple(faults),",
+        "trials=plan.trials,\n        faults=tuple(faults),",
+    ),
+    ("engine.py", "if request in ended:", "if False:"),
+    (
+        "engine.py",
+        'e.name == "provider_error" for e in following',
+        'e.name == "provider_error-" for e in following',
+    ),
+    (
+        "engine.py",
+        "recorded = script.treatment if treatment else script.control",
+        "recorded = script.control",
+    ),
+    (
+        "engine.py",
+        "if len(turns) > len(recorded):\n        return True",
+        "if len(turns) > len(recorded):\n        return False",
+    ),
+    (
+        "engine.py",
+        "if tools is None or index + 1 == len(turns):",
+        "if tools is None:",
+    ),
+    (
+        "engine.py",
+        "elif not all(name in actual for name in expected.tools):",
+        "elif not set(expected.tools) <= set(actual):",
+    ),
+    (
+        "engine.py",
+        "if plan.script is not None and _diverged(plan.script, events, treatment):",
+        "if False:",
+    ),
+    (
+        "engine.py",
+        'issues.append("diverged")\n        verdicts.append(None)',
+        'issues.append("diverged")\n        return "Inconclusive", tuple(issues)',
+    ),
+    (
+        "reporting.py",
+        "if tuple(declared) != expected or status != row.outcome:",
+        "if status != row.outcome:",
+    ),
+    (
+        "adapters/scripted.py",
+        'turns = iter(script.control if arm == "control" else script.treatment)',
+        'turns = iter((script.control if arm == "control" else script.treatment)[1:])',
+    ),
+    (
+        "adapters/scripted.py",
+        "ToolCall(name, arguments(name))",
+        "ToolCall(name, {k: self.requests for k in arguments(name)})",
+    ),
+    (
+        "engine.py",
+        "if not Counter(expected.tools) <= Counter(actual):",
+        "if not set(expected.tools) <= set(actual):",
+    ),
+    (
+        "reporting.py",
+        'elif event.kind == "inject" and event.exposure in (None, "applied"):',
+        'elif event.kind == "inject":',
+    ),
+    (
+        "reporting.py",
+        "ms=fault.ms,\n                    value=fault.value,",
+        "ms=fault.ms and fault.ms + 1,\n                    value=fault.value,",
+    ),
+    (
+        "reporting.py",
+        "ms=fault.ms,\n                    value=fault.value,",
+        'ms=fault.ms,\n                    value=fault.value and "other",',
+    ),
+    (
+        "cli.py",
+        'raise ValueError("Built-in scenarios cannot run a recorded script")\n'
+        "            workload, ops = builtin(plan.target, args.variant)",
+        "return 0\n            workload, ops = builtin(plan.target, args.variant)",
+    ),
+    (
+        "cli.py",
+        'raise ValueError("Built-in scenarios cannot run a recorded script")\n'
+        "            if args.seed is not None:",
+        "return 0\n            if args.seed is not None:",
+    ),
+    (
+        "harness.py",
+        'raise ValueError("The attached agent cannot run a recorded script")',
+        "return None",
+    ),
+]
 
 
 def _tap_failures(stdout: bytes) -> bytes:
@@ -1354,10 +1514,10 @@ def check():
         ),
         (
             "reporting.py",
-            '|unhandled|aborted|deadline|infrastructure|exhausted",',
-            '|unhandled|aborted|deadline|infrastructure",',
+            '|unhandled|aborted|deadline|infrastructure|exhausted|diverged",',
+            '|unhandled|aborted|deadline|infrastructure|diverged",',
         ),
-        ("reporting.py", '    r"|exhausted"\n', ""),
+        ("reporting.py", '    r"|exhausted|diverged"\n', '    r"|diverged"\n'),
         ("reporting.py", '            or issues[-1:] == ["exhausted"]\n', ""),
         (
             "reporting.py",
@@ -1720,6 +1880,97 @@ def check():
             "",
         ),
         ("cli.py", '            claim(args.out, "exploration")\n', ""),
+        # A reader refuses an invalid input before it writes anything: the
+        # matrix of conformance/invalid-inputs.json (#95).
+        (
+            "cli.py",
+            '            claim(args.out, "pool")\n',
+            '            claim(args.out, "pool")\n'
+            "            args.out.mkdir(parents=True, exist_ok=True)\n",
+        ),
+        (
+            "cli.py",
+            '            claim(args.out, "comparison")\n',
+            '            claim(args.out, "comparison")\n'
+            "            args.out.mkdir(parents=True, exist_ok=True)\n",
+        ),
+        (
+            "cli.py",
+            '            if args.command != "replay":\n                claim(args.out, "report")\n',
+            '            if args.command != "replay":\n                claim(args.out, "report")\n'
+            "                args.out.mkdir(parents=True, exist_ok=True)\n",
+        ),
+        # The reader rules of the contract (V-*), each broken by a case of
+        # conformance/invalid-inputs.json that no other check refuses (#95).
+        (
+            "reporting.py",
+            "    document = decode(data.decode())\n    if len(data) > V1_RECORD_LIMIT",
+            '    document = decode(data.decode("utf-8-sig"))\n'
+            "    if len(data) > V1_RECORD_LIMIT",
+        ),
+        ("model.py", "    if len(obj) != len(pairs):\n", "    if False:\n"),
+        (
+            "model.py",
+            "        not isinstance(value, int)\n        or isinstance(value, bool)\n",
+            "        not isinstance(value, (int, float))\n"
+            "        or isinstance(value, bool)\n",
+        ),
+        (
+            "model.py",
+            "        or not low <= value <= high\n",
+            "        or not low <= value\n",
+        ),
+        (
+            "model.py",
+            "        not isinstance(obj, dict)\n        or not set(required.split())",
+            "        not set(required.split())",
+        ),
+        (
+            "model.py",
+            "        or (obj.keys() - set(required.split()) - set(optional.split()))\n",
+            "",
+        ),
+        (
+            "reporting.py",
+            "    if not isinstance(raw, dict) or len(raw) > 40:\n",
+            "    if not isinstance(raw, dict):\n",
+        ),
+        (
+            "model.py",
+            'r"[A-Za-z][A-Za-z0-9_.-]{0,63}", value',
+            'r"[A-Za-z][A-Za-z0-9_. -]{0,63}", value',
+        ),
+        (
+            "reporting.py",
+            "{label(k): text(v, 128) for k, v in raw.items()}",
+            "{label(k): text(v, 129) for k, v in raw.items()}",
+        ),
+        (
+            "reporting.py",
+            '        obj["name"],\n        obj["target"],\n        "redacted",',
+            '        plan.name,\n        obj["target"],\n        "redacted",',
+        ),
+        ("reporting.py", '            or row["arm"] != arm\n', ""),
+        (
+            "reporting.py",
+            "        rows[-1].trial != plan.trials\n",
+            "        False\n",
+        ),
+        (
+            "reporting.py",
+            '                or integer(event["seq"], 1, 2048) != seq\n',
+            "",
+        ),
+        (
+            "reporting.py",
+            '    if "verdict" in obj and obj["verdict"] != record.verdict:\n',
+            "    if False:\n",
+        ),
+        (
+            "reporting.py",
+            "        if before.design != after.design:\n",
+            "        if False:\n",
+        ),
         (
             "cli.py",
             '    if args.action in ("run", "explore"):\n        claim(args.out, "semantic")\n',
@@ -2808,7 +3059,14 @@ def check():
             '"earlier": "finding faults",\n',
             "",
         ),
+        # A recorded script keeps experiment.schema.json's field order.
+        (
+            "_encoding.py",
+            '    "script": "operation control treatment",\n',
+            "",
+        ),
         *(python for _, python, _ in SHARED),
+        *DISTILL_PYTHON,
     ]
     tests = [
         str(ROOT / "python/tests" / f"test_{name}.py")
@@ -2848,6 +3106,8 @@ def check():
             "parallel",
             "mcp",
             "unchanged",
+            "distill",
+            "distill_corpus",
             "encoding",
             "sarif",
             "migrate",
@@ -3437,11 +3697,8 @@ GATHER = [
     ("    wiring.gather()\n", ""),
 ]
 SCRIPTED_GATHER = [
-    ('"id": f"call_{len(results) + 1 + n}",', '"id": f"call_{len(results) + 1}",'),
-    (
-        '"call_id": f"call_{len(turn.results) + 1 + n}",',
-        '"call_id": f"call_{len(turn.results) + 1}",',
-    ),
+    ('"id": f"call_{offset + 1 + n}",', '"id": f"call_{offset + 1}",'),
+    ('"call_id": f"call_{offset + 1 + n}",', '"call_id": f"call_{offset + 1}",'),
 ]
 
 # Each Python adapter's controls, with the adapter tests that must catch them.
@@ -3957,13 +4214,13 @@ GATHER_DOTNET = [
     ),
     (
         "Perturb/Adapters/ScriptedModel.cs",
-        '["id"] = $"call_{results.Length + 1 + n}",',
-        '["id"] = $"call_{results.Length + 1}",',
+        '["id"] = $"call_{offset + 1 + n}",',
+        '["id"] = $"call_{offset + 1}",',
     ),
     (
         "Perturb/Adapters/ScriptedModel.cs",
-        '["call_id"] = $"call_{turn.Results.Count + 1 + n}",',
-        '["call_id"] = $"call_{turn.Results.Count + 1}",',
+        '["call_id"] = $"call_{offset + 1 + n}",',
+        '["call_id"] = $"call_{offset + 1}",',
     ),
 ]
 
@@ -4932,6 +5189,122 @@ def _check_reference_typescript(letter, name, controls):
             yield trial
 
     _mutate(f"TypeScript reference application {letter}", controls, worker)
+
+
+# The C# counterparts of DISTILL_PYTHON. The runner and reader each call
+# Diverged; neither may rely on the other to notice a missing tool.
+DISTILL_DOTNET = [
+    ("Experiment.cs", 'version == V3 ? "script" : null', '"script"'),
+    (
+        "Experiment.cs",
+        " || !tools.SequenceEqual(tools.Order(StringComparer.Ordinal))",
+        "",
+    ),
+    (
+        "ScenarioRegistry.cs",
+        "script.Control.Concat(script.Treatment).SelectMany(t => t.Tools).Prepend(script.Operation)",
+        "new[] { script.Operation }",
+    ),
+    (
+        "Distillation.cs",
+        'row is not { Outcome: "Failed" or "Inconclusive" }',
+        "row is null",
+    ),
+    (
+        "Distillation.cs",
+        " || Runner.RuleIssues(plan, row.Events).Any()",
+        "",
+    ),
+    (
+        "Distillation.cs",
+        "if (script.Treatment.All(t => t.ProviderError))",
+        "if (script.Treatment.Count == 0)",
+    ),
+    ("Distillation.cs", "Invocation: ordinal[source]", "Invocation: 1"),
+    (
+        "Distillation.cs",
+        "invocations.GetValueOrDefault(site) + 1;",
+        "invocations.GetValueOrDefault(site) + "
+        '(e.Seq < row.Events.Count && row.Events[e.Seq].Name == "provider_error" ? 0 : 1);',
+    ),
+    (
+        "Distillation.cs",
+        "yield return new RecordedTurn([], false) { ProviderError = true };",
+        "yield return new RecordedTurn([], false);",
+    ),
+    (
+        "Distillation.cs",
+        'if (faults.Count == 16) throw new FormatException("A definition can hold at most 16 applied faults.");',
+        "if (faults.Count == 16) break;",
+    ),
+    ("Distillation.cs", "tools.Any(t => t.Gather == true)", "false"),
+    (
+        "Distillation.cs",
+        'writer.WriteNumber("trials", 1);',
+        'writer.WriteNumber("trials", plan.Trials);',
+    ),
+    (
+        "RecordedScript.cs",
+        "answered = !stopped.Contains(e.Seq);",
+        "answered = !stopped.Contains(-1);",
+    ),
+    ("RecordedScript.cs", 'e.Name == "provider_error"', 'e.Name == "provider_error-"'),
+    ("RecordedScript.cs", '"treatment" => Treatment,', '"treatment" => Control,'),
+    (
+        "RecordedScript.cs",
+        "if (index >= turns.Count) return true;",
+        "if (index >= turns.Count) return false;",
+    ),
+    (
+        "RecordedScript.cs",
+        "if (found != expected.Tools.Count) return true;",
+        "if (expected.Tools.Except(observed).Any()) return true;",
+    ),
+    (
+        "Runner.cs",
+        'if (experiment.Script?.Diverged(observation.Arm, observation.Events) == true) issues.Add("diverged");',
+        "",
+    ),
+    (
+        "Runner.cs",
+        'string outcome = issues.Any(i => i.StartsWith("check-", StringComparison.Ordinal))',
+        'string outcome = issues.Contains("diverged") ? "Inconclusive" : issues.Any(i => i.StartsWith("check-", StringComparison.Ordinal))',
+    ),
+    (
+        "Run.cs",
+        "if (plan.Script?.Diverged(row.Arm, row.Events) == true)",
+        'if (row.Issues.Contains("diverged"))',
+    ),
+    (
+        "Adapters/ScriptedModel.cs",
+        "int index = Interlocked.Increment(ref next) - 1;",
+        "int index = Interlocked.Increment(ref next);",
+    ),
+    (
+        "Adapters/ScriptedModel.cs",
+        "new ToolCall(name, arguments(name))",
+        "new ToolCall(name, null)",
+    ),
+    ("Experiment.cs", "turns.GetArrayLength() > 256", "turns.GetArrayLength() > 257"),
+    ("Experiment.cs", "turn.GetArrayLength() > 16", "turn.GetArrayLength() > 17"),
+    ("Distillation.cs", "Ms: rule.Ms,", "Ms: rule.Ms + 1,"),
+    ("Distillation.cs", 'row.Issues is ["unhandled"] or [.., "exhausted"] || ', ""),
+    (
+        "RecordedScript.cs",
+        "if (expected.Unordered) observed = observed.Order(StringComparer.Ordinal);",
+        "",
+    ),
+    (
+        "Runner.cs",
+        "if (execute && experiment.Script is { } script)",
+        "if (!execute && experiment.Script is { } script)",
+    ),
+    (
+        "Harness.cs",
+        "if (definition?.Script is not null || bytes is not null",
+        "if (bytes is not null",
+    ),
+]
 
 
 def check_dotnet():
@@ -6889,6 +7262,90 @@ def check_dotnet():
             '            if (writing) Reports.Claim(directory, "semantic");\n',
             "",
         ),
+        # A reader refuses an invalid input before it writes anything: the
+        # matrix of conformance/invalid-inputs.json (#95).
+        (
+            "../Perturb.Cli/Program.cs",
+            '            Reports.Claim(directory, "pool");\n',
+            '            Reports.Claim(directory, "pool");\n'
+            "            Directory.CreateDirectory(directory);\n",
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            '            Reports.Claim(directory, "comparison");\n',
+            '            Reports.Claim(directory, "comparison");\n'
+            "            Directory.CreateDirectory(directory);\n",
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            'if (command != "run" || !options.DryRun) Reports.Claim(directory, "report");\n',
+            'if (command != "run" || !options.DryRun) Reports.Claim(directory, "report");\n'
+            '            if (command is "report" or "compare") Directory.CreateDirectory(directory);\n',
+        ),
+        # The reader rules of the contract (V-*), each broken by a case of
+        # conformance/invalid-inputs.json that no other check refuses (#95).
+        (
+            "Run.cs",
+            "var run = JsonSerializer.Deserialize(utf8, Json.Contract<Record>())",
+            'var run = JsonSerializer.Deserialize(utf8.StartsWith("\\uFEFF"u8) ? utf8[3..] : utf8, '
+            "Json.Contract<Record>())",
+        ),
+        (
+            "Run.cs",
+            "AllowDuplicateProperties = false,",
+            "AllowDuplicateProperties = true,",
+        ),
+        (
+            "Run.cs",
+            'if (value is < 0 or > 1_000_000) throw new FormatException("Invalid metric.");',
+            'if (value is < 0) throw new FormatException("Invalid metric.");',
+        ),
+        (
+            "Run.cs",
+            "UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,",
+            "UnmappedMemberHandling = JsonUnmappedMemberHandling.Skip,",
+        ),
+        ("Run.cs", "if (manifest.Count == 40 ||", "if (manifest.Count == 41 ||"),
+        (
+            "Experiment.cs",
+            '[GeneratedRegex(@"\\A[A-Za-z][A-Za-z0-9_.-]{0,63}\\z")]',
+            '[GeneratedRegex(@"\\A[A-Za-z][A-Za-z0-9_. -]{0,63}\\z")]',
+        ),
+        (
+            "Runner.cs",
+            '[GeneratedRegex(@"\\A[ -~]{1,128}\\z")]',
+            '[GeneratedRegex(@"\\A[ -~]{1,129}\\z")]',
+        ),
+        (
+            "Run.cs",
+            "if (plan.Name != run.Name || plan.Target != run.Target",
+            "if (plan.Target != run.Target",
+        ),
+        (
+            "Run.cs",
+            'if (trial > plan.Trials || row.Trial != trial || row.Arm != arm || arm == "ended")',
+            'if (trial > plan.Trials || row.Trial != trial || arm == "ended")',
+        ),
+        (
+            "Run.cs",
+            'if (arm == "treatment" || (arm != "ended" && trial != plan.Trials + 1))',
+            'if (arm == "treatment")',
+        ),
+        (
+            "Run.cs",
+            "if (e == null || e.Seq != ++sequence\n"
+            '                || e.Kind is not ("call" or "commit" or "unknown"',
+            "if (e == null || e.Seq != ++sequence && false\n"
+            '                || e.Kind is not ("call" or "commit" or "unknown"',
+        ),
+        ("Run.cs", "|| run.Verdict.GetString() != parsed.Verdict))", "|| false))"),
+        (
+            "Statistics.cs",
+            "        if (!JsonElement.DeepEquals(before.ExecutableDesign(), after.ExecutableDesign()))\n"
+            '            throw new ArgumentException("Compare records made with the same executable '
+            'experiment definition.", nameof(after));\n',
+            "",
+        ),
         (
             "../Perturb.Cli/Program.cs",
             "if (name.Length > 13 && name[8..^5].All(char.IsAsciiDigit)) obsolete.Add(name);",
@@ -7134,8 +7591,8 @@ def check_dotnet():
         ),
         (
             "Harness.cs",
-            "Experiment.Parse(await ReadAsync(path!, cancellationToken).ConfigureAwait(false),",
-            "Experiment.Parse(await File.ReadAllTextAsync(path!, cancellationToken).ConfigureAwait(false),",
+            "await ReadAsync(path!, cancellationToken).ConfigureAwait(false)",
+            "System.Text.Encoding.UTF8.GetBytes(await File.ReadAllTextAsync(path!, cancellationToken).ConfigureAwait(false))",
         ),
         (
             "Harness.cs",
@@ -8038,6 +8495,7 @@ def check_dotnet():
             '["replace"] = ["applied", "ineffective"],',
             '["replace"] = ["applied"],',
         ),
+        *DISTILL_DOTNET,
         # The canonical v3 bytes (#95, ADR 0080), as check() breaks them.
         (
             "CanonicalJson.cs",
@@ -8081,7 +8539,7 @@ def check_dotnet():
             )
             # Every vector and definition, as the TypeScript check copies them:
             # a list of files missed the ones a new test class reads.
-            for folder in ("conformance", "experiments"):
+            for folder in ("conformance", "experiments", "integrations/agents/results"):
                 shutil.copytree(
                     ROOT / folder,
                     root / folder,
@@ -8153,6 +8611,124 @@ def check_dotnet():
     check_approval_dotnet()
     check_retrieval_dotnet()
     check_delegation_dotnet()
+
+
+# TypeScript verifies recorded decisions but refuses to run them until it
+# has a recorded model of its own.
+DISTILL_TYPESCRIPT = [
+    (
+        "model.ts",
+        'if (version !== V3 && has(obj, "script"))',
+        'if (version === LEGACY && has(obj, "script"))',
+    ),
+    ("model.ts", "name < unordered[i - 1]!", "name.length < 0"),
+    (
+        "model.ts",
+        "[this.script.operation, ...tools]",
+        "[this.script.operation, ...tools.slice(0, 0)]",
+    ),
+    (
+        "reader.ts",
+        '(row.outcome !== "Failed" && row.outcome !== "Inconclusive") ||',
+        "",
+    ),
+    (
+        "reader.ts",
+        'row.issues.some((i) => i.startsWith("miss-") || i.startsWith("unexposed-"))',
+        "false",
+    ),
+    ("reader.ts", "invocation: invocations.get(call.seq)", "invocation: 1"),
+    (
+        "reader.ts",
+        "counts.set(key, n);",
+        'counts.set(key, row.events[event.seq]?.name === "provider_error" ? n - 1 : n);',
+    ),
+    (
+        "reader.ts",
+        'if (tools === null) return { error: "provider" };',
+        "if (tools === null) return [];",
+    ),
+    (
+        "reader.ts",
+        'if (faults.length === 16) refuse("Distill a treatment with 1..16 applied injections");',
+        "if (faults.length === 16) break;",
+    ),
+    ("reader.ts", "tools.some((e) => e.gather)", "tools.some(() => false)"),
+    (
+        "reader.ts",
+        'if (treatment.every((turn) => "error" in turn))',
+        "if (treatment.length === 0)",
+    ),
+    (
+        "reader.ts",
+        'trials: 1, sampling: "scripted", faults, script:',
+        'trials: record.design.trials, sampling: "scripted", faults, script:',
+    ),
+    (
+        "engine.ts",
+        "stopped.has(event.seq) ? null : []",
+        "stopped.has(event.seq) ? [] : []",
+    ),
+    (
+        "engine.ts",
+        'event.name === "provider_error"',
+        'event.name === "provider_error-"',
+    ),
+    (
+        "engine.ts",
+        'const recorded = script[treatment ? "treatment" : "control"];',
+        'const recorded = script[treatment && false ? "treatment" : "control"];',
+    ),
+    (
+        "engine.ts",
+        "if (turns.length > recorded.length) return true;",
+        "if (turns.length > recorded.length) return false;",
+    ),
+    ("engine.ts", "if (i + 1 === turns.length) break;", ""),
+    (
+        "engine.ts",
+        "if (matched !== names.length) return true;",
+        "if (matched !== names.length && names.some((name) => !observed.includes(name))) return true;",
+    ),
+    (
+        "engine.ts",
+        "const mismatch = plan.script !== null && diverged(plan.script, events, options.treatment);",
+        "const mismatch = plan.script !== null && diverged(plan.script, events, options.treatment) && false;",
+    ),
+    (
+        "engine.ts",
+        'if (mismatch) issues.push("diverged");',
+        'if (mismatch) { issues.push("diverged"); return ["Inconclusive", issues]; }',
+    ),
+    (
+        "reader.ts",
+        "declared.length !== expected.length ||",
+        '(!expected.includes("diverged") && declared.length !== expected.length) ||',
+    ),
+    (
+        "engine.ts",
+        "  if (!sameScript(given.script, options.recorded ?? null)) {",
+        "  if (!sameScript(given.script, options.recorded ?? null) && false) {",
+    ),
+    (
+        "engine.ts",
+        "x.every((turn, i) => turnKey(turn) === turnKey(y[i]!))",
+        "x.every((turn, i) => turnKey(turn) === turnKey(y[i]!) || true)",
+    ),
+    (
+        "cli.ts",
+        "      const [plan, hosted] = definition(args.path);\n      requireRunnable(plan);\n",
+        "      const [plan, hosted] = definition(args.path);\n",
+    ),
+    ("cli.ts", "      requireRunnable(loaded);\n", ""),
+    ("model.ts", "raw.length > 256", "raw.length > 257"),
+    ("model.ts", "turn.length > 16", "turn.length > 17"),
+    ("reader.ts", "{ ms: source.ms }", "{ ms: source.ms + 1 }"),
+    ("reader.ts", "{ value: source.value }", '{ value: "other" }'),
+    ("reader.ts", 'row.issues.includes("unhandled") ||', ""),
+    ("reader.ts", 'row.issues.includes("exhausted") ||', ""),
+    ("engine.ts", 'if ("unordered" in expected) observed.sort();', ""),
+]
 
 
 # Wrong rules in the TypeScript engine, its reader, built-in targets, reports
@@ -8359,6 +8935,82 @@ TYPESCRIPT = [
         "if (!(error instanceof Error)) throw port.defect(error);",
         "if (!(error instanceof Error)) throw error;",
     ),
+    # The scripted model (ADR 0084), which conformance/scripted-model.json holds
+    # to the Python and C# models.
+    (
+        "scripted.ts",
+        "return chatDocument(step, this.#requests, results.length, this.#model);",
+        "return chatDocument(step, this.#requests, results.length - 1, this.#model);",
+    ),
+    (
+        "scripted.ts",
+        'if (body["tool_choice"] === "none" && typeof step !== "string") step = "";',
+        'if (body["tool_choice"] === "none" && typeof step !== "string" && false) step = "";',
+    ),
+    (
+        "scripted.ts",
+        "items.push(...structuredClone(stored));",
+        "void structuredClone(stored);",
+    ),
+    (
+        "scripted.ts",
+        'return typeof parsed === "string" ? parsed : found;',
+        'return typeof parsed === "string" ? found : found;',
+    ),
+    (
+        "scripted.ts",
+        "Array.isArray(step) && step.length > 0 && step.every(toolCall)",
+        "Array.isArray(step) && step.length >= 0 && step.every(toolCall)",
+    ),
+    ("scripted.ts", "\n    return answer(404, {", "\n    return answer(200, {"),
+    (
+        "scripted.ts",
+        "init?.signal?.throwIfAborted();\n"
+        "    if (input instanceof Request) input.signal.throwIfAborted();\n"
+        "    const url",
+        "void init?.signal?.aborted;\n"
+        "    if (input instanceof Request) input.signal.throwIfAborted();\n"
+        "    const url",
+    ),
+    (
+        "scripted.ts",
+        '.filter((tool) => tool["type"] === "function")',
+        '.filter((tool) => tool["type"] === "function" || true)',
+    ),
+    # The recorded model of a distilled script (ADR 0075), which answers one
+    # arm's turns and never reads a request.
+    (
+        "scripted.ts",
+        "this.#turns = script[options.arm];",
+        "this.#turns = script.treatment;",
+    ),
+    (
+        "scripted.ts",
+        "init?.signal?.throwIfAborted();\n"
+        "    if (input instanceof Request) input.signal.throwIfAborted();\n"
+        "    this.#requests += 1;",
+        "void init?.signal?.aborted;\n"
+        "    if (input instanceof Request) input.signal.throwIfAborted();\n"
+        "    this.#requests += 1;",
+    ),
+    ("scripted.ts", "\n      return answer(404, {", "\n      return answer(200, {"),
+    (
+        "scripted.ts",
+        'const chat = path.endsWith("/chat/completions");',
+        'const chat = path.endsWith("/chat/completions") && JSON.parse(String(init?.body ?? "{}")) !== null;',
+    ),
+    ("scripted.ts", "        503,\n", "        400,\n"),
+    (
+        "scripted.ts",
+        "return { name, arguments: built };",
+        "return { name, arguments: {} };",
+    ),
+    (
+        "scripted.ts",
+        ": turn !== undefined && index + 1 < this.#turns.length",
+        ": turn !== undefined && index + 1 <= this.#turns.length",
+    ),
+    ("scripted.ts", "const offset = this.#calls;", "const offset = this.#calls * 0;"),
     # A fault meant for one agent applies to every agent, yet the parameter stays
     # read, as the compiler requires.
     (
@@ -11875,6 +12527,94 @@ TYPESCRIPT = [
         '      if (action === "run" || action === "explore") claim(options.out ?? "perturb-out", "semantic");\n',
         "",
     ),
+    # A reader refuses an invalid input before it writes anything: the matrix
+    # of conformance/invalid-inputs.json (#95).
+    (
+        "cli.ts",
+        '      claim(out, "pool");\n',
+        '      claim(out, "pool");\n      mkdirSync(out, { recursive: true });\n',
+    ),
+    (
+        "cli.ts",
+        '      claim(out, "comparison");\n',
+        '      claim(out, "comparison");\n      mkdirSync(out, { recursive: true });\n',
+    ),
+    (
+        "cli.ts",
+        '      if (command !== "replay") claim(args.out ?? "perturb-out", "report");\n',
+        '      if (command !== "replay") claim(args.out ?? "perturb-out", "report");\n'
+        '      if (command !== "replay") mkdirSync(args.out ?? "perturb-out", { recursive: true });\n',
+    ),
+    # The reader rules of the contract (V-*), each broken by a case of
+    # conformance/invalid-inputs.json that no other check refuses (#95).
+    (
+        "model.ts",
+        'new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);',
+        'new TextDecoder("utf-8", { fatal: true }).decode(data);',
+    ),
+    (
+        "model.ts",
+        'if (has(obj, key)) refuse("Remove duplicate JSON properties");',
+        'if (has(obj, key) && false) refuse("Remove duplicate JSON properties");',
+    ),
+    (
+        "model.ts",
+        '  if (at !== source.length) fail("extra data");',
+        '  if (at !== source.length && false) fail("extra data");',
+    ),
+    (
+        "model.ts",
+        "    if (match[1] !== undefined || match[2] !== undefined) {\n",
+        "    if ((match[1] !== undefined || match[2] !== undefined) && Number(match[0]) % 1 !== 0) {\n",
+    ),
+    ("model.ts", "    value < low ||\n    value > high\n", "    value < low\n"),
+    (
+        "model.ts",
+        '    typeof value === "object" &&\n    value !== null &&\n',
+        '    typeof value === "object" &&\n',
+    ),
+    (
+        "model.ts",
+        "    Object.keys(obj).some((key) => !allowed.has(key)) ||\n",
+        "    Object.keys(obj).some((key) => !allowed.has(key) && false) ||\n",
+    ),
+    (
+        "reader.ts",
+        'if (!isObject(raw) || Object.keys(raw).length > 40) refuse("Invalid manifest");',
+        'if (!isObject(raw)) refuse("Invalid manifest");',
+    ),
+    (
+        "model.ts",
+        "const LABEL = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;",
+        "const LABEL = /^[A-Za-z][A-Za-z0-9_. -]{0,63}$/;",
+    ),
+    (
+        "reader.ts",
+        "provenance[label(key)] = text(value, 128);",
+        "provenance[label(key)] = text(value, 129);",
+    ),
+    (
+        "reader.ts",
+        '    !same(plan.definition(version), design) ||\n    plan.name !== obj["name"] ||\n',
+        "    !same(plan.definition(version), design) ||\n",
+    ),
+    ("reader.ts", '      row["arm"] !== arm ||\n', ""),
+    ("reader.ts", "    (last.trial !== plan.trials &&\n", "    (false &&\n"),
+    (
+        "reader.ts",
+        '        integer(event["seq"], 1, 2048) !== seq\n',
+        "        false\n",
+    ),
+    (
+        "reader.ts",
+        '  if (has(obj, "verdict") && obj["verdict"] !== record.verdict) {\n',
+        "  if (false) {\n",
+    ),
+    (
+        "report.ts",
+        "    if (executable(before, true) !== executable(after, true)) throw new ValidationError(DIFFERENT);\n",
+        "",
+    ),
     (
         "report.ts",
         "    ...readdirSync(directory).filter((name) => /^finding-[0-9]+\\.json$/.test(name)),\n",
@@ -12748,6 +13488,7 @@ TYPESCRIPT = [
         '    if (result.status === "rejected") throw result.reason;\n  }\n  return done.map(',
         "    void result;\n  }\n  return done.map(",
     ),
+    *DISTILL_TYPESCRIPT,
     # The canonical v3 bytes (#95, ADR 0080), as check() breaks them.
     (
         "model.ts",
@@ -12790,6 +13531,7 @@ def check_typescript():
         "mcp.ts": "dist/test/mcp.test.js",
         "a2a.ts": "dist/test/a2a.test.js",
         "tools.ts": "dist/test/tools.test.js",
+        "scripted.ts": "dist/test/scripted.test.js",
         # The shared report template, copied into the package by its build.
         "../../python/perturb/explore.html": "dist/test/explore-page.test.js",
         "../../python/perturb/changes.html": "dist/test/changes-page.test.js",
@@ -12810,6 +13552,7 @@ def check_typescript():
             "migration",
         ),
         "engine.ts": (
+            "distill",
             "parallel",
             "engine",
             "vectors",
@@ -12827,6 +13570,7 @@ def check_typescript():
         "exploration.ts": ("explore", "compare-search", "budgets", "late", "redeliver"),
         "migration.ts": ("migration",),
         "model.ts": (
+            "distill",
             "definitions",
             "encoding",
             "outage",
@@ -12839,6 +13583,7 @@ def check_typescript():
         ),
         "obligations.ts": ("facts", "profiles", "reconciled"),
         "reader.ts": (
+            "distill",
             "vectors",
             "explore",
             "outage",
@@ -12895,7 +13640,7 @@ def check_typescript():
                     ["dist"] if Path(folder) == ROOT / "typescript" else []
                 ),
             )
-            for folder in ("conformance", "experiments"):
+            for folder in ("conformance", "experiments", "integrations/agents/results"):
                 shutil.copytree(ROOT / folder, root / folder)
             (root / "python/perturb").mkdir(parents=True)
             for template in (

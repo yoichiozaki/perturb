@@ -44,6 +44,8 @@ Record `fingerprint(value)` instead. The manifest is provenance: it is not part 
 
 CLI exit codes: 0 when the run passed; 1 when any arm is Failed (a check was violated or an injected signal went unhandled); 2 for invalid input, such as a malformed definition or record; 3 when the run did not pass for any other reason: Aborted, Infrastructure Error, Not Exercised, Inconclusive or cancelled. JUnit writes `<failure>` for Failed and `<error>` for every other non-passing arm, with `failures` and `errors` counts on the suite. The CLIs stop cooperatively on the first interrupt (Ctrl+C) or when the `--stop-file` path exists, as a file or a folder, so the record ends with an Aborted arm; a `--stop-file` that is empty or holds only spaces, tabs and line breaks names nothing and is invalid input (exit 2), in `run`, `explore`, `semantic run` and `semantic explore` alike; a second interrupt exits with code 3 and writes nothing. `--dry-run` validates and prints the resolved plan: every fault's kind, operation, agent, invocation, window, limit, chance and mark, every check, the seed and the per-arm limits.
 
+A reader refuses an invalid file before it writes anything: `replay`, `report`, `compare`, `pool`, `verify-search`, `compare-search` and `semantic verify` exit 2 with one line on standard error that starts `perturb: `, print nothing on standard output and create no output folder. [Reader rules](#reader-rules) lists what makes a file invalid. [`conformance/invalid-inputs.json`](../conformance/invalid-inputs.json) holds cases that each break one rule, each an edit of a file the command line wrote, and the three suites and `conformance/compare.py` give every case to every reader of its kind; the unedited file passes each reader, which is the negative control. The wording of the message is not part of the contract.
+
 `run --seed N` replaces the definition's seed (0 to 1,000,000) before anything runs; the record's design holds the seed used. Writing a report replaces each output file whole and removes a `comparison.json` or `pool.json` that the new set does not include, so a reused folder never mixes two invocations. `pool` exits 0 when every pooled record passed, 1 when any has a Failed arm and 3 otherwise, and refuses an output folder that holds a `run.json` or an `explore.json`. Each writer claims its folder first, and each command line claims it before it reads its input or runs anything, so a refused folder exits 2 with nothing read, run or written ([ADR 0045](../docs/adr/0045-output-folders.md), [`conformance/claims.json`](../conformance/claims.json)): a report refuses an `explore.json` or a semantic `run.json`, an exploration a `run.json`, a `pool.json` or a semantic `explore.json`, a search comparison a `run.json`, `pool.json` or `explore.json`. A `run.json` or `explore.json` is semantic when it is at most the semantic limit (4 MiB, or 8 MiB and 64 KiB for `explore.json`), decodes as UTF-8 after an optional byte order mark, and parses as a JSON object whose last `apiVersion` is `perturb.dev/v2`.
 
 With `--sarif`, a flag that takes no value and may be given once, `run`, `report` and `compare` also write `report.sarif`, `explore` `explore.sarif` and `compare-search` `changes.sarif`: a SARIF 2.1.0 log ([ADR 0082](../docs/adr/0082-sarif.md)). Without `--sarif` no log is written, and every writer removes a `report.sarif`, `explore.sarif` or `changes.sarif` it does not write. The log is written as `json.dumps(indent=2)` writes it, with the platform's line ends. Its `$schema` is `https://json.schemastore.org/sarif-2.1.0.json`, `version` `2.1.0`, and its one run's `tool.driver` is named `Perturb`, with `informationUri` `https://github.com/yoichiozaki/perturb` and these rules in order, each with `shortDescription`, `fullDescription`, `help` (the full description, then ` See https://github.com/yoichiozaki/perturb/blob/main/docs/guide/ci.md#sarif.`) and `defaultConfiguration.level`: `violation`, `finding`, `new` (`error`); `incomplete`, `unsearched`, `lost`, `unresolved` (`warning`); `persisting`, `masked` (`note`); `assurance` (`warning`); `moved` (`note`).
@@ -66,9 +68,22 @@ When `method` is `exact` its verdict is the sign of the difference and `newcombe
 
 With `--bound BP` (an integer from 10 to 9999 basis points) and optionally `--confidence BP` (5000 to 9999, default 9500; without `--bound` it is invalid input), `pool.json` ends with `assurance`: `bound`, `confidence`, `evaluated` and `failed` from `statistics`, `required`, the smallest n ≥ 1 with (10000 − bound)^n · 10000 ≤ (10000 − confidence) · 10000^n in exact integer arithmetic, `verdict` and `reason`. The first that holds decides: the pool verdict is `violation` or `failed` > 0 gives `violation` (`failure`); the pool verdict is `incomplete` or `evaluated` < `planned` gives `incomplete` (`attrition`); `evaluated` < `required` gives `incomplete` (`too_few`); `distinct` ≤ 1 gives `incomplete` (`uniform`); otherwise `passed` with a null reason. With `--bound` the exit code follows the assurance verdict (0 passed, 1 violation, 3 incomplete), also with `--before`; without it `pool.json` has no `assurance`. With `--before`, `pool` also writes `comparison.json` for the two pools, which must share the executable design apart from the seed. All intervals assume independent trials, and the paired ones independent pairs; repeated runs against one deployment can be correlated, for example by shared rate limits.
 
+[stats.schema.json](stats.schema.json), [pool.schema.json](pool.schema.json) and [comparison.schema.json](comparison.schema.json) state the shapes of `stats.json` (and each `statistics`, `before` and `after` in that shape), `pool.json` and `comparison.json` for every record version ([#95](https://github.com/yoichiozaki/perturb/issues/95)). With `prefixItems` and conditions they also state what one field says of another:
+
+- An interval has two ends. Nothing evaluated has no rate, interval or pattern; something evaluated has a pattern and a rate. No failure has a rate of 0 and an interval from exactly 0.
+- An assurance passes only without a reason or a failure, and is `violation` exactly for `failure`. Its bound is null exactly when its confidence and required count are, and its reason is then `failure`, `attrition` or `no_tolerance`. `warnings` keep their order.
+- `regressed` has a positive difference and an interval above 0, `improved` a negative difference and an interval below 0, `unchanged` a difference of 0 and no interval, `no_detectable_change` an interval that contains 0, and `insufficient` no difference or a negative one.
+- `method` is null exactly when a side evaluated nothing, and then nothing is paired. `exact` has no interval and no p-value; `newcombe` has an interval and, with a pair, a paired interval and p-value. No pair has no counts and no difference.
+
+No schema can relate a count to another or a value to a formula. The writers hold these relations, and no command reads these files back:
+
+- `suppressed` = `planned` − `treated` and `excluded` = `treated` − `evaluated`; `failed` and `distinct` are at most `evaluated`; `failure_rate` and `wilson95` follow their formulas, with the lower end at most the upper.
+- A pool's `runs` is the number of its `seeds` and of its `verdicts`, its `verdict` follows the rule above, and its assurance's `evaluated` and `failed` are its statistics'.
+- A comparison's `difference`, intervals, `mcnemar_p` and verdicts follow the rules above; `both` + `before_only` + `after_only` + `neither` = `pairs`, at most either side's `evaluated`; `registered` follows the records' registrations.
+
 The comparison quantifies change; it never excuses a failure in the after record, which still fails the gate. The readers cap a `perturb.dev/v3alpha1` record at 128 MiB and a `v1` or `v1alpha1` record at 96 MiB, and reject input with more objects, arrays or values than any valid record has before decoding it. Every record a run can produce is within these limits with room to spare: the three SDKs write records without indentation; the largest `v1` record, with every label at 64 characters, 256 metrics per arm, the most manifest text and traces at the event cap, is about 76 MiB, and the densest `v3alpha1` record about 93 MiB. `conformance/limits.py` writes both in the three SDKs and fails when either takes more than 90% of its limit ([ADR 0058](../docs/adr/0058-record-limit.md)). The readers check record order, call budgets, injection/commit shape (a commit matches its call or, when `defer` let later calls pass, a deferred call of its operation and agent; among these it binds to the call whose `response_loss` selection agrees with the event that follows the commit, the current call first, then the oldest deferred call), eligibility of recorded injections at call entry, that every selected injection follows its call and every selected response_loss immediately follows its commit, that `v1alpha1` records contain no notes, and full trial count except terminal stop/error. They recompute declared verdicts. This does not authenticate records, prove completeness of host observations or rerun arbitrary plugin code.
 
-Treat records as restricted local data. For portable definitions use [experiment.schema.json](experiment.schema.json); for built-in run records use [run.schema.json](run.schema.json). The native readers also enforce lexical integer syntax, duplicate property rejection and cross-field rules that schema alone cannot express. The schema version is independent of package SemVer. Reject unknown versions; never reinterpret them as the current contract.
+Treat records as restricted local data. For portable definitions use [experiment.schema.json](experiment.schema.json); for built-in run records use [run.schema.json](run.schema.json). The native readers also enforce lexical integer syntax, duplicate property rejection and cross-field rules that schema alone cannot express; [Reader rules](#reader-rules) lists them. The schema version is independent of package SemVer. Reject unknown versions; never reinterpret them as the current contract.
 
 ## Numbered rules
 
@@ -106,13 +121,53 @@ Outcomes:
 - **R-OUT-2.** `within` counts the trace records after its mark, not counting notes.
 - **R-OUT-3.** `max` passes when its metric is at most its limit, `min` when it is at least its limit.
 - **R-OUT-4.** A check of a missing metric is `missing-N` and makes the arm Inconclusive unless a check failed.
-- **R-OUT-5.** Issues list `check-N` and `missing-N` in check order, then, in a treatment, `miss-N` or `unexposed-N` in rule order; the outcome is Failed, else Inconclusive, else Not Exercised, else Passed.
+- **R-OUT-5.** Issues list `check-N` and `missing-N` in check order, then, in a treatment, `miss-N` or `unexposed-N` in rule order. A script divergence adds `diverged` after these issues. The outcome is Failed for a failed check, else Inconclusive for missing evidence or divergence, else Not Exercised for a missed or unexposed rule, else Passed.
 - **R-OUT-6.** An injected signal that the scenario does not handle ends the arm Failed with `["unhandled"]` and no metrics. So does an aggregate (a Python exception group, a .NET `AggregateException`, a JavaScript `AggregateError`) whose leaves all are signals of this arm. A signal this arm did not raise, or an aggregate that also holds another exception, is a host defect.
 - **R-OUT-7.** A host defect latches: even when the scenario catches it, the arm ends Infrastructure Error with `["infrastructure"]`. An abort ends the arm Aborted with `["aborted"]` and takes precedence over a defect. Both end the run. An operation, mark or note whose agent or name is not a label, and anything a session offers called after its arm ended, are host defects: such a call never reaches the record, so a framework that swallowed its error would let the arm pass. A cancellation that the scenario raises itself, rather than the caller's, is a host defect; and when the scenario fails and its work is also unjoined, the row keeps the scenario's own exception.
 - **R-OUT-8.** A trial runs its control first and its treatment only after a Passed control.
 - **R-OUT-9.** The run is `passed` when every planned arm passed and every treatment has injection evidence, `violation` when any arm, control or treatment, is Failed, and `incomplete` otherwise.
 
 The workloads keep marks out of a gather member until its first operation, because the contract leaves the order of marks outside operations to timing. The oracle covers no custom kinds, facts, profiles, evaluators, metric relations, sampling declarations, outages, virtual time, deadlines or exploration. A reader cannot see gather members or the order in which held calls resume, so `R-GATHER-*`, `R-ATTEMPT-3`, `R-OUT-6` and `R-OUT-7` have no forged records, and `R-ATTEMPT-1` and `R-ATTEMPT-2` only those that a record alone refutes.
+
+## Reader rules
+
+Every reader refuses a file that breaks one of these rules: `replay`, `report`, `compare`, `pool`, `verify-search`, `compare-search`, `semantic verify`, and the library functions behind them. A command line refuses with exit 2 and writes nothing. The schemas state the shapes they can; these rules also state what no schema can ([#95](https://github.com/yoichiozaki/perturb/issues/95)). Each case of [`conformance/invalid-inputs.json`](../conformance/invalid-inputs.json) names the rule it breaks, and `conformance/fitness.py` fails when a rule has no case or a case names a rule that is not here. The lexical and shape rules hold for every file a reader reads. The relational and host rules are those of a run record; a search's relations are in [Exploration](#exploration) and a semantic run's in [Semantic evidence v2](#semantic-evidence-v2).
+
+Lexical:
+
+- **V-LEX-1.** A file is UTF-8 without a byte order mark.
+- **V-LEX-2.** A file holds one JSON text (RFC 8259) and nothing after it. It is not empty and holds no `NaN`, `Infinity` or other token that JSON lacks.
+- **V-LEX-3.** An object names each member once.
+- **V-LEX-4.** Where the schema has an integer, the file writes one without a fraction or an exponent: `1.0`, `1e0` and `1.5` are not integers.
+- **V-LEX-5.** An integer lies in its field's range: a trial number from 1 to 100, a sequence number from 1 to 2,048, a metric from 0 to 1,000,000, and every other count within the limit that this contract or the schema states.
+
+Shape:
+
+- **V-SHAPE-1.** A file states a version that its reader knows: `perturb.dev/v1alpha1`, `perturb.dev/v1` or `perturb.dev/v3alpha1` for a record, `perturb.dev/v2` for a semantic run. A reader that needs one version, as `verify-search` needs `perturb.dev/v3alpha1`, refuses the others.
+- **V-SHAPE-2.** A document and each object in it have the fields of their version: every required field and no other.
+- **V-SHAPE-3.** Each field holds its JSON type. `null` stands only where the schema allows it, as for an assurance's `bound`, `confidence` and `required`.
+- **V-SHAPE-4.** A list or a map holds at most its bound: 200 rows, 2,048 events, 64 facts and 256 metrics in a row, and 40 manifest entries.
+- **V-SHAPE-5.** A category holds a value that this contract lists: an outcome, an arm, a verdict, an event kind, a candidate's verdict, or an issue of the grammar `check-N`, `missing-N`, `miss-N`, `unexposed-N`, `unhandled`, `aborted`, `deadline`, `infrastructure` or `exhausted`.
+- **V-SHAPE-6.** A name is a label, `[A-Za-z][A-Za-z0-9_.-]{0,63}`: an operation, an agent, a mark, a metric, a role or a manifest key. A manifest value is text of at most 128 characters.
+
+Relational:
+
+- **V-REL-1.** A design states its record's version, name and target, and reads back unchanged as a definition of that version.
+- **V-REL-2.** Rows come in trial order from 1: a trial's control first, then its treatment, only after a Passed control. No row follows an Aborted or Infrastructure Error row, and every planned trial has its rows unless such a row ended the run.
+- **V-REL-3.** A row's events are numbered from 1 without a gap. A control records no injection, and an injection, commit, unknown effect or completion names an earlier call of its row.
+- **V-REL-4.** A row is Passed exactly when it states no issue, and a Passed treatment records an injection.
+- **V-REL-5.** A row decides each fact check once, and its decisions are the ones its facts give ([Facts and obligations](#facts-and-obligations)). A row that ended without a decision keeps no facts.
+- **V-REL-6.** The verdict, and the assurance of an independently sampled record, are the ones the rows give.
+- **V-REL-7.** Each row's trace is one that its design could have produced: the reader replays it under the [numbered rules](#numbered-rules), down to each injection's exposure and whether it ended its call.
+- **V-REL-8.** Records that are compared come from one executable definition, and records that are pooled from one definition apart from its seed, so they also state one version.
+
+Host (`perturb.dev/v3alpha1`):
+
+- **V-HOST-1.** A record lists the operations and custom kinds that its host registered, each map in ordinal order.
+- **V-HOST-2.** The design fits those registrations. It faults only registered operations, each with a capability that its kind allows, and names only registered custom kinds.
+- **V-HOST-3.** A row calls only registered operations, and only a registered write commits or leaves its effect unknown.
+
+Before it decodes a file, a reader also bounds it. An ordinary record or a search holds at most 128 MiB, a record of another version than `perturb.dev/v3alpha1` at most 96 MiB, and a semantic file at most the semantic limit stated above. No file holds more containers or values than a valid file of its kind can.
 
 ## Exploration
 
@@ -301,16 +356,16 @@ A `v3alpha1` run record and exploration have one byte representation ([ADR 0080]
 |---|---|
 | Run record | [run.schema.json](run.schema.json) `/properties`: `apiVersion`, `name`, `target`, `variant`, `results`, `design`, `registered`, `verdict`, `assurance`, `manifest` |
 | Row, event, fact, decision, `registered`, `assurance` | [run.schema.json](run.schema.json) `/$defs/row`, its `events` items, `/$defs/fact`, `/$defs/decision`, `/$defs/registered`, `/$defs/assurance` |
-| Definition (`design`, finding) | [experiment.schema.json](experiment.schema.json) `/properties`: `apiVersion`, `name`, `target`, `hypothesis`, `faults`, `checks`, `facts`, `trials`, `seed`, `max_calls`, `deadline_ms`, `profile`, `sampling`, `tolerance`, `confidence`, `domains` |
-| Fault, check, fact declaration, `profile` | [experiment.schema.json](experiment.schema.json) `/$defs/fault`, the matching branch of `/$defs/check`, `/$defs/declaration`, `/properties/profile` |
+| Definition (`design`, finding) | [experiment.schema.json](experiment.schema.json) `/properties`: `apiVersion`, `name`, `target`, `hypothesis`, `faults`, `checks`, `facts`, `trials`, `seed`, `max_calls`, `deadline_ms`, `profile`, `sampling`, `tolerance`, `confidence`, `domains`, `script` |
+| Fault, check, fact declaration, `profile`, `script` | [experiment.schema.json](experiment.schema.json) `/$defs/fault`, the matching branch of `/$defs/check`, `/$defs/declaration`, `/properties/profile`, `/properties/script` (`operation`, `control`, `treatment`) |
 | Exploration, its candidates, varied calls and boundary | [explore.schema.json](explore.schema.json) `/properties` and the `properties` nested in it |
 | Candidate fault | [explore.schema.json](explore.schema.json) `/$defs/exact`, `/$defs/lasting`, `/$defs/outage` |
 | `changes.json` | [changes.schema.json](changes.schema.json) `/properties`, `/$defs/side`, `/$defs/change`, `/$defs/moved` and its `earlier`, `/$defs/masked`, `/$defs/lost`, `/$defs/registrations`, and the items of `manifest`; its faults are candidate faults |
-| `stats.json`, `statistics` | `planned`, `treated`, `suppressed`, `evaluated`, `failed`, `excluded`, `distinct`, `failure_rate`, `wilson95` |
-| `pool.json` | `runs`, `seeds`, `verdicts`, `verdict`, `statistics`, `warnings`, `assurance` |
-| `comparison.json` | `before`, `after`, `difference`, `newcombe95`, `verdict`, `method`, `warnings`, `paired`, `registered` |
-| `paired` | `pairs`, `both`, `before_only`, `after_only`, `neither`, `difference`, `newcombe95`, `mcnemar_p`, `verdict` |
-| `registered` of a comparison | `added`, `removed`, each with the fields of a run's `registered` |
+| `stats.json`, `statistics` | [stats.schema.json](stats.schema.json) `/properties`: `planned`, `treated`, `suppressed`, `evaluated`, `failed`, `excluded`, `distinct`, `failure_rate`, `wilson95` |
+| `pool.json` | [pool.schema.json](pool.schema.json) `/properties`: `runs`, `seeds`, `verdicts`, `verdict`, `statistics`, `warnings`, `assurance`; its `assurance` as a run's |
+| `comparison.json` | [comparison.schema.json](comparison.schema.json) `/properties`: `before`, `after`, `difference`, `newcombe95`, `verdict`, `method`, `warnings`, `paired`, `registered` |
+| `paired` | [comparison.schema.json](comparison.schema.json) `/properties/paired`: `pairs`, `both`, `before_only`, `after_only`, `neither`, `difference`, `newcombe95`, `mcnemar_p`, `verdict` |
+| `registered` of a comparison | [comparison.schema.json](comparison.schema.json) `/properties/registered`: `added`, `removed`, each with the fields of a run's `registered` |
 | Data in `report.html` | `before`, `after`, `comparison`: two run records and a comparison |
 
 Find the manifest by the document's structure, not by searching for its text: a metric or a host's entry can also be named `manifest`. In `changes.json`, `manifest` is an array of differences and keeps its declared place.
@@ -453,6 +508,43 @@ An adapter runs each tool call that a framework runs at once for one model answe
 - **Cancellation.** A call cancelled before its batch started leaves it, and a batch that no call waits in is dropped. A member cancelled after the start finishes its place in the gather, so the others go on. In TypeScript, which cannot cancel a promise, `member` takes an optional `{ signal }`: an aborted signal takes a call that still waits out of its batch with the signal's reason.
 
 The built-in target `parallel` (`stock` read, `hold` write) and [`experiments/parallel/hold.json`](../experiments/parallel/hold.json) are the acceptance test. The model asks in one answer to hold the last unit for two orders, and the framework runs both calls; each reads the stock and then posts a hold. With `defer` on the first hold, the second call reads the unit too: the broken ledger posts both holds (`permits` fails at the second hold and `max short 0` fails, exit 1), and the fixed ledger refuses the deferred hold and passes (exit 0). A depth-1 search finds only `defer on hold #1` in the broken ledger and passes the fixed one; when the framework runs the calls one after another, each has a count of 1, no `defer` is offered, and the broken ledger passes. [`conformance/parallel.json`](../conformance/parallel.json) holds 17 runs of a scripted tool loop that the three runtimes write byte for byte: calls in the model's order and started in reverse, a deferral of the first and of the last call, a failed first call, two steps per call, a call that never arrives, one call, a deferral of a call alone, a count of one, calls one after another, two answers, a turn used again, an answer inside a gather member, an index twice, counts that differ and an index past the count.
+
+### Distilled model decisions
+
+A `v3alpha1` definition may state `script` as an object with `operation`,
+`control` and `treatment`. The operation and each name in either arm's turns
+must be registered operations. Each arm has at most 256 turns, each with at
+most 16 names. An array names the calls of an ordered turn; `{"unordered":
+[...]}` names an unordered turn in sorted order. An empty array is a text
+answer, whether or not it is the last turn. `{"error":"provider"}` names a
+payload-free request that ended in a real provider error. Earlier definition
+versions refuse `script`.
+
+The `distill` command verifies a `v1` or `v3alpha1` record before selecting its
+treatment trial. It takes each arm's decisions from that same trial. It refuses
+a passing trial, an absent trial, a trial with
+`miss-N` or `unexposed-N`, or one without a decision. It writes one
+`v3alpha1` trial with only the faults that applied, at their exact operation,
+agent and invocation, preserving `ms` or `value` when applicable. It refuses
+more than 16 faults. The model operation defaults to `model`; `--model`
+selects another registered operation.
+
+Each decision is a model-operation call that no injection ended. A following
+`provider_error` note becomes `{"error":"provider"}`; the error turn preserves
+the request position but not its text. Otherwise its tools are calls before
+the next model call, and a turn whose calls carry `gather` is unordered.
+Recorded models use the selected arm's list and host-supplied synthetic
+arguments. For a text turn with later recorded turns, the adapter may return
+synthetic empty text; a terminal text turn uses a synthetic completion. The
+host decides whether to request another turn. Scripts store operation names
+only, not prompts, arguments, replies, endpoints or model-generated text.
+
+When a recorded model is asked for another turn, the calls since its previous
+turn must contain that turn's tools in order, or as a set for an unordered
+turn; a further scripted turn must exist. Otherwise the arm records
+`diverged` and is Inconclusive unless a check failed. A run need not consume
+every scripted turn. Readers recompute divergence from the events and refuse
+an inconsistent outcome or issue.
 
 ## Versions and migration
 

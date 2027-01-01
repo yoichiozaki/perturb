@@ -291,7 +291,8 @@ public sealed partial record Exploration
         if (t.Passed + t.Failed > c.Exposed || c.Exposed + t.Missed > trials)
             throw new FormatException(
                 "A candidate's exposed treatments must include every one that passed or failed and none that missed.");
-        if (c.Issues.Length > 128 || c.Issues.Any(i => !IsIssue(i, plan.Checks.Count, faults.Count))
+        if (c.Issues.Length > 128 || c.Issues.Any(i => i == "diverged" ? plan.Script is null
+                : !IsIssue(i, plan.Checks.Count, faults.Count))
             || c.Issues.Distinct(StringComparer.Ordinal).Count() != c.Issues.Length
             || (c.Issues.Length > 0) != (c.Verdict != "passed"))
             throw new FormatException("A candidate lists the issues of its arms that did not pass.");

@@ -1,0 +1,13 @@
+{
+  "description": "Failed treatment trials from the gpt-6-luna model-outage broken-agent runs.",
+  "records": [
+    {
+      "path": "integrations/agents/results/dotnet/gpt-6-luna/model-outage/broken/run.json",
+      "trials": [3, 9, 10, 13, 16, 18, 20]
+    },
+    {
+      "path": "integrations/agents/results/python/gpt-6-luna/model-outage/broken/run.json",
+      "trials": [10, 11, 12, 18]
+    }
+  ]
+}
