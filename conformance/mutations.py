@@ -14305,7 +14305,8 @@ TYPESCRIPT = [
     (
         "reader.ts",
         'if (data.length > V1_RECORD_LIMIT && get(document, "apiVersion") !== V3) {',
-        'if (data.length > RECORD_LIMIT && get(document, "apiVersion") !== V3) {',
+        # V1_RECORD_LIMIT stays read, or the mutant would not compile (TS6133).
+        'if (data.length > RECORD_LIMIT + 0 * V1_RECORD_LIMIT && get(document, "apiVersion") !== V3) {',
     ),
     # A v3alpha1 treatment that ended on an unhandled fault after every rule
     # applied is evaluated and failed; v1 leaves it out, and the HTML report
