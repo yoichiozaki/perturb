@@ -591,17 +591,40 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
             "A delay past the clock's limit ends its arm as Aborted at the delay"
         )
     owing = any(owes for _, owes in parked.values())
-    # A gather raises only after every member has finished (R-GATHER-4), so a
-    # call that a delay put to sleep wakes and records what it still owes even
-    # when another member's signal ends the arm.
-    if owing and row.issues == ("unhandled",):
-        raise ValueError(
-            "A call a delay put to sleep records the injections it still owes "
-            "before its gather raises"
+    immediate = owed is not None or bool(queue) or bool(before)
+    unfinished = bool(pending) or immediate or owing
+    if unfinished and row.issues == ("unhandled",):
+        # A gather finishes before raising (R-GATHER-4). A signal outside
+        # it can instead cancel a separate child's delay (ADR 0043), never
+        # split a commit from its loss or interrupt an outage step.
+        gathered = owing or bool(pending and calls[current].gather)
+        delayed = (
+            not pending
+            or next(
+                (
+                    e.name
+                    for e in reversed(row.events)
+                    if e.kind == "inject" and e.call == current
+                ),
+                None,
+            )
+            == "delay"
         )
-    return injected, (
-        bool(pending) or owed is not None or bool(queue) or bool(before) or owing
-    )
+        if (
+            immediate
+            or not delayed
+            or not any(
+                e.kind == "inject"
+                and e.stop
+                and e.name != "replace"
+                and (not gathered or not calls[e.call].gather)
+                for e in row.events
+            )
+        ):
+            raise ValueError(
+                "An unhandled signal cannot leave a required injection or outage step unfinished"
+            )
+    return injected, unfinished
 
 
 # What each effect may record that it did. A built-in effect that ends the call

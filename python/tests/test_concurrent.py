@@ -69,7 +69,7 @@ def _host(members):
                         continue
                     calls += 1
                     try:
-                        if step == "call":
+                        if step in ("call", "escape"):
                             await s.call(argument, answer, agent=agent)
                         elif step == "write":
                             await s.write(argument, commit, agent=agent)
@@ -81,7 +81,8 @@ def _host(members):
 
                             await s.call("slow", slow, agent=agent)
                     except Injected:
-                        pass
+                        if step == "escape":
+                            raise
 
             return work
 
@@ -136,7 +137,12 @@ def test_forgeries(case, tmp_path):
     document = _edit(copy.deepcopy(_run(case["run"])), case["edits"])
     path = tmp_path / "run.json"
     path.write_text(json.dumps(document), encoding="utf-8")
-    _refused(lambda: read_record(path), case["name"])
+    error = _refused(lambda: read_record(path), case["name"])
+    if "error" in case:
+        assert error == case["error"]
+    if "control" in case:
+        path.write_bytes(json.dumps(_edit(document, case["control"])).encode())
+        assert _read(path) == _run(case["run"])["verdict"]
 
 
 def _lease(name, variant, **changes):
@@ -231,6 +237,57 @@ def _go(plan, workload, **options):
 
 async def _answer() -> str:
     return "ok"
+
+
+@pytest.mark.parametrize("gathered", [False, True])
+def test_an_escaping_signal_can_interrupt_a_separate_child_delay(tmp_path, gathered):
+    started = asyncio.Event()
+
+    async def notice(_):
+        started.set()
+        return "continue"
+
+    async def workload(s: Session) -> dict[str, int]:
+        try:
+            await s.call("a", _answer)
+        except Injected:
+
+            async def delayed() -> None:
+                await s.call("b", _answer)
+
+            async def child() -> None:
+                if gathered:
+                    await s.gather(delayed, lambda: s.call("c", _answer))
+                else:
+                    await delayed()
+
+            s.spawn(child)
+            async with asyncio.timeout(5):
+                await started.wait()
+            raise
+        return {"calls": 1}
+
+    plan = Experiment.parse(
+        _definition(
+            {
+                "faults": [
+                    {"operation": "a", "kind": "timeout"},
+                    {"operation": "b", "kind": "notice"},
+                    {"operation": "b", "kind": "delay", "ms": 5},
+                    {"operation": "b", "kind": "fail"},
+                ]
+            }
+        ),
+        custom=frozenset({"notice"}),
+    )
+    result = _go(plan, workload, interventions={"notice": notice})
+    row = result.results[-1]
+    assert row.issues == ("unhandled",)
+    assert [e.name for e in row.events] == ["a", "timeout", "b", "notice", "delay"]
+    assert row.events[2].gather is gathered
+    path = tmp_path / "run.json"
+    path.write_bytes(json.dumps(result.document()).encode())
+    assert _read(path) == "violation"
 
 
 def test_a_member_cannot_sleep_beside_a_spawned_task():

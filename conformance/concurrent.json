@@ -1,5 +1,5 @@
 {
-  "description": "Virtual time for the members of a gather (perturb.dev/v3, ADR 0065). Every run starts from definition and applies changes (a null value removes the field); its members run at once in one session.gather, member i (from 1) as agent mi, each interpreting its script against the target concurrent with the operations given: sleep waits on the arm's clock, loop waits 1 ms that many times, call and write make the call (a write commits), slow makes a call of slow whose action waits that many ms on the clock, mark records that mark, and an injected signal is caught. The metric calls counts the calls of all members. A run states its verdict and results; its forgeries are edits to its record that every reader refuses.",
+  "description": "Virtual time for the members of a gather (perturb.dev/v3, ADR 0065). Every run starts from definition and applies changes (a null value removes the field); its members run at once in one session.gather, member i (from 1) as agent mi, each interpreting its script against the target concurrent with the operations given: sleep waits on the arm's clock, loop waits 1 ms that many times, call and write make the call (a write commits), slow makes a call of slow whose action waits that many ms on the clock, mark records that mark, and an injected signal is caught except at escape, which makes a call and lets the signal escape. The metric calls counts the calls of all members. A run states its verdict and results; its forgeries are edits to its record that every reader refuses, with error when given. A control applies further edits to the forgery and must read with the original verdict.",
   "definition": {
     "apiVersion": "perturb.dev/v3",
     "name": "concurrent",
@@ -1575,9 +1575,196 @@
           ]
         }
       ]
+    },
+    {
+      "name": "signal-before-ineffective-deferral",
+      "changes": {
+        "faults": [
+          {"operation": "a", "kind": "timeout"},
+          {"operation": "a", "kind": "defer", "start": 1, "end": 2},
+          {"operation": "a", "kind": "fail", "after": "second"}
+        ]
+      },
+      "members": [
+        [["sleep", 5], ["escape", "a"], ["mark", "first"]],
+        [["sleep", 5], ["call", "a"], ["mark", "second"]]
+      ],
+      "verdict": "violation",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {"calls": 2},
+          "events": [
+            {"seq": 1, "kind": "call", "name": "a", "agent": "m1", "rule": 0, "gather": true, "time": 5},
+            {"seq": 2, "kind": "mark", "name": "first", "agent": "m1", "rule": 0, "time": 5},
+            {"seq": 3, "kind": "call", "name": "a", "agent": "m2", "rule": 0, "gather": true, "time": 5},
+            {"seq": 4, "kind": "mark", "name": "second", "agent": "m2", "rule": 0, "time": 5}
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Failed",
+          "issues": ["unhandled"],
+          "metrics": {},
+          "events": [
+            {"seq": 1, "kind": "call", "name": "a", "agent": "m1", "rule": 0, "gather": true, "time": 5},
+            {"seq": 2, "kind": "inject", "name": "timeout", "agent": "m1", "rule": 1, "call": 1, "stop": true, "exposure": "applied", "time": 5},
+            {"seq": 3, "kind": "call", "name": "a", "agent": "m2", "rule": 0, "gather": true, "time": 5},
+            {"seq": 4, "kind": "inject", "name": "defer", "agent": "m2", "rule": 2, "call": 3, "stop": false, "exposure": "ineffective", "time": 5},
+            {"seq": 5, "kind": "mark", "name": "second", "agent": "m2", "rule": 0, "time": 5}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "signal-before-parked-timeout",
+      "changes": {
+        "faults": [
+          {"operation": "a", "kind": "delay", "ms": 1},
+          {"operation": "a", "kind": "timeout", "limit": 2}
+        ]
+      },
+      "members": [
+        [["call", "a"]],
+        [["escape", "a"]]
+      ],
+      "verdict": "violation",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {"calls": 2},
+          "events": [
+            {"seq": 1, "kind": "call", "name": "a", "agent": "m1", "rule": 0, "gather": true, "time": 0},
+            {"seq": 2, "kind": "call", "name": "a", "agent": "m2", "rule": 0, "gather": true, "time": 0}
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Failed",
+          "issues": ["unhandled"],
+          "metrics": {},
+          "events": [
+            {"seq": 1, "kind": "call", "name": "a", "agent": "m1", "rule": 0, "gather": true, "time": 0},
+            {"seq": 2, "kind": "inject", "name": "delay", "agent": "m1", "rule": 1, "call": 1, "stop": false, "exposure": "applied", "time": 0},
+            {"seq": 3, "kind": "call", "name": "a", "agent": "m2", "rule": 0, "gather": true, "time": 0},
+            {"seq": 4, "kind": "inject", "name": "timeout", "agent": "m2", "rule": 2, "call": 3, "stop": true, "exposure": "applied", "time": 0},
+            {"seq": 5, "kind": "inject", "name": "timeout", "agent": "m1", "rule": 2, "call": 1, "stop": true, "exposure": "applied", "time": 1}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "signal-before-loss-and-outage",
+      "changes": {
+        "faults": [
+          {"operation": "b", "kind": "timeout"},
+          {"operation": "post", "kind": "response_loss"},
+          {"kind": "outage", "domain": "service", "start": 3, "limit": 1}
+        ]
+      },
+      "members": [
+        [["escape", "b"]],
+        [["write", "post"], ["call", "a"]]
+      ],
+      "verdict": "violation",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {"calls": 3},
+          "events": [
+            {"seq": 1, "kind": "call", "name": "b", "agent": "m1", "rule": 0, "gather": true, "time": 0},
+            {"seq": 2, "kind": "call", "name": "post", "agent": "m2", "rule": 0, "gather": true, "time": 0},
+            {"seq": 3, "kind": "commit", "name": "post", "agent": "m2", "rule": 0, "call": 2, "time": 0},
+            {"seq": 4, "kind": "call", "name": "a", "agent": "m2", "rule": 0, "gather": true, "time": 0}
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Failed",
+          "issues": ["unhandled"],
+          "metrics": {},
+          "events": [
+            {"seq": 1, "kind": "call", "name": "b", "agent": "m1", "rule": 0, "gather": true, "time": 0},
+            {"seq": 2, "kind": "inject", "name": "timeout", "agent": "m1", "rule": 1, "call": 1, "stop": true, "exposure": "applied", "time": 0},
+            {"seq": 3, "kind": "call", "name": "post", "agent": "m2", "rule": 0, "gather": true, "time": 0},
+            {"seq": 4, "kind": "commit", "name": "post", "agent": "m2", "rule": 0, "call": 3, "time": 0},
+            {"seq": 5, "kind": "inject", "name": "response_loss", "agent": "m2", "rule": 2, "call": 3, "stop": true, "exposure": "applied", "time": 0},
+            {"seq": 6, "kind": "outage", "name": "service", "agent": "perturb", "rule": 3, "time": 0},
+            {"seq": 7, "kind": "call", "name": "a", "agent": "m2", "rule": 0, "gather": true, "time": 0},
+            {"seq": 8, "kind": "inject", "name": "outage", "agent": "m2", "rule": 3, "call": 7, "stop": true, "exposure": "applied", "time": 0},
+            {"seq": 9, "kind": "release", "name": "service", "agent": "perturb", "rule": 3, "time": 0}
+          ]
+        }
+      ]
     }
   ],
   "forgeries": [
+    {
+      "name": "signal-drops-ineffective-deferral",
+      "run": "signal-before-ineffective-deferral",
+      "error": "An unhandled signal cannot leave a required injection or outage step unfinished",
+      "edits": [
+        {"path": ["results", 1, "events", 3], "remove": true},
+        {"path": ["results", 1, "events", 3, "seq"], "value": 4}
+      ]
+    },
+    {
+      "name": "signal-drops-sleeping-timeout",
+      "run": "signal-before-parked-timeout",
+      "edits": [
+        {"path": ["results", 1, "events", 4], "remove": true}
+      ],
+      "control": [
+        {"path": ["results", 1, "events", 2, "gather"], "remove": true}
+      ]
+    },
+    {
+      "name": "signal-drops-loss-after-commit",
+      "run": "signal-before-loss-and-outage",
+      "edits": [
+        {"path": ["results", 1, "events", 8], "remove": true},
+        {"path": ["results", 1, "events", 7], "remove": true},
+        {"path": ["results", 1, "events", 6], "remove": true},
+        {"path": ["results", 1, "events", 5], "remove": true},
+        {"path": ["results", 1, "events", 4], "remove": true}
+      ]
+    },
+    {
+      "name": "signal-drops-call-after-window-transition",
+      "run": "signal-before-loss-and-outage",
+      "edits": [
+        {"path": ["results", 1, "events", 8], "remove": true},
+        {"path": ["results", 1, "events", 7], "remove": true},
+        {"path": ["results", 1, "events", 6], "remove": true}
+      ]
+    },
+    {
+      "name": "signal-drops-outage-injection",
+      "run": "signal-before-loss-and-outage",
+      "edits": [
+        {"path": ["results", 1, "events", 8], "remove": true},
+        {"path": ["results", 1, "events", 7], "remove": true}
+      ]
+    },
+    {
+      "name": "signal-drops-outage-release",
+      "run": "signal-before-loss-and-outage",
+      "edits": [
+        {"path": ["results", 1, "events", 8], "remove": true}
+      ]
+    },
     {
       "name": "woke-early",
       "run": "delay-lets-others-run",

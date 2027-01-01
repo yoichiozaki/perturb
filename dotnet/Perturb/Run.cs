@@ -841,12 +841,20 @@ public sealed partial record Run(string ApiVersion, string Name, string Target, 
         if (beyond && row.Issues is not ["aborted"])
             throw new FormatException("A delay past the clock's limit ends its arm as Aborted at the delay.");
         bool owing = parked.Values.Any(p => p.Owes.Count != 0);
-        // A gather raises only after every member has finished (R-GATHER-4), so a
-        // call that a delay put to sleep wakes and records what it still owes even
-        // when another member's signal ends the arm.
-        if (owing && row.Issues is ["unhandled"])
-            throw new FormatException("A call a delay put to sleep records the injections it still owes before its gather raises.");
-        return (injected, owing || pending.Count != 0 || owed != null || queue.Count != 0 || before != 0);
+        bool immediate = owed != null || queue.Count != 0 || before != 0;
+        bool unfinished = pending.Count != 0 || immediate || owing;
+        if (unfinished && row.Issues is ["unhandled"])
+        {
+            // A gather finishes before raising (R-GATHER-4). A signal outside it can instead cancel a separate
+            // child's delay (ADR 0043), never split a commit from its loss or interrupt an outage step.
+            bool gathered = owing || (pending.Count != 0 && calls[current].Event.Gather == true);
+            bool delayed = pending.Count == 0 ||
+                row.Events.LastOrDefault(e => e.Kind == "inject" && e.Call == current)?.Name == "delay";
+            if (immediate || !delayed || !row.Events.Any(e => e.Kind == "inject" && e.Stop == true
+                && e.Name != "replace" && (!gathered || calls[e.Call!.Value].Event.Gather != true)))
+                throw new FormatException("An unhandled signal cannot leave a required injection or outage step unfinished");
+        }
+        return (injected, unfinished);
     }
 
     /// <summary>Replays a v1 or v1alpha1 trace; returns what <see cref="Attempts"/> returns.</summary>

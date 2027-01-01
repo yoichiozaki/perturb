@@ -2380,8 +2380,8 @@ def check():
         # A completed arm cannot end before the transitions its last mark owes.
         (
             "reporting.py",
-            "or owed is not None or bool(queue) or bool(before)",
-            "or owed is not None",
+            "immediate = owed is not None or bool(queue) or bool(before)",
+            "immediate = owed is not None",
         ),
         (
             "model.py",
@@ -3800,15 +3800,19 @@ def check():
         ),
         (
             "reporting.py",
-            "        bool(pending) or owed is not None or bool(queue) or bool(before) or owing\n",
-            "        bool(pending) or owed is not None or bool(queue) or bool(before)\n",
+            "unfinished = bool(pending) or immediate or owing",
+            "unfinished = bool(pending) or immediate",
         ),
-        # A signal that ends the arm does not excuse a sleeping call's owed
-        # injections: its gather waits for it (R-GATHER-4).
+        # Check only active obligations, or only parked ones (R-GATHER-4).
         (
             "reporting.py",
+            'if unfinished and row.issues == ("unhandled",):',
+            'if unfinished and not owing and row.issues == ("unhandled",):',
+        ),
+        (
+            "reporting.py",
+            'if unfinished and row.issues == ("unhandled",):',
             'if owing and row.issues == ("unhandled",):',
-            'if owing and row.issues == ("unhandled-",):',
         ),
         # Windows refuses to replace a file that another process holds for a
         # moment; each replace waits out such a hold before it gives up.
@@ -7861,8 +7865,8 @@ def check_dotnet():
         # A completed arm cannot end before the transitions its last mark owes.
         (
             "Run.cs",
-            "|| owed != null || queue.Count != 0 || before != 0);",
-            "|| owed != null);",
+            "bool immediate = owed != null || queue.Count != 0 || before != 0;",
+            "bool immediate = owed != null;",
         ),
         (
             "Experiment.cs",
@@ -9652,8 +9656,13 @@ def check_dotnet():
         ),
         (
             "Run.cs",
+            'if (unfinished && row.Issues is ["unhandled"])',
+            'if (unfinished && !owing && row.Issues is ["unhandled"])',
+        ),
+        (
+            "Run.cs",
+            'if (unfinished && row.Issues is ["unhandled"])',
             'if (owing && row.Issues is ["unhandled"])',
-            'if (owing && row.Issues is ["unhandled-"])',
         ),
         # Windows refuses to replace a file that another process holds for a
         # moment; each replace waits out such a hold before it gives up.
@@ -11818,13 +11827,18 @@ TYPESCRIPT = [
     ),
     (
         "reader.ts",
-        "owed !== null || queue.length > 0 || before > 0 || owing]",
-        "owed !== null || owing]",
+        "const immediate = owed !== null || queue.length > 0 || before > 0;",
+        "const immediate = owed !== null;",
     ),
     (
         "reader.ts",
+        'if (unfinished && row.issues.length === 1 && row.issues[0] === "unhandled") {',
+        'if (unfinished && !owing && row.issues.length === 1 && row.issues[0] === "unhandled") {',
+    ),
+    (
+        "reader.ts",
+        'if (unfinished && row.issues.length === 1 && row.issues[0] === "unhandled") {',
         'if (owing && row.issues.length === 1 && row.issues[0] === "unhandled") {',
-        'if (owing && row.issues.length === 1 && row.issues[0] === "unhandled-") {',
     ),
     # Windows refuses to replace a file that another process holds for a
     # moment; each replace waits out such a hold before it gives up.

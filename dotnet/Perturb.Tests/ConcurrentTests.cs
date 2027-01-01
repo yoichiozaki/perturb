@@ -87,7 +87,7 @@ public sealed class ConcurrentTests
                 Interlocked.Increment(ref calls);
                 try
                 {
-                    if (step == "call") await t.CallAsync(argument.GetValue<string>(), _ => Task.FromResult("ok"), agent);
+                    if (step is "call" or "escape") await t.CallAsync(argument.GetValue<string>(), _ => Task.FromResult("ok"), agent);
                     else if (step == "write")
                         await t.WriteAsync(argument.GetValue<string>(), _ => Task.FromResult(new Receipt<bool>(true, true)), agent);
                     else
@@ -97,7 +97,7 @@ public sealed class ConcurrentTests
                             return "ok";
                         }, agent);
                 }
-                catch (InjectedFault)
+                catch (InjectedFault) when (step != "escape")
                 {
                 }
             }
@@ -133,13 +133,9 @@ public sealed class ConcurrentTests
         Assert.Equal(c["verdict"]!.GetValue<string>(), Run.Parse(Encoding.UTF8.GetBytes(document.ToJsonString())).Verdict);
     }
 
-    [Theory]
-    [MemberData(nameof(Forgeries))]
-    public async Task ForgeryVectors(string name)
+    private static void Edit(JsonNode document, JsonArray edits)
     {
-        var c = Case("forgeries", name);
-        var document = (await RunAsync(c["run"]!.GetValue<string>())).DeepClone();
-        foreach (var edit in c["edits"]!.AsArray())
+        foreach (var edit in edits)
         {
             var path = edit!["path"]!.AsArray().ToArray();
             JsonNode node = document;
@@ -156,7 +152,23 @@ public sealed class ConcurrentTests
             else if (index) node[last.GetValue<int>()] = edit["value"]?.DeepClone();
             else node[last.GetValue<string>()] = edit["value"]?.DeepClone();
         }
-        Assert.Throws<FormatException>(() => Run.Parse(Encoding.UTF8.GetBytes(document.ToJsonString())));
+    }
+
+    [Theory]
+    [MemberData(nameof(Forgeries))]
+    public async Task ForgeryVectors(string name)
+    {
+        var c = Case("forgeries", name);
+        var original = await RunAsync(c["run"]!.GetValue<string>());
+        var document = original.DeepClone();
+        Edit(document, c["edits"]!.AsArray());
+        var refused = Assert.Throws<FormatException>(() => Run.Parse(Encoding.UTF8.GetBytes(document.ToJsonString())));
+        if (c["error"] is { } error) Assert.Equal(error.GetValue<string>(), refused.Message);
+        if (c["control"] is JsonArray control)
+        {
+            Edit(document, control);
+            Assert.Equal(original["verdict"]!.GetValue<string>(), Run.Parse(Encoding.UTF8.GetBytes(document.ToJsonString())).Verdict);
+        }
     }
 
     private static Task<Run> Lease(string name, string variant, Action<JsonObject>? change = null)

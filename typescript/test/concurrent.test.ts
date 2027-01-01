@@ -65,7 +65,7 @@ function edit(document: Json, edits: readonly Json[]): Json {
  * The scripted members of the vectors: sleep waits on the arm's clock, loop
  * waits 1 ms that many times, call and write make the call (a write commits),
  * slow makes a call of slow whose action waits that many ms on the clock, mark
- * records that mark, and an injected signal is caught.
+ * records that mark, and an injected signal is caught unless the call says escape.
  */
 function host(members: readonly (readonly [string, string | number][])[]): Scenario {
   return async (s: Session) => {
@@ -88,7 +88,7 @@ function host(members: readonly (readonly [string, string | number][])[]): Scena
           }
           calls += 1;
           try {
-            if (step === "call") {
+            if (step === "call" || step === "escape") {
               await s.call(argument as string, async () => "ok", { agent });
             } else if (step === "write") {
               await s.write(argument as string, async () => new Receipt(true, true), { agent });
@@ -103,7 +103,7 @@ function host(members: readonly (readonly [string, string | number][])[]): Scena
               );
             }
           } catch (error) {
-            if (!(error instanceof Injected)) throw error;
+            if (!(error instanceof Injected) || step === "escape") throw error;
           }
         }
       };
@@ -138,8 +138,17 @@ describe("concurrent.json", () => {
 
   for (const c of VECTORS["forgeries"] as Json[]) {
     test(`forgery ${c["name"] as string}`, async () => {
-      const document = edit(plain(await vectorRun(c["run"] as string)), c["edits"] as Json[]);
-      assert.throws(() => readDocument(document), ValidationError, `accepted ${c["name"] as string}`);
+      const original = await vectorRun(c["run"] as string);
+      const document = edit(plain(original), c["edits"] as Json[]);
+      assert.throws(
+        () => readDocument(document),
+        (error: unknown) => error instanceof ValidationError &&
+          (c["error"] === undefined || error.message === c["error"]),
+        `accepted ${c["name"] as string}`,
+      );
+      if (c["control"] !== undefined) {
+        assert.equal(readDocument(edit(document, c["control"] as Json[])).verdict, original["verdict"]);
+      }
     });
   }
 });
