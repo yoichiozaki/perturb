@@ -11,12 +11,12 @@ where it is stable and the calls it makes only sometimes are listed instead.
 
 from __future__ import annotations
 
-import json
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from typing import Literal
 
+from ._encoding import canonical_json, canonical_object
 from .engine import (
     Evaluator,
     Intervention,
@@ -283,7 +283,7 @@ class Exploration:
     def document(self) -> dict[str, object]:
         """The ``explore.json`` object."""
         v3, facts = self.design.api_version == V3, bool(self.design.facts)
-        return {
+        doc = {
             "apiVersion": self.design.api_version,
             "name": self.design.name,
             "target": self.design.target,
@@ -315,6 +315,7 @@ class Exploration:
                 else {}
             ),
         }
+        return canonical_object(doc) if v3 else doc
 
 
 def _registered(e: Exploration) -> Registered:
@@ -355,7 +356,7 @@ def _extension(x: Extension, facts: bool) -> dict[str, object]:
 def _size(part: object) -> int:
     """The bytes part takes in a compact explore.json, with the comma before
     it: Python's json.dumps writes only ASCII, as every SDK's file does."""
-    return len(json.dumps(part, separators=(",", ":"))) + 1
+    return len(canonical_json(part)) + 1
 
 
 def _boundary(b: Boundary, facts: bool = False) -> dict[str, object]:
@@ -385,6 +386,8 @@ def _boundary(b: Boundary, facts: bool = False) -> dict[str, object]:
 
 def _ordered(definition: dict[str, object]) -> dict[str, object]:
     """A definition's fields in the order both SDKs write them."""
+    if definition.get("apiVersion") == V3:
+        return canonical_object(definition)
     order = "apiVersion name target hypothesis trials seed max_calls deadline_ms"
     head = {k: definition[k] for k in order.split() if k in definition}
     tail: dict[str, object] = {

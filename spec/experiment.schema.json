@@ -5,15 +5,17 @@
   "required":["apiVersion","name","target","trials","seed","hypothesis","faults","checks"],
   "properties":{
     "apiVersion":{"enum":["perturb.dev/v1","perturb.dev/v1alpha1","perturb.dev/v3alpha1"]},
-    "name":{"$ref":"#/$defs/label"},"target":{"$ref":"#/$defs/label"},
+    "name":{"$ref":"#/$defs/label"},
+    "target":{"$ref":"#/$defs/label"},
     "hypothesis":{"type":"string","pattern":"^[ -~]*[!-~][ -~]*(?!\\n)$","maxLength":256},
-    "trials":{"type":"integer","minimum":1,"maximum":100},
-    "seed":{"$ref":"#/$defs/number"},"max_calls":{"$ref":"#/$defs/step"},
-    "deadline_ms":{"type":"integer","minimum":100,"maximum":3600000,"description":"Per-arm wall-clock limit; an expired arm is Aborted with issue deadline. Default 300000."},
     "faults":{"type":"array","minItems":1,"maxItems":16,"items":{"$ref":"#/$defs/fault"}},
     "checks":{"type":"array","minItems":1,"maxItems":32,"items":{"$ref":"#/$defs/check"}},
     "script":{"type":"object","additionalProperties":false,"required":["operation","control","treatment"],"properties":{"operation":{"$ref":"#/$defs/label"},"control":{"$ref":"#/$defs/scriptTurns"},"treatment":{"$ref":"#/$defs/scriptTurns"}},"description":"perturb.dev/v3alpha1 only. Payload-free, per-arm model decision scripts."},
     "facts":{"type":"array","minItems":1,"maxItems":32,"items":{"$ref":"#/$defs/declaration"},"description":"perturb.dev/v3alpha1 only (ADR 0026). The fact roles the host may report, each declared once. A count, permits or reconciled check reads declared roles that are not seals, and its closed names a declared seal."},
+    "trials":{"type":"integer","minimum":1,"maximum":100},
+    "seed":{"$ref":"#/$defs/number"},
+    "max_calls":{"$ref":"#/$defs/step"},
+    "deadline_ms":{"type":"integer","minimum":100,"maximum":3600000,"description":"Per-arm wall-clock limit; an expired arm is Aborted with issue deadline. Default 300000."},
     "profile":{"type":"object","additionalProperties":false,"required":["name","case"],"properties":{"name":{"enum":["refund.v1","policy.v1","authority.v1","proposal.v1"]},"case":{"$ref":"#/$defs/label"}},"description":"perturb.dev/v3alpha1 only (ADR 0028). The semantic profile whose SDK evaluator decides the attested checks, and the case its one fault delivers. The definition then has no facts, targets the profile, states exactly the profile's attested checks in order and exactly the fault that delivers the case at invocation 1: a replaced label on the profile's first read, with the case as its value, or for proposal.v1 the host's swap_subject on the first model call. Readers check what this schema cannot relate."},
     "sampling":{"enum":["scripted","independent"],"description":"perturb.dev/v3alpha1 only (ADR 0027). scripted: every trial follows one scripted path, so a pass rules out no failure rate and no Wilson interval is reported. independent: the host states that trials are independent samples of one system, so the run is judged against its tolerance."},
     "tolerance":{"type":"integer","minimum":10,"maximum":9999,"description":"perturb.dev/v3alpha1 with independent sampling only. The failure rate, in basis points, that the evaluable treatments must rule out: any failed check counts. The run passes only with at least the fewest failure-free evaluable treatments that rule it out at the confidence."},
@@ -50,15 +52,20 @@
     "fault":{
       "type":"object","required":["kind"],"additionalProperties":false,
       "properties":{
-        "operation":{"$ref":"#/$defs/label"},"kind":{"anyOf":[{"enum":["response_loss","fail","timeout","replace","delay","defer","outage","late","redeliver"]},{"$ref":"#/$defs/label","description":"Custom kind; the host must register a matching intervention"}]},
-        "agent":{"$ref":"#/$defs/label"},"after":{"$ref":"#/$defs/label"},
-        "invocation":{"$ref":"#/$defs/step"},"limit":{"$ref":"#/$defs/step"},
-        "start":{"$ref":"#/$defs/step"},"end":{"$ref":"#/$defs/step"},
+        "operation":{"$ref":"#/$defs/label"},
+        "kind":{"anyOf":[{"enum":["response_loss","fail","timeout","replace","delay","defer","outage","late","redeliver"]},{"$ref":"#/$defs/label","description":"Custom kind; the host must register a matching intervention"}]},
+        "agent":{"$ref":"#/$defs/label"},
+        "after":{"$ref":"#/$defs/label"},
+        "invocation":{"$ref":"#/$defs/step"},
         "chance":{"type":"integer","minimum":0,"maximum":10000},
-        "ms":{"type":"integer","minimum":1,"maximum":86400000,"description":"A delay's wait, at most 60000 and shorter than deadline_ms; v1alpha1 allows at most 1000. An outage's virtual duration, at most 86400000. A late request's virtual time to complete, at most 86400000, with domains only."},"value":{"$ref":"#/$defs/label"},
-        "calls":{"type":"integer","minimum":1,"maximum":256,"description":"A late fault only (perturb.dev/v3alpha1, ADR 0064): the later calls of the arm its request waits for before it completes. The canonical form writes it, 1 when absent, unless ms times the request instead."},
+        "start":{"$ref":"#/$defs/step"},
+        "end":{"$ref":"#/$defs/step"},
+        "limit":{"$ref":"#/$defs/step"},
+        "ms":{"type":"integer","minimum":1,"maximum":86400000,"description":"A delay's wait, at most 60000 and shorter than deadline_ms; v1alpha1 allows at most 1000. An outage's virtual duration, at most 86400000. A late request's virtual time to complete, at most 86400000, with domains only."},
+        "value":{"$ref":"#/$defs/label"},
         "domain":{"$ref":"#/$defs/label","description":"An outage only: the declared domain it takes down."},
-        "until":{"$ref":"#/$defs/label","description":"An outage only: the mark that ends it; not its after mark."}
+        "until":{"$ref":"#/$defs/label","description":"An outage only: the mark that ends it; not its after mark."},
+        "calls":{"type":"integer","minimum":1,"maximum":256,"description":"A late fault only (perturb.dev/v3alpha1, ADR 0064): the later calls of the arm its request waits for before it completes. The canonical form writes it, 1 when absent, unless ms times the request instead."}
       },
       "if":{"properties":{"kind":{"const":"outage"}}},
       "then":{"required":["domain"],"not":{"anyOf":[{"required":["operation"]},{"required":["agent"]},{"required":["invocation"]},{"required":["value"]},{"required":["calls"]}]},"properties":{"chance":{"const":10000}},"description":"perturb.dev/v3alpha1 only (ADR 0030). Takes down every operation of its domain from when it begins until it ends: it begins at the first check point where it has not begun, its after mark is recorded and the arm's next call is within start..end; it ends when the arm's next call leaves the window, its until mark is recorded, limit calls have failed or ms virtual milliseconds have passed."},
@@ -80,7 +87,7 @@
         {"properties":{"kind":{"const":"within"},"event":{"$ref":"#/$defs/label"},"then":{"$ref":"#/$defs/label"},"steps":{"$ref":"#/$defs/step"}},"required":["event","then","steps"]},
         {"properties":{"kind":{"const":"attested"},"name":{"$ref":"#/$defs/label","description":"A check of the profile's SDK evaluator, named as the profile names it."}},"required":["name"],"description":"perturb.dev/v3alpha1 with a profile only (ADR 0028)."},
         {"properties":{"kind":{"const":"evaluator"},"name":{"$ref":"#/$defs/label","description":"A host-registered evaluator; CLIs cannot run it"}},"required":["name"]},
-        {"properties":{"kind":{"const":"committed"},"operation":{"$ref":"#/$defs/label","description":"A registered write."},"metric":{"$ref":"#/$defs/label","description":"Names the call that committed the operation in the arm, or 0 when none did. perturb.dev/v3alpha1 only."}},"required":["operation","metric"]},
+        {"properties":{"kind":{"const":"committed"},"metric":{"$ref":"#/$defs/label","description":"Names the call that committed the operation in the arm, or 0 when none did. perturb.dev/v3alpha1 only."},"operation":{"$ref":"#/$defs/label","description":"A registered write."}},"required":["operation","metric"]},
         {"properties":{"kind":{"const":"calls"},"operation":{"$ref":"#/$defs/label","description":"A registered operation."},"max":{"type":"integer","minimum":0,"maximum":256,"description":"The most call events of the operation an arm may record."},"agent":{"$ref":"#/$defs/label","description":"Counts only this agent's calls; without it every agent's count."}},"required":["operation","max"],
          "description":"perturb.dev/v3alpha1 only (ADR 0062). When the call cap stops an arm that already breaks it, the arm is Failed with exhausted instead of Aborted."},
         {"properties":{"kind":{"const":"count"},"role":{"$ref":"#/$defs/label","description":"A declared role that is not a seal."},"min":{"type":"integer","minimum":1,"maximum":64,"description":"At least this many facts of the role in total; not above max."},"max":{"type":"integer","minimum":0,"maximum":64,"description":"At most this many in total, or in each group of per."},"per":{"$ref":"#/$defs/slots"},"closed":{"$ref":"#/$defs/label","description":"A declared seal: until the arm reports it complete, a decision more facts could change is unknown."}},"required":["role"],
@@ -89,7 +96,7 @@
          "description":"perturb.dev/v3alpha1 only."},
         {"properties":{"kind":{"const":"permits"},"grant":{"$ref":"#/$defs/roles","description":"Roles whose facts each grant one permit."},"consume":{"$ref":"#/$defs/roles","description":"Roles whose facts each use one available permit."},"revoke":{"$ref":"#/$defs/roles","description":"Roles whose facts withdraw every available permit."},"scope":{"$ref":"#/$defs/slots","description":"Slots that must match between a permit and its use."},"closed":{"$ref":"#/$defs/label"}},"required":["grant","consume"],
          "description":"perturb.dev/v3alpha1 only. Each role is named once across grant, consume and revoke."},
-        {"properties":{"kind":{"const":"reconciled"},"role":{"$ref":"#/$defs/label","description":"A declared role that is not a seal."},"operation":{"$ref":"#/$defs/label","description":"A registered write."},"closed":{"$ref":"#/$defs/label","description":"A declared seal: until the arm reports it complete, a commit may still get its fact."}},"required":["role","operation"],
+        {"properties":{"kind":{"const":"reconciled"},"operation":{"$ref":"#/$defs/label","description":"A registered write."},"role":{"$ref":"#/$defs/label","description":"A declared role that is not a seal."},"closed":{"$ref":"#/$defs/label","description":"A declared seal: until the arm reports it complete, a commit may still get its fact."}},"required":["role","operation"],
          "description":"perturb.dev/v3alpha1 only (ADR 0063). Every fact of role names a call of operation that committed, and every commit of operation has a fact of role."}
       ]
     },
@@ -101,8 +108,12 @@
       "properties":{
         "role":{"$ref":"#/$defs/label"},
         "seal":{"const":true,"description":"The system of record reports this role, complete or not, when the history of the roles it closes ends. A seal has no slots."},
-        "subject":{"$ref":"#/$defs/range"},"revision":{"$ref":"#/$defs/range"},"actor":{"$ref":"#/$defs/range"},"unit":{"$ref":"#/$defs/range"},"source":{"$ref":"#/$defs/range"},
-        "value":{"type":"array","prefixItems":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"integer","minimum":0,"maximum":1000000}],"items":false,"minItems":2}
+        "subject":{"$ref":"#/$defs/range"},
+        "value":{"type":"array","prefixItems":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"integer","minimum":0,"maximum":1000000}],"items":false,"minItems":2},
+        "revision":{"$ref":"#/$defs/range"},
+        "actor":{"$ref":"#/$defs/range"},
+        "unit":{"$ref":"#/$defs/range"},
+        "source":{"$ref":"#/$defs/range"}
       },
       "if":{"required":["seal"]},"then":{"maxProperties":2}
     }

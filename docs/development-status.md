@@ -2010,9 +2010,31 @@ Evidence, on this workstation with SDK 10.0.405:
 - **Two packs.** With the fixed time, two packs of one build are identical. With `PathMap` alone, and the commit passed to a copy without `.git`, the copy's assembly still differed in its timestamp, MVID and symbol id, which follow the content of its symbols. With `ContinuousIntegrationBuild` a second checkout of the same commit (`git worktree`) packs `Perturb.1.20.0.nupkg` to `67de68b6…`, the same bytes as the first.
 - **The gate.** [`conformance/reproducible.py`](../conformance/reproducible.py), after the packs in `qualify.py`, adds a worktree of `HEAD`, copies the working tree's changes into it, packs `Perturb`, `Perturb.Cli` and `Perturb.Extensions.AI` there and requires the bytes in `dist` (11 s). Its negative control packs `Perturb` with `DeterministicTimestamp=false` and `ContinuousIntegrationBuild=false` and requires other bytes.
 
-Remaining for #41: the Python import and command `perturb_agents`, which waits for the owner's decision on the name, with the co-installation exit test that depends on it; signing, provenance attestation and Trusted Publishing, which the owner sets up and runs. Whether the three hosted systems pack the same bytes depends on their SDKs; the digests the CI prints show it.
+Remaining for #41: the Python import and command `perturb_agents`, which waits for the owner's decision on the name, with the co-installation exit test that depends on it; signing, provenance attestation and Trusted Publishing, which the owner sets up and runs.
 
-Next test: the digests that the hosted `checks` jobs print for the three `.nupkg` files on Windows, Linux and macOS.
+Hosted evidence, run 53007245467 of `5efa036`:
+- **Linux and macOS** packed the same bytes in their `checks` jobs: `6134d394…` for `Perturb.1.20.0.nupkg`, `c90d6963…` for `Perturb.Cli` and `b27ec6b0…` for `Perturb.Extensions.AI`.
+- **Windows** packed other bytes (`c239734c…`, `485731b9…`, `5732efcd…`), and its second checkout gave them again. The wheel (`ed92c9c2…`) and the npm tarball (`7e168195…`) are the same on Windows and Linux. A release is therefore packed on Linux, and its digests are compared with the Linux `checks` job's.
+- **macOS's second checkout** packed other bytes than its first: the three assemblies, `Perturb.Cli.deps.json` and the `Perturb.Extensions.AI` nuspec. Its temporary folder is a link (`/var` to `/private/var`), and git names a worktree by its real path, so the build likely found its sources outside the root it maps to `/_/`. A junction on Windows does not reproduce this, because Git for Windows keeps the linked path. The gate now builds in the real path. When packages differ, it prints a diff of each differing text entry and says whether each differing binary names the second checkout's folder.
+
+Next test, done: in run 53025859136 of `3871642`, macOS's second checkout packed the bytes of its first. Linux and macOS packed the same three packages again: `894c47cb…`, `beac3c3f…` and `1b2529f7…`.
+
+### Canonical evidence bytes (#95, slice 1)
+
+Merged from pull request #112 as `095b3c9` ([ADR 0080](adr/0080-canonical-evidence-bytes.md)).
+
+What it added:
+- The contract's section "Canonical evidence bytes" and schemas that list their `properties` in the canonical order.
+- Native writers in the three runtimes: `_encoding.py`, `CanonicalJson.cs` and the encoder in `model.ts`.
+- [`conformance/encoding.json`](../conformance/encoding.json), with the exact bytes each value must take.
+- A byte-for-byte comparison of the evidence prefix of the three command lines' `v3alpha1` records.
+- Mutation controls for each rule and runtime.
+
+A review of the hosted gate found that two older controls on the indented-or-compact finding writer survived. The early return for `v3alpha1` left that branch reachable by no test, and no valid v1 definition reaches it: v1 allows at most 16 faults and 32 checks, with 64-character labels. Tests now call the writer in each runtime with a deliberately oversized plan, and both controls are caught.
+
+Qualified by run 53031390125, dispatched on the branch at `c6bdbd6`: all 47 jobs and the host gathers passed on Windows and Linux.
+
+Remaining for #95: the invalid-input matrix per reader; schemas for stats, pool and comparison; Draft 2020-12 `prefixItems` and conditionals; the checks beyond JSON Schema; and the XML declaration difference between `Reports.cs` and `reporting.py`.
 
 ### Progress on the 2.0 issues
 Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, [#48](https://github.com/yoichiozaki/perturb/issues/48) in `ba7f9bb`, [#56](https://github.com/yoichiozaki/perturb/issues/56) in `768c022`, [#55](https://github.com/yoichiozaki/perturb/issues/55) in `fd438d7`, [#57](https://github.com/yoichiozaki/perturb/issues/57) in `057560e`, [#58](https://github.com/yoichiozaki/perturb/issues/58) in `66f485d`, [#59](https://github.com/yoichiozaki/perturb/issues/59) in `5d91009`, [#61](https://github.com/yoichiozaki/perturb/issues/61) in `3383737`, [#62](https://github.com/yoichiozaki/perturb/issues/62) in `ebe3815`, [#63](https://github.com/yoichiozaki/perturb/issues/63) in `a7bf7a3`, [#65](https://github.com/yoichiozaki/perturb/issues/65) in `f8b377e`, [#66](https://github.com/yoichiozaki/perturb/issues/66) in `caeb190`, [#67](https://github.com/yoichiozaki/perturb/issues/67) in `3eac927`, [#68](https://github.com/yoichiozaki/perturb/issues/68) in `a356814`, [#69](https://github.com/yoichiozaki/perturb/issues/69) in `98d0732`, [#71](https://github.com/yoichiozaki/perturb/issues/71) in `ce32160`, the delegated [#92](https://github.com/yoichiozaki/perturb/issues/92) in `dd36914` (pull request #99), the delegated [#64](https://github.com/yoichiozaki/perturb/issues/64) in `cf73ca3` (pull request #101) and the delegated [#60](https://github.com/yoichiozaki/perturb/issues/60) in `5385920` (pull request #98), the delegated [#70](https://github.com/yoichiozaki/perturb/issues/70) in `578f445` (pull request #100; its six C# mutation controls were caught by hand after the merge, and `Check.Arm` from #72 passes through the factory because nulls are not written).
@@ -2184,6 +2206,18 @@ Decision: `mutations-python` is four jobs, `mutations-python-1` to `-4` (`--shar
 
 Next test: a push run in which every `mutations-python` and `mutations-typescript` shard and every macOS group ends inside its limit.
 
+### Pull request runs cancelled, and flakes under load
+
+Found on 2026-12-31: every `pull_request` run of the gate on a `copilot/` branch was cancelled within one to five minutes of starting or rerunning, each with the annotation "The run was canceled by @yoichiozaki". Push runs on `main` were never cancelled. The cancellations do not come from a workflow: `ci.yml` cancels only an older run of the same pull request, the auto-merge workflow cancels nothing, and `scope.py` only reads the API. Three bursts followed the start of a Copilot cloud agent session (17:22, 18:27 and 19:35 UTC), but later ones came with no session running. The actor is not known.
+
+A run of the same workflow dispatched on the branch was not cancelled: `gh workflow run ci.yml --ref BRANCH -f macos=false` (`53030134702` and four more). The failed `qualified` of a cancelled pull request run on the same commit still blocks the merge, so a pull request whose dispatched run passed on its head is squash-merged as admin. #112 was the first, after run 53031390125.
+
+Two flakes reddened `main` under that load, and each now names or avoids its cause:
+- **TypeScript.** One TypeScript mutation baseline on Windows (run 52985777255) reported `# cancelled 1` after 77 s, so one test hung past `--test-timeout=60000`. The baseline's assertion printed only the last 4,000 bytes of the TAP report, which did not name the test. It now prints every `not ok` test with the lines that say why.
+- **C#.** `ParallelTests.ACallCancelledWhileItsAnswerWaitsLeavesTheAnswer` (run 53025859136, Windows `mutations-dotnet-1` baseline) yielded before cancelling a call that waits for the rest of its answer. When the yield passed the port's 100 ms quiet period, the answer started with that call alone and the trial ended as Infrastructure Error. A 150 ms pause in place of the yield reproduces it. The test now cancels at once, since `MemberAsync` returns only when the call waits.
+
+Next test: a push run on `main` in which both baselines pass, and the dispatched runs of the open pull requests.
+
 ## TypeScript engine
 
 Slice 1 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine) adds a third native engine in `typescript/` ([ADR 0038](adr/0038-typescript-engine.md)): the model, the engine and the record reader for `v1alpha1`, `v1` and `v3alpha1` without facts, profiles, failure domains or timed events. Slice 2 adds its command line, and slice 3a its facts. It has no runtime dependency, and a feature of a later slice is refused, never ignored.
@@ -2280,6 +2314,18 @@ CI of `00e71e1`: push run [52453801196](https://github.com/yoichiozaki/perturb/a
 The documentation site now publishes `typescript/README.md` as its TypeScript engine page, linked from the sidebar, and Get started gains a TypeScript route that packs the package and installs it offline. Hugo 0.173.1 builds 81 pages, and `site/check.py` verifies 79 pages, their links and anchors, the source paths and the search index. On the workstation the route's commands ran: the broken refund exited 1, the fixed one 0, and `compare` wrote its report.
 
 CI of `edd0046`: push run [52463987451](https://github.com/yoichiozaki/perturb/actions/runs/52463987451) passed every job (38) in 50 minutes, and Website run [52463987449](https://github.com/yoichiozaki/perturb/actions/runs/52463987449) published the TypeScript page.
+
+### TypeScript tool definitions (#89, part)
+
+Merged from pull request #110 as `43a3bf7` ([ADR 0077](adr/0077-typescript-tools.md)). The preview subpath `perturb-agents/tools` instruments a map of tool definitions through the native session. It accepts definitions whose `execute` is exposed and the tested LangChain `_call`, and it imports no SDK. It refuses what it cannot observe: an unregistered definition, a missing probe, an async generator or iterable result, and a constructed OpenAI Agents tool. The host instruments that tool's options before construction instead.
+
+Qualified by run 53031377943, dispatched on the branch at `e478515`: all jobs passed on Windows and Linux. The branch lacked only main's CI fixes and #112, which merged without a conflict; the push run of main checks the merge.
+
+Remaining for #89:
+- constructed OpenAI Agents tools;
+- detection of calls made outside the adapter;
+- shared cross-runtime vectors;
+- the scripted model, the Node.js host, the harness API and the TypeScript reference application.
 
 ## Resume here
 

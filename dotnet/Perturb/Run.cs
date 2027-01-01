@@ -163,10 +163,15 @@ public sealed partial record Run(string ApiVersion, string Name, string Target, 
 
     /// <summary>
     /// The record as run.json holds it: compact JSON with the fields in the order and the numbers in the form the Python
-    /// SDK writes, so that the three command lines write the same bytes (ADR 0046).
+    /// SDK writes, so that the three command lines write the same bytes (ADR 0046). An <see cref="Experiment.V3"/> record
+    /// is in the canonical encoding (ADR 0080).
     /// </summary>
-    public string ToJson() => PythonJson.Write(JsonSerializer.Serialize(this, Json.Contract<Run>()),
-        PythonJson.Layout.Compact, Order);
+    public string ToJson()
+    {
+        string json = JsonSerializer.Serialize(this, Json.Contract<Run>());
+        return ApiVersion == Experiment.V3 ? CanonicalJson.Write(json)
+            : PythonJson.Write(json, PythonJson.Layout.Compact, Order);
+    }
 
     private static readonly string[] RecordFields =
         ["apiVersion", "name", "target", "variant", "results", "design", "registered", "verdict", "assurance", "manifest"];

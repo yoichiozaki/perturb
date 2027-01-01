@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Self
 
+from ._encoding import canonical_object
+
 VERSION = "perturb.dev/v1"
 LEGACY = "perturb.dev/v1alpha1"
 # Opt-in evidence contract for 2.0: every injection and commit names the call
@@ -1109,7 +1111,7 @@ class Experiment:
             if not isinstance(self.script, RecordedScript):
                 raise ValueError("A script must be a RecordedScript")
             ordered["script"] = self.script.document()
-        return ordered
+        return canonical_object(ordered) if version == V3 else ordered
 
     def validate(
         self,

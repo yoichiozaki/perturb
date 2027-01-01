@@ -24,6 +24,7 @@ from typing import (
     overload,
 )
 
+from ._encoding import canonical_object
 from .model import (
     CLOCK_LIMIT,
     LEGACY,
@@ -396,6 +397,8 @@ class Run:
             if (assurance := self.assurance) is not None:
                 doc["assurance"] = dict(assurance)
             doc["manifest"] = dict(self.manifest)
+        if self.api_version == V3:
+            return canonical_object(doc)
         return doc
 
     @property
