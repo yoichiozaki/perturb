@@ -874,7 +874,8 @@ test("a call the later agent no longer makes is not lost", async () => {
   // The v1 checks judge the end state, which the broken in-flight agent keeps
   // without its status read; its findings on that read are unresolved.
   const end = load(join(ROOT, "experiments/attempts/inflight-v1.json"), (d) => {
-    d["apiVersion"] = "perturb.dev/v3alpha1";
+    d["apiVersion"] = "perturb.dev/v3";
+    d["sampling"] = "scripted";
   });
   const change = compareSearches(await search("fixed", 256, end, 1), await search("broken", 256, end, 1));
   assert.deepEqual([change.verdict, change.lost, change.new], ["passed", [], []]);
@@ -1088,7 +1089,8 @@ test("an exploration JUnit errs when the search cannot vouch", async () => {
  */
 function told(looks: number, retries: number, shaken = retries): Promise<Exploration> {
   const design = Experiment.parse({
-    apiVersion: "perturb.dev/v3alpha1",
+    apiVersion: "perturb.dev/v3",
+    sampling: "scripted",
     name: "told",
     target: "probe",
     hypothesis: "A failed tell is told again.",

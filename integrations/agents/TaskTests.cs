@@ -139,7 +139,8 @@ static class TaskTests
         }));
         var plan = Experiment.Create("tasks", "tasks", "A failed task stays failed.",
             [new Fault("issue_refund", kind)], [new Check("min", "done", 1)],
-            customFaults: A2AWireHandler.Faults.Keys.ToHashSet(), apiVersion: Experiment.V3);
+            customFaults: A2AWireHandler.Faults.Keys.ToHashSet(), apiVersion: Experiment.V3,
+            sampling: "scripted");
         var run = await new Runner(registry, A2AWireHandler.Faults).RunAsync(plan);
         return (run, seen);
     }
@@ -322,7 +323,8 @@ static class TaskTests
         }));
         var plan = Experiment.Create("tasks", "tasks", "An ended task stays as the fault left it.",
             [new Fault("issue_refund", kind)], [new Check("min", "done", 1)],
-            customFaults: A2AWireHandler.Faults.Keys.ToHashSet(), apiVersion: Experiment.V3);
+            customFaults: A2AWireHandler.Faults.Keys.ToHashSet(), apiVersion: Experiment.V3,
+            sampling: "scripted");
         var run = await new Runner(registry, A2AWireHandler.Faults).RunAsync(plan);
         return (run, seen);
     }

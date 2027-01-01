@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "approval-loss",
   "target": "approval",
   "hypothesis": "When only the first reservation's acknowledgement is lost, no money is spent twice: every debit was covered when it was posted, a request reserves once, and only the reservation tool debits the budget.",
@@ -17,5 +17,6 @@
     {"role":"credit","subject":[1,1]},
     {"role":"reservation","subject":[1,1],"value":[1,1000]},
     {"role":"ledger","seal":true}
-  ]
+  ],
+  "sampling": "scripted"
 }

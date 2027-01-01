@@ -2,7 +2,7 @@
  * Portable definitions. Validate both wire inputs and SDK-created plans.
  *
  * The TypeScript engine implements the language-neutral contract in
- * spec/contract.md for perturb.dev/v1 and perturb.dev/v3alpha1 definitions
+ * spec/contract.md for perturb.dev/v1 and perturb.dev/v3 definitions
  * (and reads perturb.dev/v1alpha1 records), facts, semantic profiles and
  * failure domains included. It refuses what it cannot verify with a clear
  * error, so every accepted definition and record is exact.
@@ -13,9 +13,26 @@ import { openSync, readSync, closeSync } from "node:fs";
 
 export const VERSION = "perturb.dev/v1";
 export const LEGACY = "perturb.dev/v1alpha1";
-/** Opt-in evidence contract for 2.0: every injection and commit names its call. */
-export const V3 = "perturb.dev/v3alpha1";
-export const SDK_VERSION = "1.20.0-preview";
+/**
+ * The evidence contract of 2.0 (ADR 0092): every injection and commit names
+ * its call, and every definition states its sampling.
+ */
+export const V3 = "perturb.dev/v3";
+/**
+ * @internal The preview of V3. perturb migrate reads its definitions; nothing
+ * else reads them, and nothing reads its records and searches.
+ */
+export const PREVIEW = "perturb.dev/v3alpha1";
+const PREVIEW_DEFINITION =
+  `${PREVIEW} was a preview of ${V3}: run perturb migrate on this definition to write it in ${V3}`;
+/** @internal What a reader says of a record or a search of the preview. */
+export const PREVIEW_EVIDENCE =
+  `${PREVIEW} evidence was a preview, and Perturb 1.20 was the last version to read it: ` +
+  "run its definition again after perturb migrate";
+const UNSAMPLED =
+  `A ${V3} definition states its sampling, scripted or independent: add it, or run ` +
+  "perturb migrate, which adds scripted";
+export const SDK_VERSION = "2.0.0-rc.1";
 export const DEADLINE_MS = 300000;
 /** The most virtual milliseconds an arm's clock reaches (ADR 0030). */
 export const CLOCK_LIMIT = 86_400_000;
@@ -27,10 +44,10 @@ export const LEGACY_BUILT_INS: ReadonlySet<string> = new Set([
   "replace",
 ]);
 /**
- * outage (v3alpha1 with domains, ADR 0030) takes down a declared domain rather
- * than acting on the calls of one operation. late (v3alpha1, ADR 0064) times a
+ * outage (v3 with domains, ADR 0030) takes down a declared domain rather
+ * than acting on the calls of one operation. late (v3, ADR 0064) times a
  * write out and completes its request after the agent moved on. redeliver
- * (v3alpha1, ADR 0066) delivers a write twice in a row.
+ * (v3, ADR 0066) delivers a write twice in a row.
  */
 export const BUILT_INS: ReadonlySet<string> = new Set([
   ...LEGACY_BUILT_INS,
@@ -66,9 +83,9 @@ export function phaseOfKind(kind: string, declared: ReadonlyMap<string, Phase>):
   if (kind === "response_loss") return "acknowledge";
   return declared.get(kind) ?? "admit";
 }
-/** The most operations a perturb.dev/v3alpha1 record registers (ADR 0052). */
+/** The most operations a perturb.dev/v3 record registers (ADR 0052). */
 export const MAX_OPERATIONS = 256;
-/** The most custom kinds a perturb.dev/v3alpha1 record registers (ADR 0052). */
+/** The most custom kinds a perturb.dev/v3 record registers (ADR 0052). */
 export const MAX_KINDS = 64;
 export type Sampling = "scripted" | "independent";
 export type Outcome =
@@ -114,7 +131,7 @@ function byKey<V>(a: readonly [string, V], b: readonly [string, V]): number {
 }
 
 /**
- * What the host registered for a perturb.dev/v3alpha1 run or search
+ * What the host registered for a perturb.dev/v3 run or search
  * (ADR 0052): the capability of each operation and the phase of each custom
  * kind. A record lists them in ordinal order; they are declarations, which
  * readers hold the design and the evidence to.
@@ -450,9 +467,9 @@ export function utf8(data: Uint8Array): string {
 }
 
 /**
- * The most a reader reads of a record: all of it for a perturb.dev/v3alpha1
+ * The most a reader reads of a record: all of it for a perturb.dev/v3
  * record or explore.json, V1_RECORD_LIMIT for a v1 or v1alpha1 record (#74).
- * A v3alpha1 search stops before a candidate would take its compact
+ * A v3 search stops before a candidate would take its compact
  * explore.json past it (#62).
  */
 export const RECORD_LIMIT = 128 * 1024 * 1024;
@@ -512,7 +529,7 @@ function opt(obj: JsonObject, key: string): string | null {
 
 export class Fault {
   /**
-   * late only (v3alpha1, ADR 0064): how many later calls of the arm the
+   * late only (v3, ADR 0064): how many later calls of the arm the
    * request waits for before it completes, unless ms times it instead.
    */
   readonly calls: number | null;
@@ -652,7 +669,7 @@ export class Fault {
 }
 
 /**
- * A failure domain of a v3alpha1 definition (ADR 0030): operations that an
+ * A failure domain of a v3 definition (ADR 0030): operations that an
  * outage takes down together, such as a payment service and its status check.
  */
 export class Domain {
@@ -703,8 +720,8 @@ export function apart(a: Fault, b: Fault, maxCalls: number): boolean {
 }
 
 /**
- * What a fact check reads (v3alpha1, ADR 0026); every field is absent from other checks. `arm` is the one exception: a
- * `min` or `max` check with `arm: "control"` judges only controls (v3alpha1, ADR 0053).
+ * What a fact check reads (v3, ADR 0026); every field is absent from other checks. `arm` is the one exception: a
+ * `min` or `max` check with `arm: "control"` judges only controls (v3, ADR 0053).
  */
 export interface FactCheckFields {
   /** count: the role whose facts it counts. */
@@ -726,7 +743,7 @@ export interface FactCheckFields {
    * its fault, neither breaks nor misses (ADR 0053). Null judges every arm.
    */
   readonly arm?: "control" | null;
-  /** calls: only this agent's calls (v3alpha1, #77); null counts every agent's. */
+  /** calls: only this agent's calls (v3, #77); null counts every agent's. */
   readonly agent?: string | null;
 }
 
@@ -755,8 +772,8 @@ export class Check {
     readonly name: string | null = null,
     readonly reference: string | null = null,
     /**
-     * A committed check (v3alpha1): the write whose commits the metric names. A calls check (v3alpha1, #77): the
-     * operation whose calls it bounds by max. A reconciled check (v3alpha1, #78): the write whose commits the facts
+     * A committed check (v3): the write whose commits the metric names. A calls check (v3, #77): the
+     * operation whose calls it bounds by max. A reconciled check (v3, #78): the write whose commits the facts
      * of role must match.
      */
     readonly operation: string | null = null,
@@ -947,7 +964,7 @@ function roles(value: unknown): string[] {
 }
 
 /**
- * A fact role a v3alpha1 definition allows (ADR 0026). A slot without a range
+ * A fact role a v3 definition allows (ADR 0026). A slot without a range
  * is 0. A seal has no slots: the system of record reports it, complete or not,
  * when the history of the roles it closes ends.
  */
@@ -1025,6 +1042,10 @@ function bindFacts(facts: readonly Declaration[], checks: readonly Check[]): voi
   });
 }
 
+/**
+ * The declared sampling, tolerance and confidence (ADR 0027), which V3 requires
+ * and earlier contracts refuse.
+ */
 function sampling(
   obj: JsonObject,
 ): [Sampling | null, number | null, number | null] {
@@ -1038,9 +1059,8 @@ function sampling(
     return [null, null, null];
   }
   const kind = get(obj, "sampling");
-  if (kind !== undefined && kind !== "scripted" && kind !== "independent") {
-    refuse("Use sampling scripted or independent");
-  }
+  if (kind === undefined) refuse(UNSAMPLED);
+  if (kind !== "scripted" && kind !== "independent") refuse("Use sampling scripted or independent");
   if (has(obj, "tolerance") && kind !== "independent") {
     refuse(
       "A tolerance needs independent sampling: scripted trials repeat one path " +
@@ -1050,9 +1070,7 @@ function sampling(
   if (has(obj, "confidence") && !has(obj, "tolerance")) {
     refuse("A confidence needs a tolerance");
   }
-  if (!has(obj, "tolerance")) {
-    return [kind === undefined ? null : (kind as Sampling), null, null];
-  }
+  if (!has(obj, "tolerance")) return [kind, null, null];
   return [
     "independent",
     integer(obj["tolerance"], 10, 9999),
@@ -1061,7 +1079,7 @@ function sampling(
 }
 
 /**
- * A semantic profile and one of its cases (v3alpha1, ADR 0028). The SDK's
+ * A semantic profile and one of its cases (v3, ADR 0028). The SDK's
  * evaluator for the profile decides the definition's attested checks over the
  * facts its host reports.
  */
@@ -1250,20 +1268,21 @@ export class Experiment {
     readonly deadlineMs = DEADLINE_MS,
     /** The evidence contract that runs record: VERSION (also for a legacy definition) or V3. */
     readonly apiVersion: string = VERSION,
+    /** Whether trials replay one script or sample the system (ADR 0027): V3 requires it, and VERSION has none. */
     readonly sampling: Sampling | null = null,
     readonly tolerance: number | null = null,
     readonly confidence: number | null = null,
-    /** The fact roles its host reports (v3alpha1, ADR 0026). */
+    /** The fact roles its host reports (v3, ADR 0026). */
     readonly facts: readonly Declaration[] = [],
     /**
-     * The failure domains its outages take down (v3alpha1, ADR 0030). A
+     * The failure domains its outages take down (v3, ADR 0030). A
      * definition that declares domains runs on a virtual clock and its records
      * keep the time of every event.
      */
     readonly domains: readonly Domain[] = [],
     /**
      * The semantic profile whose SDK evaluator decides the attested checks, and
-     * the case its one fault delivers (v3alpha1, ADR 0028).
+     * the case its one fault delivers (v3, ADR 0028).
      */
     readonly profile: ProfileCase | null = null,
     readonly script: RecordedScript | null = null,
@@ -1282,7 +1301,9 @@ export class Experiment {
 
   static parse(value: unknown, options: { custom?: ReadonlySet<string> } = {}): Experiment {
     const custom = options.custom ?? new Set<string>();
-    const legacy = isObject(value) && get(value, "apiVersion") === LEGACY;
+    const stated = isObject(value) ? get(value, "apiVersion") : undefined;
+    if (stated === PREVIEW) refuse(PREVIEW_DEFINITION);
+    const legacy = stated === LEGACY;
     const obj = fields(
       value,
       "apiVersion name target hypothesis trials seed faults checks",
@@ -1292,7 +1313,7 @@ export class Experiment {
     );
     const version = obj["apiVersion"];
     if (version !== VERSION && version !== LEGACY && version !== V3) {
-      refuse(`Use apiVersion ${VERSION}`);
+      refuse(`Use apiVersion ${V3} or ${VERSION}`);
     }
     if (version !== V3 && has(obj, "script")) refuse(`A recorded script needs apiVersion ${V3}`);
     const script = has(obj, "script") ? recordedScript(obj["script"]) : null;
@@ -1457,7 +1478,7 @@ export class Experiment {
   /**
    * Expanded form, in the definition's own contract unless version names
    * another. It refuses a design the legacy form cannot express, and any change
-   * into or out of v3alpha1, whose runs record different evidence.
+   * into or out of v3, whose runs record different evidence.
    */
   definition(version: string = this.apiVersion): JsonObject {
     if (version !== VERSION && version !== LEGACY && version !== V3) {
@@ -1504,7 +1525,7 @@ export class Experiment {
 
   /**
    * Bind the definition to a target, its operations and the host's
-   * registrations. A v3alpha1 definition whose rules could put two effects in
+   * registrations. A v3 definition whose rules could put two effects in
    * one later phase of one call is refused.
    */
   validate(
@@ -1734,7 +1755,7 @@ export function pythonJson(value: unknown, layout: Layout = "spaced", depth = 0)
 }
 
 /**
- * The members of each object of a perturb.dev/v3alpha1 document, in the order
+ * The members of each object of a perturb.dev/v3 document, in the order
  * the canonical form writes them (ADR 0080), each with the shape of its value
  * or of its array's items. "map" is an object whose keys are data. apiVersion
  * and the provenance manifest are not listed: they open and close a document.
@@ -1813,7 +1834,7 @@ const ROOTS = [
 ] as const;
 
 /**
- * @internal A perturb.dev/v3alpha1 document in its canonical form (ADR 0080):
+ * @internal A perturb.dev/v3 document in its canonical form (ADR 0080):
  * compact ASCII JSON whose objects follow SHAPES, whose maps and other objects
  * are in the UTF-16 order of their keys and whose numbers are ECMAScript's.
  */
@@ -1853,7 +1874,7 @@ function canonicalValue(value: unknown, shape: string): string {
 
 /**
  * @internal A document of version, or derived from one: canonical for
- * perturb.dev/v3alpha1, else as Python's json.dumps writes it.
+ * perturb.dev/v3, else as Python's json.dumps writes it.
  */
 export function evidenceJson(version: string, document: unknown, layout: Layout): string {
   return version === V3 ? canonicalJson(document) : pythonJson(document, layout);

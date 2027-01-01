@@ -27,6 +27,7 @@ import {
   type Session,
 } from "../src/index.js";
 import { wireModel } from "../src/fetch.js";
+import { migrate } from "../src/migration.js";
 import { wireTools } from "../src/tools.js";
 import {
   ANSWER,
@@ -1399,10 +1400,27 @@ describe("reproduce", () => {
     includes(failed.summary(), `broke: ${CHARGED} (expected at most 0, actual 1)`);
   });
 
+  test("runs a finding of the preview once it is migrated", async () => {
+    // Perturb 1.20 wrote a finding as perturb.dev/v3alpha1, with no sampling.
+    const [, document] = await lostReply();
+    document["apiVersion"] = "perturb.dev/v3alpha1";
+    delete document["sampling"];
+    const path = saved(document);
+    assert.equal(
+      await refused(() => shop().reproduce(path, "Charge order o-1")),
+      "perturb.dev/v3alpha1 was a preview of perturb.dev/v3: run perturb migrate on this definition to write it in " +
+        "perturb.dev/v3",
+    );
+    writeFileSync(path, migrate(readFileSync(path)).text());
+    assert.equal((await shop().reproduce(path, "Charge order o-1")).verdict, "violation");
+    (await shop({ retries: false }).reproduce(path, "Charge order o-1")).assertPassed();
+  });
+
   test("runs a v1 finding only as saved, its goal judged on the controls", async () => {
     // Before #72 a finding was perturb.dev/v1 and its goal the host's evaluator.
     const [, document] = await lostReply();
     document["apiVersion"] = "perturb.dev/v1";
+    delete document["sampling"];
     document.checks[1] = { kind: "evaluator", name: "goal.the-order-is-charged" };
     const path = saved(document);
     includes(
@@ -1497,6 +1515,7 @@ describe("reproduce", () => {
     harness.invariant(CHARGED, (env) => env.charges.length, { atMost: 1 });
     const definition = Experiment.parse({
       apiVersion: V3,
+      sampling: "scripted",
       name: "shop",
       target: "shop",
       hypothesis: "A charge held behind a lookup keeps its reply",

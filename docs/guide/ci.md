@@ -48,7 +48,7 @@ The results mirror the JUnit testcases that did not pass, so a violated check is
 
 ## Migrate definitions
 
-`perturb migrate PATH` rewrites a definition of an earlier contract, or a folder of them, in the current one, and prints each change that can alter its verdict ([ADR 0083](../adr/0083-migrate.md)). It reads `perturb.dev/v1alpha1`, `v1` and `v3alpha1` definitions and `perturb.dev/v2` plans of one case, which become profile definitions; it refuses records, which keep the contract they ran in. The written definition states every default, with `sampling` `scripted` where it had none, as the three command lines write it, byte for byte.
+`perturb migrate PATH` rewrites a definition of an earlier contract, or a folder of them, in `perturb.dev/v3`, and prints each change that can alter its verdict ([ADR 0083](../adr/0083-migrate.md)). It reads `perturb.dev/v1alpha1`, `v1` and `v3alpha1` definitions, `v3` ones that state no `sampling`, and `perturb.dev/v2` plans of one case, which become profile definitions; it refuses records, which keep the contract they ran in. `v3alpha1`, the preview of `v3`, runs nowhere since 2.0.0-rc.1, so migrate such a definition before you run it; `v1` definitions keep running. The written definition states every default, with `sampling` `scripted` where it had none, as the three command lines write it, byte for byte.
 
 ```text
 $ perturb migrate experiments/refund.json --check

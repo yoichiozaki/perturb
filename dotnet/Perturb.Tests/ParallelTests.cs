@@ -270,7 +270,7 @@ public sealed class ParallelTests
     private static Task<Run> Go(Func<Trial, Task<IReadOnlyDictionary<string, int>>> body)
     {
         var plan = Experiment.Parse("""
-            {"apiVersion": "perturb.dev/v3alpha1", "name": "member", "target": "member", "hypothesis": "h",
+            {"apiVersion": "perturb.dev/v3", "sampling": "scripted", "name": "member", "target": "member", "hypothesis": "h",
              "trials": 1, "seed": 0, "faults": [{"operation": "never", "kind": "fail"}],
              "checks": [{"kind": "max", "metric": "calls", "limit": 64}]}
             """);

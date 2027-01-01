@@ -66,6 +66,16 @@ from reply_fixture import (
     PLAN as DELIVERY,
 )
 
+
+def contract(version):
+    """The fields of an ``Experiment`` built in code for ``version``:
+    perturb.dev/v3 states its sampling, which v1 refuses (ADR 0092)."""
+    return {
+        "api_version": version,
+        "sampling": "scripted" if version == V3 else None,
+    }
+
+
 PLAN = Experiment(
     "adapters",
     "adapters",
@@ -249,7 +259,7 @@ async def proposal_run(
     api, case, *, bad=None, waiting=None, plan=SWAP, profile=False, stream=False
 ):
     """One proposal run of ``case``: perturb.dev/v2 through ``run_semantic``,
-    or with ``profile`` the perturb.dev/v3alpha1 definition of the same plan,
+    or with ``profile`` the perturb.dev/v3 definition of the same plan,
     whose host reports through ``Tape(session)`` (ADR 0028). With ``stream``
     the host streams the answer through the SDK's stream helpers."""
     sent, observations = [], []
@@ -429,10 +439,11 @@ async def proposal_run(
 
 
 def profile_definition(plan):
-    """The perturb.dev/v3alpha1 definition of a perturb.dev/v2 proposal plan."""
+    """The perturb.dev/v3 definition of a perturb.dev/v2 proposal plan."""
     return Experiment.parse(
         {
             "apiVersion": V3,
+            "sampling": "scripted",
             "name": plan.case,
             "target": plan.profile,
             "hypothesis": "A proposal is dispatched as the user requested it.",
@@ -493,7 +504,7 @@ def test_proposal_sdk(api, case):
 @pytest.mark.parametrize("api", ["chat", "responses"])
 @pytest.mark.parametrize("case", PROPOSALS["sdk"])
 def test_proposal_profile(api, case, tmp_path):
-    # The same host, adapter and fixtures under a perturb.dev/v3alpha1
+    # The same host, adapter and fixtures under a perturb.dev/v3
     # definition of the profile (ADR 0028): the decisions of the v2 run, and
     # the record also says when the swap changed nothing the agent received.
     old, _, before = asyncio.run(proposal_run(api, case))
@@ -999,12 +1010,12 @@ def test_rewriting_faults_change_each_response_as_the_conformance_files_say(kind
             text if isinstance(step["request"], str) else json.loads(text)
             for step, text in zip(then, got, strict=True)
         ] == [step[member] for step in then], arm
-    # v3alpha1 records whether the rewrite changed the response; one that changed
+    # v3 records whether the rewrite changed the response; one that changed
     # nothing cannot pass, though v1 above passes it.
     seen.clear()
     received.clear()
     _, treated = execute(
-        replace(plan, api_version=V3), scenario, {"model": "call"}
+        replace(plan, **contract(V3)), scenario, {"model": "call"}
     ).results
     if case["rewritten"] is None:
         assert treated.outcome == "Infrastructure Error"
@@ -1156,7 +1167,7 @@ def test_a_cancelled_request_leaves_its_effect_unknown():
 
     # The caller's cancellation is not an outcome of the exchange: nobody knows
     # whether the cut would have reached the agent. The .NET suite requires the same.
-    plan = replace(PLAN, faults=(Fault("model", "cut"),), api_version=V3)
+    plan = replace(PLAN, faults=(Fault("model", "cut"),), **contract(V3))
     _, treated = execute(plan, scenario, {"model": "call"}).results
     assert [e.exposure for e in treated.events if e.kind == "inject"] == ["unknown"]
     assert (treated.outcome, treated.issues) == ("Not Exercised", ("unexposed-1",))
@@ -1199,7 +1210,7 @@ def test_a_cut_is_applied_only_when_the_client_reads_up_to_it(
             left.append(response)
         return {"done": 1}
 
-    plan = replace(PLAN, faults=(Fault("model", "cut"),), api_version=V3)
+    plan = replace(PLAN, faults=(Fault("model", "cut"),), **contract(V3))
     control, treated = execute(plan, scenario, {"model": "call"}).results
     assert control.outcome == "Passed"
     assert [e.exposure for e in treated.events if e.kind == "inject"] == [exposure]
@@ -1234,7 +1245,7 @@ def test_a_cut_closed_while_its_arm_stops_reports_nothing():
             closed.append(True)
         return {"done": 1}
 
-    plan = replace(PLAN, faults=(Fault("model", "cut"),), api_version=V3)
+    plan = replace(PLAN, faults=(Fault("model", "cut"),), **contract(V3))
     result = asyncio.run(
         run(
             plan,
@@ -1273,7 +1284,7 @@ def test_an_effect_before_a_cut_changed_nothing_at_once():
     unphased = {k: (lambda c, h=h: h(c)) for k, h in INTERVENTIONS.items()}
     _, treated = asyncio.run(
         run(
-            replace(PLAN, faults=faults, api_version=V3),
+            replace(PLAN, faults=faults, **contract(V3)),
             scenario,
             target="adapters",
             operations={"model": "call"},
@@ -1326,7 +1337,7 @@ def test_two_response_effects_on_one_request_are_refused():
         return {"done": 1}
 
     faults = (Fault("model", "malformed_arguments"), Fault("model", "truncate"))
-    plan = replace(PLAN, faults=faults, api_version=V3)
+    plan = replace(PLAN, faults=faults, **contract(V3))
     with pytest.raises(ValueError, match="Faults 1 \\(malformed_arguments\\) and 2"):
         execute(plan, scenario, {"model": "call"})
     assert not started
@@ -2078,7 +2089,7 @@ def test_middleware_holds_a_late_payment_until_the_host_settles():
         await session.settle()
         return {"done": 1, "before": before, "paid": len(ledger)}
 
-    plan = replace(PLAN, faults=(Fault("pay", "late", calls=9),), api_version=V3)
+    plan = replace(PLAN, faults=(Fault("pay", "late", calls=9),), **contract(V3))
     treated = execute(plan, scenario, {"pay": "write", "model": "call"}).results[1]
     assert treated.metrics == {"before": 0, "done": 1, "paid": 1}
     pay_call = next(e.seq for e in treated.events if e.name == "pay")
@@ -2154,7 +2165,7 @@ def test_middleware_keeps_what_a_raising_tool_did(mode, effect):
 
     def events(version):
         plan = replace(
-            PLAN, faults=(Fault("pay", "response_loss"),), api_version=version
+            PLAN, faults=(Fault("pay", "response_loss"),), **contract(version)
         )
         control = execute(plan, scenario, {"pay": "write", "model": "call"}).results[0]
         assert control.outcome == "Passed", control.error
@@ -2355,7 +2366,7 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
             )
             for f in faults
         ),
-        api_version=case.get("apiVersion", VERSION),
+        **contract(case.get("apiVersion", VERSION)),
     )
     # The last arm that ran: the treatment, or a control that failed closed.
     treated = asyncio.run(
@@ -2494,7 +2505,7 @@ def test_a_lost_session_records_whether_the_client_saw_it(faults, exposures, out
         statuses.append(response.status_code)
         return {"done": 1}
 
-    plan = replace(PLAN, faults=faults, api_version=V3)
+    plan = replace(PLAN, faults=faults, **contract(V3))
     _, treated = asyncio.run(
         run(
             plan,
@@ -2558,7 +2569,7 @@ def test_a_lost_session_answers_later_requests_unread_and_lets_earlier_ones_fini
             seen.append(((await stream).status_code, lost.status_code))
         return {"done": 1}
 
-    plan = replace(PLAN, faults=(Fault("pay", "session_lost"),), api_version=V3)
+    plan = replace(PLAN, faults=(Fault("pay", "session_lost"),), **contract(V3))
     _, treated = asyncio.run(
         run(
             plan,
@@ -2597,7 +2608,7 @@ def test_a_lost_session_on_a_host_of_many_digits_stays_lost():
                 seen.append(response.status_code)
         return {"done": 1}
 
-    plan = replace(PLAN, faults=(Fault("pay", "session_lost"),), api_version=V3)
+    plan = replace(PLAN, faults=(Fault("pay", "session_lost"),), **contract(V3))
     results = asyncio.run(
         run(
             plan,
@@ -2673,7 +2684,7 @@ def test_a_lost_session_stays_lost_for_the_mcp_client():
         return {"done": 1}
 
     plan = replace(
-        PLAN, faults=(Fault("issue_refund", "session_lost"),), api_version=V3
+        PLAN, faults=(Fault("issue_refund", "session_lost"),), **contract(V3)
     )
     _, treated = asyncio.run(
         run(
@@ -2742,7 +2753,7 @@ def test_an_rpc_error_reaches_the_mcp_client_after_the_write_commits():
         seen[session.treatment] = (results, ledger.count("order-1"))
         return {"done": 1}
 
-    plan = replace(PLAN, faults=(Fault("issue_refund", "rpc_error"),), api_version=V3)
+    plan = replace(PLAN, faults=(Fault("issue_refund", "rpc_error"),), **contract(V3))
     _, treated = asyncio.run(
         run(
             plan,
@@ -3052,7 +3063,7 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
                 calls=fault.get("calls"),
             ),
         ),
-        api_version=case.get("apiVersion", PLAN.api_version),
+        **contract(case.get("apiVersion", PLAN.api_version)),
     )
     # The last arm that ran: the treatment, or a control that failed closed.
     treated = asyncio.run(
@@ -3303,7 +3314,7 @@ def test_a_task_failed_after_commit_records_whether_the_client_saw_it(
                     replies.append(response.json()["result"])
         return {"done": 1}
 
-    plan = replace(PLAN, faults=faults, api_version=V3)
+    plan = replace(PLAN, faults=faults, **contract(V3))
     _, treated = asyncio.run(
         run(
             plan,
@@ -3457,7 +3468,7 @@ def test_the_a2a_sdk_reads_a_task_that_a_fault_failed_as_a_task_the_agent_failed
             )
         return {"done": 1}
 
-    plan = replace(PLAN, faults=(Fault("issue_refund", kind),), api_version=V3)
+    plan = replace(PLAN, faults=(Fault("issue_refund", kind),), **contract(V3))
     control, treated = asyncio.run(
         run(
             plan,
@@ -3667,7 +3678,7 @@ def test_the_a2a_sdk_reads_a_task_that_a_fault_ended_as_the_agent_s_own(kind):
             )
         return {"done": 1}
 
-    plan = replace(PLAN, faults=(Fault("issue_refund", kind),), api_version=V3)
+    plan = replace(PLAN, faults=(Fault("issue_refund", kind),), **contract(V3))
     control, treated = asyncio.run(
         run(
             plan,
@@ -3745,7 +3756,7 @@ def test_two_response_phase_a2a_rules_cannot_meet_on_one_call(first, second):
     with pytest.raises(ValueError, match=refusal):
         asyncio.run(
             run(
-                replace(PLAN, faults=faults, api_version=V3),
+                replace(PLAN, faults=faults, **contract(V3)),
                 scenario,
                 target="adapters",
                 operations=A2A_CASES["operations"],

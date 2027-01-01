@@ -4,6 +4,7 @@ import asyncio
 from contextvars import ContextVar
 
 import pytest
+from contract import under
 from perturb import (
     Experiment,
     Exposure,
@@ -55,16 +56,18 @@ class Garbler:
 
 def _plan(faults, *, version=V3, trials=1):
     return Experiment.parse(
-        {
-            "apiVersion": version,
-            "name": "port",
-            "target": "port",
-            "hypothesis": "The agent notices a garbled answer.",
-            "trials": trials,
-            "seed": 0,
-            "faults": faults,
-            "checks": [{"kind": "max", "metric": "garbled", "limit": 0}],
-        },
+        under(
+            version,
+            {
+                "name": "port",
+                "target": "port",
+                "hypothesis": "The agent notices a garbled answer.",
+                "trials": trials,
+                "seed": 0,
+                "faults": faults,
+                "checks": [{"kind": "max", "metric": "garbled", "limit": 0}],
+            },
+        ),
         custom=frozenset(GARBLE),
     )
 

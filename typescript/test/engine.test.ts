@@ -20,7 +20,7 @@ import {
   run,
   type Session,
 } from "../src/index.js";
-import { accepted } from "./support.js";
+import { accepted, under } from "./support.js";
 
 function definition(overrides: { [key: string]: unknown } = {}): { [key: string]: unknown } {
   return {
@@ -102,7 +102,7 @@ test("a definition built in code runs in its parsed form", async () => {
       tolerance,
     );
   for (const [built, version, confidence] of [
-    [build("perturb.dev/v3alpha1", "independent", 500), "perturb.dev/v3alpha1", 9500],
+    [build("perturb.dev/v3", "independent", 500), "perturb.dev/v3", 9500],
     [build("perturb.dev/v1alpha1", null, null), "perturb.dev/v1", null],
   ] as const) {
     const result = await run(built, scenario, { target: "probe", operations });
@@ -136,17 +136,18 @@ test("a resilient scenario passes and its record reads back", async () => {
 });
 
 test("a reader takes a record up to its version's limit", async () => {
-  // A v1 record may take 96 MiB and a v3alpha1 record 128 MiB, whose densest
+  // A v1 record may take 96 MiB and a v3 record 128 MiB, whose densest
   // form has more values per event (#74). Each is read at its limit and refused
-  // one byte over; the v3alpha1 record is read past 96 MiB. Spaces after a
+  // one byte over; the v3 record is read past 96 MiB. Spaces after a
   // record leave its JSON value unchanged.
   const directory = mkdtempSync(join(tmpdir(), "perturb-"));
   try {
     for (const [apiVersion, mebibytes, refused] of [
-      ["perturb.dev/v1", 96, "Record too large: only a perturb.dev/v3alpha1 record may exceed 96 MiB"],
-      ["perturb.dev/v3alpha1", 128, "Record too large"],
+      ["perturb.dev/v1", 96, "Record too large: only a perturb.dev/v3 record may exceed 96 MiB"],
+      ["perturb.dev/v3", 128, "Record too large"],
     ] as const) {
-      const result = await run(plan({ apiVersion }), resilient, { target: "probe", operations });
+      const probe = Experiment.parse(under(apiVersion, definition()));
+      const result = await run(probe, resilient, { target: "probe", operations });
       const record = new TextEncoder().encode(JSON.stringify(result.document()));
       const limit = mebibytes * 1024 * 1024;
       const padded = new Uint8Array(limit + 1).fill(0x20);
@@ -254,7 +255,7 @@ test("cancelling the run stops the arm and rejects with the reason", async () =>
   assert.equal(signal?.aborted, true);
 });
 
-test("a write must return a Receipt, and Receipt.unknown needs v3alpha1", async () => {
+test("a write must return a Receipt, and Receipt.unknown needs v3", async () => {
   const definition = {
     faults: [{ operation: "post", kind: "fail" }],
     checks: [{ kind: "max", metric: "posted", limit: 1 }],
@@ -283,7 +284,8 @@ test("a write must return a Receipt, and Receipt.unknown needs v3alpha1", async 
 test("custom effects declare their phase and a handler must continue or fail", async () => {
   assert.throws(() => phased("acknowledge", async () => "fail"), ValidationError);
   const throttled = definition({
-    apiVersion: "perturb.dev/v3alpha1",
+    apiVersion: "perturb.dev/v3",
+    sampling: "scripted",
     faults: [{ operation: "lookup", kind: "throttle" }],
   });
   assert.throws(() => Experiment.parse(throttled), /Unknown fault kind/);
@@ -320,7 +322,8 @@ test("the definition is validated against its target and operations", async () =
   assert.throws(
     () =>
       plan({
-        apiVersion: "perturb.dev/v3alpha1",
+        apiVersion: "perturb.dev/v3",
+        sampling: "scripted",
         faults: [replace],
         checks: [{ kind: "committed", operation: "lookup", metric: "done" }],
       }),
@@ -360,7 +363,7 @@ test("strict JSON refuses what Python's reader refuses", () => {
 
 test("a record whose assurance names a huge integer is refused, like a changed one", async () => {
   const result = await run(
-    plan({ apiVersion: "perturb.dev/v3alpha1", trials: 2, sampling: "independent" }),
+    plan({ apiVersion: "perturb.dev/v3", trials: 2, sampling: "independent" }),
     resilient,
     { target: "probe", operations },
   );

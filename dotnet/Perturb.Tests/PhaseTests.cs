@@ -3,7 +3,7 @@ using Xunit;
 
 namespace Perturb.Tests;
 
-/// <summary>perturb.dev/v3alpha1: two effects never act in one later phase of one call.</summary>
+/// <summary>perturb.dev/v3: two effects never act in one later phase of one call.</summary>
 public sealed class PhaseTests
 {
     private sealed class Lambda(Func<Trial, CancellationToken, Task<IReadOnlyDictionary<string, int>>> body) : IScenario
@@ -42,9 +42,8 @@ public sealed class PhaseTests
         return (new Runner(registry, Handlers()), started);
     }
 
-    private static Experiment Plan(JsonNode faults, string version = Experiment.V3) => Experiment.Parse(new JsonObject
+    private static Experiment Plan(JsonNode faults, string version = Experiment.V3) => Experiment.Parse(Contracts.Under(version, new JsonObject
     {
-        ["apiVersion"] = version,
         ["name"] = "phases",
         ["target"] = "phases",
         ["hypothesis"] = "Every rule's effect reaches the agent.",
@@ -53,7 +52,7 @@ public sealed class PhaseTests
         ["max_calls"] = Vectors["max_calls"]!.GetValue<int>(),
         ["faults"] = faults.DeepClone(),
         ["checks"] = new JsonArray(new JsonObject { ["kind"] = "max", ["metric"] = "done", ["limit"] = 1 }),
-    }.ToJsonString(), Handlers().Keys.ToHashSet(StringComparer.Ordinal));
+    }.ToJsonString()), Handlers().Keys.ToHashSet(StringComparer.Ordinal));
 
     private static string Message(JsonNode c)
     {

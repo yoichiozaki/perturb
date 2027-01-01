@@ -8,6 +8,7 @@ from perturb import Fault, FaultContext, HarnessError, Injected, Port, Tool, att
 from perturb.adapters.tools import wire_tools
 from perturb.exploration import VariedCall
 from perturb.harness import Search, slug
+from perturb.migration import migrate
 from perturb.model import V3, Experiment
 
 CHARGED = "A customer is charged at most once"
@@ -888,6 +889,7 @@ def test_a_v1_finding_reproduces_only_as_saved(tmp_path):
     # drift unless it is judged as saved, by the goal's evaluator.
     _, document = _lost_reply(tmp_path)
     document["apiVersion"] = "perturb.dev/v1"
+    del document["sampling"]
     document["checks"][1] = {"kind": "evaluator", "name": "goal.the-order-is-charged"}
     path = _saved(tmp_path, document, "v1.json")
     assert (
@@ -908,6 +910,23 @@ def test_a_v1_finding_reproduces_only_as_saved(tmp_path):
     asyncio.run(
         fixed.reproduce(uncharged, "Charge order o-1", historical=True)
     ).assert_passed()
+
+
+def test_a_finding_of_the_preview_reproduces_once_migrated(tmp_path):
+    # Perturb 1.20 wrote a finding as perturb.dev/v3alpha1, with no sampling.
+    _, document = _lost_reply(tmp_path)
+    document["apiVersion"] = "perturb.dev/v3alpha1"
+    del document["sampling"]
+    path = _saved(tmp_path, document, "preview.json")
+    assert _refused(shop().reproduce(path, "Charge order o-1")) == (
+        "perturb.dev/v3alpha1 was a preview of perturb.dev/v3: run perturb migrate "
+        "on this definition to write it in perturb.dev/v3"
+    )
+    path.write_bytes(migrate(path.read_bytes()).text().encode())
+    result = asyncio.run(shop().reproduce(path, "Charge order o-1"))
+    assert result.verdict == "violation"
+    fixed = shop(retries=False)
+    asyncio.run(fixed.reproduce(path, "Charge order o-1")).assert_passed()
 
 
 def test_a_finding_file_is_read_as_a_definition(tmp_path):
@@ -1214,7 +1233,8 @@ def test_a_deferred_write_that_loses_its_reply_is_named_in_the_steps():
     harness.invariant(CHARGED, lambda env: len(env.charges), at_most=1)
     definition = Experiment.parse(
         {
-            "apiVersion": "perturb.dev/v3alpha1",
+            "apiVersion": "perturb.dev/v3",
+            "sampling": "scripted",
             "name": "shop",
             "target": "shop",
             "hypothesis": "A charge held behind a lookup keeps its reply",

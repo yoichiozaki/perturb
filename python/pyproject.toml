@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "perturb-agents"
-version = "1.20.0"
+version = "2.0.0rc1"
 description = "Chaos engineering for AI agents: inject failures, observe behavior, verify resilience"
 readme = "README.md"
 requires-python = ">=3.11"

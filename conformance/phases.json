@@ -1,5 +1,5 @@
 {
-  "description": "perturb.dev/v3alpha1 phase conflicts. Each case's faults run on a definition with max_calls 4 against the operations below; the custom kinds act in the phases below (replace is the built-in dispatch effect, response_loss the only acknowledge effect, every other kind admit). refused names the first pair of rules that could act in one later phase of one call; null means both runtimes accept the definition. The same faults under perturb.dev/v1 are always accepted.",
+  "description": "perturb.dev/v3 phase conflicts. Each case's faults run on a definition with max_calls 4 against the operations below; the custom kinds act in the phases below (replace is the built-in dispatch effect, response_loss the only acknowledge effect, every other kind admit). refused names the first pair of rules that could act in one later phase of one call; null means both runtimes accept the definition. The same faults under perturb.dev/v1 are always accepted.",
   "operations": {
     "model": "call",
     "planner": "call",

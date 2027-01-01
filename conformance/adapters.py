@@ -351,7 +351,7 @@ def distilled_trials(python, native, output):
 def adapter_tests(tests, output):
     """The .NET proposal tests replay Python's records. Replay theirs here.
 
-    The tests also run each case under a perturb.dev/v3alpha1 definition of the
+    The tests also run each case under a perturb.dev/v3 definition of the
     profile (ADR 0028). Those records must be identical across the SDKs and
     valid, and each CLI must replay the other SDK's record line for line.
     """
@@ -410,7 +410,7 @@ def adapter_tests(tests, output):
             fixture["profile"],
             api,
             len(fixture["sdk"]),
-            "identical SDK records in perturb.dev/v2 and perturb.dev/v3alpha1",
+            "identical SDK records in perturb.dev/v2 and perturb.dev/v3",
         )
 
 
@@ -812,8 +812,8 @@ def agents(with_tests=True, typed=True, shard=None):
     after its client stopped waiting, with its control late-refund-control.json,
     where it never does. The two Agent
     Framework function-tool hosts also run the
-    malformed-call fault in perturb.dev/v3alpha1 and aimed at the final answer, which
-    has no tool call to break: v1 passes that fault, and v3alpha1 must show that it
+    malformed-call fault in perturb.dev/v3 and aimed at the final answer, which
+    has no tool call to break: v1 passes that fault, and v3 must show that it
     changed nothing. They and the two wire hosts must refuse two effects in one phase
     of one call before any arm runs.
 
@@ -1685,7 +1685,7 @@ REACTIONS = {
     "langgraph/python": "dropped",
     "langgraph/typescript": "dropped",
 }
-# The exit codes of the malformed-call fault in perturb.dev/v3alpha1, aimed at the
+# The exit codes of the malformed-call fault in perturb.dev/v3, aimed at the
 # refund call and at the final answer, and of the latter in v1, on the two Agent
 # Framework function-tool hosts in both variants.
 EXPOSURE = {"malformed-call-v3": 0, "malformed-text": 3, "malformed-text-v1": 0}
@@ -2029,7 +2029,7 @@ def timings(seconds, wall, workers):
 def phases(commands):
     """Two effects in one phase of one call are refused before any arm runs.
 
-    In perturb.dev/v3alpha1 the hosts refuse cut and truncate on one model call,
+    In perturb.dev/v3 the hosts refuse cut and truncate on one model call,
     and session_lost before replace on one MCP status read, for a run and an
     exploration: exit 2, both rules named, nothing written. v1 runs the same model
     faults, both act on the first model call and the last one wins; replace before
@@ -2093,12 +2093,12 @@ def phases(commands):
 
 
 def exposed(records):
-    """A fault that changed nothing cannot pass in perturb.dev/v3alpha1.
+    """A fault that changed nothing cannot pass in perturb.dev/v3.
 
-    Aimed at the refund call, malformed_arguments acts, and the v3alpha1 record is
+    Aimed at the refund call, malformed_arguments acts, and the v3 record is
     the v1 one with each injection's call, stop and exposure added. Aimed at the
     final answer, which calls no tool, it changes nothing: v1 passes every
-    treatment, and v3alpha1 records the injection as ineffective and the treatment
+    treatment, and v3 records the injection as ineffective and the treatment
     as Not Exercised. Each record is the same on both hosts and model APIs.
     """
     for experiment in EXPOSURE:
@@ -2140,7 +2140,7 @@ def exposed(records):
         assert set(before) == {"Passed"}, (variant, before)
     print(
         "agents malformed_arguments aimed at the final answer:",
-        "v1 passed, v3alpha1 not exercised (ineffective) on",
+        "v1 passed, v3 not exercised (ineffective) on",
         len(EXPOSED),
         "hosts and both APIs",
     )

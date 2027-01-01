@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "reconcile-through-outage",
   "target": "reconcile",
   "hypothesis": "When a refund's reply is lost and payments go down with their status check for thirty seconds, the refund posts once.",
@@ -14,5 +14,6 @@
     {"kind":"min","metric":"refunds","limit":1},
     {"kind":"max","metric":"refunds","limit":1},
     {"kind":"require","event":"notified"}
-  ]
+  ],
+  "sampling": "scripted"
 }

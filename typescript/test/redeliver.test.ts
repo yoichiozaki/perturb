@@ -31,7 +31,7 @@ import { carried, carrying } from "../src/engine.js";
 import type { Capability } from "../src/model.js";
 import { readExplorationDocument } from "../src/reader.js";
 import { kinds } from "../src/targets.js";
-import { ROOT } from "./support.js";
+import { ROOT, under } from "./support.js";
 
 type Json = { [key: string]: unknown };
 type Node = Record<string | number, unknown>;
@@ -332,8 +332,8 @@ describe("explore-same-site.json", () => {
       const searched = await search(c["search"] as string);
       const document = edit(plain(searched.document()), c["edits"] as Json[]);
       let found: Exploration;
-      // Only a v3alpha1 exploration can be read back and verified.
-      if (document["apiVersion"] === "perturb.dev/v3alpha1") {
+      // Only a v3 exploration can be read back and verified.
+      if (document["apiVersion"] === "perturb.dev/v3") {
         try {
           found = readExplorationDocument(plain(document));
         } catch (error) {
@@ -436,12 +436,12 @@ describe("same-site placement", () => {
       { custom },
     );
     const searchAt = (version: string): Promise<Exploration> =>
-      explore(Experiment.parse({ ...plan.definition(), apiVersion: version }, { custom }), noting, {
+      explore(Experiment.parse(under(version, plan.definition()), { custom }), noting, {
         target: "pay",
         operations: { pay: "write" },
         interventions: { rewrite: phased("response", rewrite) },
       });
-    const found = await searchAt("perturb.dev/v3alpha1");
+    const found = await searchAt("perturb.dev/v3");
     assert.ok(found.boundary !== null);
     assert.deepEqual(
       found.boundary.calls.filter((c) => c.phase !== null).map((c) => [c.after, c.phase]),

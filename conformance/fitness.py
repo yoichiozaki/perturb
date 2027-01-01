@@ -1,6 +1,7 @@
 """Check layer boundaries and source-level public declarations against a reviewed baseline."""
 
 import ast
+import hashlib
 import json
 import re
 import subprocess
@@ -984,7 +985,8 @@ def check_target_lists():
 
 def declared_versions() -> dict[str, str | None]:
     """Each place that states the release (#67): the three SDK constants, the
-    three package files and the newest released heading of the change log."""
+    three package files, the two samples, the install lines of the two
+    quickstarts and the newest released heading of the change log."""
 
     def found(path: str, pattern: str) -> str | None:
         match = re.search(pattern, (ROOT / path).read_text(encoding="utf-8"), re.M)
@@ -1012,24 +1014,38 @@ def declared_versions() -> dict[str, str | None]:
         ],
         "typescript/package-lock.json": lock["version"],
         "typescript/package-lock.json packages": lock["packages"][""]["version"],
+        **{
+            path: found(path, r"<PerturbVersion [^>]*>([^<]*)</PerturbVersion>")
+            for path in (
+                "samples/dotnet/Inventory.csproj",
+                "samples/first-agent/FirstAgent.csproj",
+            )
+        },
+        **{
+            path: found(path, r"^dotnet tool install Perturb\.Cli --version (\S+) ")
+            for path in ("README.md", "site/content/docs/_index.md")
+        },
         "CHANGELOG.md": found("CHANGELOG.md", r"^## ([0-9][^ ]*) "),
     }
 
 
+def pep440(release: str) -> str:
+    """A release as Python states it: PEP 440 writes 2.0.0-rc.1 as 2.0.0rc1."""
+    return release.replace("-rc.", "rc")
+
+
 def versions(declared: dict[str, str | None]) -> list[str]:
-    """Every runtime states one release, the newest heading of the change log;
-    TypeScript marks it -preview until its package is supported (#67)."""
+    """Every runtime states one release, the newest heading of the change log, in
+    SemVer's form, and Python in PEP 440's (#67, ADR 0092)."""
     release = declared.get("CHANGELOG.md")
-    if release is None or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", release):
+    form = r"[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?"
+    if release is None or not re.fullmatch(form, release):
         return [f"CHANGELOG.md has no released heading: {release!r}"]
     return [
         f"{place} states {stated!r}, not {expected!r}"
         for place, stated in declared.items()
         if stated
-        != (
-            expected := release
-            + ("-preview" if place.startswith("typescript/") else "")
-        )
+        != (expected := pep440(release) if place.startswith("python/") else release)
     ]
 
 
@@ -1037,18 +1053,63 @@ def check_versions():
     declared = declared_versions()
     problems = versions(declared)
     assert not problems, problems
-    # Negative controls: one constant raised alone, TypeScript without its
-    # suffix, and a change log without a released heading are each reported.
+    # Negative controls: one constant raised alone, a Python constant in SemVer's
+    # form, the earlier TypeScript suffix, and a change log without a released
+    # heading are each reported.
     release = declared["CHANGELOG.md"]
     assert versions({**declared, "dotnet/Perturb/Experiment.cs": "9.9.9"}) == [
         f"dotnet/Perturb/Experiment.cs states '9.9.9', not {release!r}"
     ]
-    assert versions({**declared, "typescript/package.json": release}) == [
-        f"typescript/package.json states {release!r}, not '{release}-preview'"
+    candidate = {place: "9.0.0-rc.2" for place in declared}
+    assert versions(candidate) == [
+        f"{place} states '9.0.0-rc.2', not '9.0.0rc2'"
+        for place in declared
+        if place.startswith("python/")
+    ]
+    assert versions({**declared, "typescript/package.json": f"{release}-preview"}) == [
+        f"typescript/package.json states '{release}-preview', not {release!r}"
     ]
     assert versions({**declared, "CHANGELOG.md": None}) == [
         "CHANGELOG.md has no released heading: None"
     ]
+
+
+def corpus_drift(listed: dict[str, str], files: dict[str, str]) -> list[str]:
+    """A frozen corpus keeps every file and its bytes: a later reader must accept
+    what an earlier release wrote, so a change here hides a change there
+    (ADR 0092)."""
+    return [
+        *(f"{name} is gone" for name in sorted(listed.keys() - files.keys())),
+        *(f"{name} is not listed" for name in sorted(files.keys() - listed.keys())),
+        *(
+            f"{name} changed"
+            for name in sorted(listed.keys() & files.keys())
+            if listed[name] != files[name]
+        ),
+    ]
+
+
+def check_corpus():
+    corpus = ROOT / "conformance/corpus"
+    lines = (corpus / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
+    listed = {name: digest for digest, name in (line.split("  ", 1) for line in lines)}
+    files = {
+        path.relative_to(corpus).as_posix(): hashlib.sha256(
+            path.read_bytes()
+        ).hexdigest()
+        for path in corpus.glob("*/**/*")
+        if path.is_file()
+    }
+    problems = corpus_drift(listed, files)
+    assert not problems, problems
+    assert {name.split("/")[0] for name in files} == {"v1alpha1", "v1", "v3"}
+    # Negative controls: a file that changed, one that is gone and one that
+    # nobody listed are each reported.
+    name = next(n for n in files if n.startswith("v3/records/"))
+    rest = {n: digest for n, digest in files.items() if n != name}
+    assert corpus_drift(listed, {**rest, name: "0" * 64}) == [f"{name} changed"]
+    assert corpus_drift(listed, rest) == [f"{name} is gone"]
+    assert corpus_drift(rest, files) == [f"{name} is not listed"]
 
 
 def main():
@@ -1056,6 +1117,7 @@ def main():
     check_reader_rules()
     check_target_lists()
     check_versions()
+    check_corpus()
     for adapter in (ROOT / "integrations").iterdir():
         if not adapter.is_dir():
             continue
@@ -1090,7 +1152,7 @@ def main():
     )
     print(
         "Layer, import graph, public declaration, numbered rule, reader rule, "
-        "target list and version gates passed"
+        "target list, version and frozen corpus gates passed"
     )
 
 

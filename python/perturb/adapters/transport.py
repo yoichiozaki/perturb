@@ -65,7 +65,7 @@ class ProposalSwap:
     """Closed proposal.v1 fixture: two allowed subjects, one integer amount.
 
     Create one per arm, with the arm's tape: the one ``run_semantic`` hands
-    the scenario, or ``Tape(session)`` for a perturb.dev/v3alpha1 definition
+    the scenario, or ``Tape(session)`` for a perturb.dev/v3 definition
     of the profile. The host, not the transport, must record the SDK's
     decoded proposal before applying its guard.
     """

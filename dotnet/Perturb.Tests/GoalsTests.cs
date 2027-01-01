@@ -90,6 +90,8 @@ public sealed class GoalsTests
         var invalid = Vectors["invalid"]!.AsArray().Single(i => i!["name"]!.GetValue<string>() == name)!;
         var definition = Vectors["definition"]!.DeepClone();
         if (invalid["apiVersion"] is { } version) definition["apiVersion"] = version.DeepClone();
+        if (invalid.AsObject().TryGetPropertyValue("sampling", out var sampling) && sampling is null)
+            definition.AsObject().Remove("sampling");
         definition["checks"] = new JsonArray(invalid["check"]!.DeepClone());
         Assert.Throws<FormatException>(() => Experiment.Parse(definition.ToJsonString()));
     }

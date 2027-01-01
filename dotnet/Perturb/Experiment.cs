@@ -127,12 +127,21 @@ public sealed partial class Experiment
     /// <summary>The Perturb 0.1.0 contract. Definitions and records in it remain readable.</summary>
     public const string LegacyVersion = "perturb.dev/v1alpha1";
     /// <summary>
-    /// The opt-in evidence contract for 2.0: every injection and commit names the call it belongs to. Its definitions
-    /// have the fields of <see cref="Version"/> and may add committed checks.
+    /// The evidence contract of 2.0 (ADR 0092): every injection and commit names the call it belongs to, and every
+    /// definition states its sampling.
     /// </summary>
-    public const string V3 = "perturb.dev/v3alpha1";
+    public const string V3 = "perturb.dev/v3";
+    // The preview of V3. perturb migrate reads its definitions; nothing else reads them, and nothing reads its records
+    // and searches. The command line prints these messages as Python and TypeScript do.
+    internal const string Preview = "perturb.dev/v3alpha1";
+    internal const string PreviewDefinition =
+        $"{Preview} was a preview of {V3}: run perturb migrate on this definition to write it in {V3}";
+    internal const string PreviewEvidence = $"{Preview} evidence was a preview, and Perturb 1.20 was the last version " +
+        "to read it: run its definition again after perturb migrate";
+    internal const string Unsampled = $"A {V3} definition states its sampling, scripted or independent: add it, or run " +
+        "perturb migrate, which adds scripted";
     /// <summary>The SDK release recorded as the perturb.version manifest entry.</summary>
-    public const string SdkVersion = "1.20.0";
+    public const string SdkVersion = "2.0.0-rc.1";
     public const int ByteLimit = 65536;
     /// <summary>The most virtual milliseconds an arm's clock can reach (ADR 0030).</summary>
     public const int ClockLimit = 86_400_000;
@@ -150,8 +159,8 @@ public sealed partial class Experiment
     /// <summary>The fact roles the definition allows (<see cref="V3"/> only, ADR 0026); empty when it declares none.</summary>
     public IReadOnlyList<Declaration> Facts { get; }
     /// <summary>
-    /// How the trials relate (<see cref="V3"/> only, ADR 0027): <c>scripted</c> replays of one path,
-    /// <c>independent</c> samples of the system under test, or null when the definition does not say.
+    /// How the trials relate (ADR 0027): <c>scripted</c> replays of one path or <c>independent</c> samples of the
+    /// system under test. Every <see cref="V3"/> definition states it; null in an earlier contract, which cannot.
     /// </summary>
     public string? Sampling { get; }
     /// <summary>For independent trials, the failure rate in basis points a pass must rule out; null when none is declared.</summary>
@@ -259,14 +268,13 @@ public sealed partial class Experiment
         Domains.Count == 0 ? null : Domains.ToDictionary(d => d.Name, d => d.Operations, StringComparer.Ordinal);
 
     /// <summary>
-    /// The same design in <see cref="V3"/> with its sampling stated, scripted unless it declares one: what
-    /// <c>perturb migrate</c> writes (ADR 0083).
+    /// The same design of an earlier contract in <see cref="V3"/>, with scripted sampling: what <c>perturb migrate</c>
+    /// writes (ADR 0083).
     /// </summary>
     internal Experiment Migrated(IReadOnlySet<string>? customFaults) =>
         ParseElement(JsonSerializer.SerializeToElement(
             new Document(V3, Name, Target, Hypothesis, Trials, Seed, MaxCalls, DeadlineMs, Faults, Checks,
-                Facts.Count == 0 ? null : Facts, Profile, Sampling ?? "scripted", Tolerance, Confidence)
-            { Domains = DomainMap() },
+                Sampling: "scripted"),
             DefinitionJson.Contract<Document>()), customFaults);
 
     /// <summary>
@@ -333,6 +341,7 @@ public sealed partial class Experiment
     private Experiment(JsonElement root, IReadOnlySet<string>? customFaults)
     {
         var version = Text(root, "apiVersion");
+        if (version == Preview) throw new FormatException(PreviewDefinition);
         if (version is not (Version or LegacyVersion or V3)) throw new FormatException("Unsupported apiVersion.");
         ApiVersion = version == V3 ? V3 : Version;
         Fields(root, "apiVersion", "name", "target", "hypothesis", "trials", "seed", "max_calls", "faults", "checks",
@@ -468,8 +477,9 @@ public sealed partial class Experiment
         return new(name, which);
     }
 
-    // The declared sampling, tolerance and confidence (ADR 0027). A tolerance needs independent trials and a confidence
-    // needs a tolerance; with one, the confidence defaults to 9500 basis points.
+    // The declared sampling, tolerance and confidence (ADR 0027), which V3 requires and earlier contracts refuse. A
+    // tolerance needs independent trials and a confidence needs a tolerance; with one, the confidence defaults to 9500
+    // basis points.
     private static (string?, int?, int?) ReadSampling(JsonElement root, string version)
     {
         bool sampled = root.TryGetProperty("sampling", out var value), tolerance = root.TryGetProperty("tolerance", out _);
@@ -480,8 +490,9 @@ public sealed partial class Experiment
                 throw new FormatException($"Sampling and tolerance need apiVersion {V3}: earlier records state no assurance.");
             return (null, null, null);
         }
-        string? sampling = null;
-        if (sampled && (value.ValueKind != JsonValueKind.String || (sampling = value.GetString()) is not ("scripted" or "independent")))
+        if (!sampled) throw new FormatException(Unsampled);
+        string? sampling = value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        if (sampling is not ("scripted" or "independent"))
             throw new FormatException("Use sampling scripted or independent.");
         if (tolerance && sampling != "independent")
             throw new FormatException(

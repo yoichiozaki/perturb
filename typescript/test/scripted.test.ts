@@ -267,6 +267,7 @@ test("a fault on the scripted model's traffic reaches the SDK as a real model's 
 const recorded = (control: unknown[], treatment: unknown[]): RecordedScript =>
   Experiment.parse({
     apiVersion: V3,
+    sampling: "scripted",
     name: "recorded",
     target: "recorded",
     hypothesis: "h",
@@ -349,6 +350,7 @@ for (const api of ["chat", "responses"] as const) {
     const plan = Experiment.parse(
       {
         apiVersion: V3,
+        sampling: "scripted",
         name: "recorded",
         target: "recorded",
         hypothesis: "h",

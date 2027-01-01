@@ -1,7 +1,7 @@
 """Write or read the largest record a run can produce, and print what it cost as JSON.
 
   python benchmarks/large.py write DIR     run, then write the record and its report
-  python benchmarks/large.py write-v3 DIR  the same for the densest v3alpha1 record
+  python benchmarks/large.py write-v3 DIR  the same for the densest v3 record
   python benchmarks/large.py read RECORD   read a record back
 
 conformance/limits.py runs both with each SDK (dotnet/Bench large is the .NET
@@ -49,7 +49,7 @@ async def scenario(session: Session) -> dict[str, int]:
     return {**METRICS, "reads": int(value in ("primary", "v" * LONG))}
 
 
-# v3alpha1 adds call, stop and exposure to injections, so its densest record
+# v3 adds call, stop and exposure to injections, so its densest record
 # injects on almost every event: sixteen rules on one write, fifteen custom kinds
 # whose handlers continue, then a response_loss after each commit. The workload
 # reports every custom effect as ineffective, the longest exposure, so each
@@ -68,6 +68,7 @@ FACT = Fact(
 PLAN_V3 = Experiment.parse(
     {
         "apiVersion": V3,
+        "sampling": "scripted",
         "name": "l" * LONG,
         "target": "t" * LONG,
         "hypothesis": "The largest record stays readable.",

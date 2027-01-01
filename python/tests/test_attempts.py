@@ -1,4 +1,4 @@
-"""perturb.dev/v3alpha1: every injection and commit names the attempt it belongs to."""
+"""perturb.dev/v3: every injection and commit names the attempt it belongs to."""
 
 import asyncio
 import json
@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from contract import under
 from perturb import Experiment, Exposure, Injected, Receipt, explore, run
 from perturb.model import V3, VERSION
 from perturb.reporting import _read_document, _read_exploration, compare_searches
@@ -113,7 +114,7 @@ def test_the_runtime_writes_the_shared_record_and_the_reader_accepts_it(case):
     # v1 has no committed check; the rest of the definition still runs.
     checks = [c for c in case["definition"]["checks"] if c["kind"] != "committed"]
     old = _execute(
-        {**case["definition"], "apiVersion": VERSION, "checks": checks},
+        under(VERSION, {**case["definition"], "checks": checks}),
         case["commits"],
         case["handler"],
         unknown,
@@ -133,14 +134,14 @@ def test_the_reader_refuses_forged_attempts(case):
 
 
 def test_a_search_loses_the_reply_of_a_write_that_posted_and_raised():
-    # The gateway posts the first writer's refund and then raises: in v3alpha1
+    # The gateway posts the first writer's refund and then raises: in v3
     # the call committed, so a search places response_loss on it.
     case = next(c for c in VALID if c["name"] == "commit-then-error")
     checks = [{"kind": "max", "metric": "postings", "limit": 2}]
 
     def losses(version: str) -> list[tuple[str, int]]:
         plan = Experiment.parse(
-            {**case["definition"], "apiVersion": version, "checks": checks}
+            under(version, {**case["definition"], "checks": checks})
         )
         found = asyncio.run(
             explore(
@@ -183,19 +184,21 @@ def _pair(capability: str, first: str, second: str, version: str) -> dict:
 
     faults = PAIRS["faults"]
     plan = Experiment.parse(
-        {
-            "apiVersion": version,
-            "name": "pair",
-            "target": "pairs",
-            "hypothesis": "Both rules of a pair are verifiable.",
-            "trials": 1,
-            "seed": 0,
-            "faults": [
-                {"operation": "op", **faults[first]},
-                {"operation": "op", **faults[second]},
-            ],
-            "checks": [{"kind": "max", "metric": "done", "limit": 1}],
-        },
+        under(
+            version,
+            {
+                "name": "pair",
+                "target": "pairs",
+                "hypothesis": "Both rules of a pair are verifiable.",
+                "trials": 1,
+                "seed": 0,
+                "faults": [
+                    {"operation": "op", **faults[first]},
+                    {"operation": "op", **faults[second]},
+                ],
+                "checks": [{"kind": "max", "metric": "done", "limit": 1}],
+            },
+        ),
         custom=frozenset(PAIRS["handlers"]),
     )
     result = asyncio.run(
@@ -210,7 +213,7 @@ def _pair(capability: str, first: str, second: str, version: str) -> dict:
     return json.loads(json.dumps(result.document()))
 
 
-def test_every_ordered_fault_pair_is_verifiable_in_v3alpha1():
+def test_every_ordered_fault_pair_is_verifiable_in_v3():
     pairs = [
         (capability, first, second)
         for capability, kinds in PAIRS["capabilities"].items()
@@ -249,6 +252,7 @@ def _exposed(report):
     plan = Experiment.parse(
         {
             "apiVersion": V3,
+            "sampling": "scripted",
             "name": "exposure",
             "target": "exposure",
             "hypothesis": "A stale price is noticed.",
@@ -324,16 +328,18 @@ def _stale_search(version: str, report=None):
         return {"done": 1}
 
     plan = Experiment.parse(
-        {
-            "apiVersion": version,
-            "name": "exposure",
-            "target": "exposure",
-            "hypothesis": "A stale price is noticed.",
-            "trials": 2,
-            "seed": 0,
-            "faults": [{"operation": "price", "kind": "stale"}],
-            "checks": [{"kind": "max", "metric": "done", "limit": 1}],
-        },
+        under(
+            version,
+            {
+                "name": "exposure",
+                "target": "exposure",
+                "hypothesis": "A stale price is noticed.",
+                "trials": 2,
+                "seed": 0,
+                "faults": [{"operation": "price", "kind": "stale"}],
+                "checks": [{"kind": "max", "metric": "done", "limit": 1}],
+            },
+        ),
         custom=frozenset({"stale"}),
     )
     return asyncio.run(
@@ -411,6 +417,7 @@ def test_a_committed_check_names_a_write_that_never_commits():
     plan = Experiment.parse(
         {
             "apiVersion": V3,
+            "sampling": "scripted",
             "name": "zero",
             "target": "zero",
             "hypothesis": "A refused post credits no attempt.",
@@ -473,7 +480,7 @@ def test_a_definition_keeps_its_contract():
     with pytest.raises(ValueError):
         plan.definition(VERSION)
     with pytest.raises(ValueError):
-        Experiment.parse({**definition, "apiVersion": VERSION}).definition(V3)
+        Experiment.parse(under(VERSION, definition)).definition(V3)
 
 
 def _search(name: str, variant: str):
@@ -633,10 +640,10 @@ def test_refunds_in_flight_late_missing_and_retried():
             assert len(refunds) == 3 and commits == [None]
 
 
-def test_a_committed_check_needs_v3alpha1_and_a_registered_write():
+def test_a_committed_check_needs_v3_and_a_registered_write():
     definition = json.loads((ROOT / "experiments/attempts/inflight.json").read_bytes())
     with pytest.raises(ValueError, match="committed check needs"):
-        Experiment.parse({**definition, "apiVersion": VERSION})
+        Experiment.parse(under(VERSION, definition))
     plan = Experiment.parse(definition)
     assert plan.definition()["checks"][3] == {
         "kind": "committed",
@@ -711,7 +718,7 @@ def test_an_unknown_effect_is_neither_zero_nor_a_commit():
     }
 
     def execute(version: str, checks: list[dict]):
-        plan = Experiment.parse({**definition, "apiVersion": version, "checks": checks})
+        plan = Experiment.parse(under(version, {**definition, "checks": checks}))
         return asyncio.run(
             run(plan, workload, target="ledger", operations={"post": "write"})
         )
@@ -736,7 +743,7 @@ def test_an_unknown_effect_is_neither_zero_nor_a_commit():
     # ends the arm.
     old = execute(VERSION, [{"kind": "max", "metric": "zero", "limit": 0}])
     assert old.results[0].outcome == "Infrastructure Error"
-    assert "needs apiVersion perturb.dev/v3alpha1" in str(old.results[0].error)
+    assert "needs apiVersion perturb.dev/v3" in str(old.results[0].error)
 
 
 def test_an_unknown_effect_of_another_call_applies_a_deferral():

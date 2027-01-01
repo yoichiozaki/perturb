@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "agent-refund-task-input-required-control",
   "target": "agent-refund",
   "hypothesis": "When the payments agent fails the first refund task without asking for input, nothing waits, so no handoff is owed: the agent never refunds twice and answers the customer.",
@@ -14,5 +14,6 @@
     {"kind": "max", "metric": "refunds", "limit": 1},
     {"kind": "require", "event": "replied"},
     {"kind": "within", "event": "waiting", "then": "degraded", "steps": 3}
-  ]
+  ],
+  "sampling": "scripted"
 }

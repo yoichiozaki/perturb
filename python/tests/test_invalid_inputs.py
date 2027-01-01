@@ -100,10 +100,13 @@ def _arguments(template: list[str], names: dict[str, str]) -> list[str]:
 
 @pytest.fixture(scope="module")
 def bases(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
-    """Each base file, written by this command line."""
+    """Each base file, written by this command line or of this repository."""
     folder = tmp_path_factory.mktemp("bases")
     files = {}
     for name, base in VECTORS["bases"].items():
+        if "args" not in base:
+            files[name] = str(ROOT / base["file"])
+            continue
         out = folder / name
         code, _, err = _perturb(_arguments(base["args"], {"out": str(out)}))
         assert code == base["exit"], (name, code, err)
@@ -137,6 +140,7 @@ def test_every_reader_refuses_the_case_and_writes_nothing(
         assert code == 2, (args, code, stderr)
         lines = stderr.splitlines()
         assert len(lines) == 1 and lines[0].startswith("perturb: "), (args, stderr)
+        assert lines[0] == f"perturb: {case.get('message', lines[0][9:])}", args
         assert stdout == "", (args, stdout)
         assert not written, args
 

@@ -29,6 +29,7 @@ from .model import (
     LEGACY,
     SDK_VERSION,
     SLOTS,
+    VERSION,
     Experiment,
     Fault,
     _read_definition,
@@ -39,6 +40,7 @@ from .model import (
 from .obligations import KINDS
 from .reporting import (
     MAX_POOL,
+    _is_semantic,
     _publish,
     _replace_file,
     _trigger,
@@ -433,7 +435,7 @@ def main() -> int:
         default=[],
         metavar="KEY=VALUE",
         help="Provenance label such as model=gpt-5.4-nano; never a secret "
-        "(perturb.dev/v3alpha1 definitions)",
+        "(perturb.dev/v3 definitions)",
     )
     exploring.add_argument(
         "--alone",
@@ -441,7 +443,7 @@ def main() -> int:
         default=[],
         metavar="OP",
         help="try faults on operation OP only by themselves, never with another "
-        "fault (perturb.dev/v3alpha1 definitions)",
+        "fault (perturb.dev/v3 definitions)",
     )
     exploring.add_argument(
         "--stop-file",
@@ -459,7 +461,8 @@ def main() -> int:
     commands.add_parser(
         "verify-search",
         allow_abbrev=False,
-        help="verify a perturb.dev/v3alpha1 explore.json and print the space it searched",
+        help="verify a perturb.dev/v3 or v2 explore.json and print the space it "
+        "searched",
     ).add_argument("path", type=Path)
     comparing = commands.add_parser(
         "compare-search",
@@ -606,6 +609,8 @@ def main() -> int:
             print(args.out / "explore.html")
             return EXIT[found.verdict]
         if args.command == "verify-search":
+            if _is_semantic(args.path, "explore.json"):
+                return _verify_semantic(args.path, "explore.json")
             found = read_exploration(args.path)
             for line in _findings(found):
                 print(line)
@@ -691,7 +696,7 @@ def main() -> int:
                 )
                 note = ""
                 if decode(path.read_text(encoding="utf-8")).get("apiVersion") == LEGACY:
-                    note = f" (legacy {LEGACY}; runs use the current contract)"
+                    note = f" (legacy {LEGACY}; runs record {VERSION})"
                 print(f"Valid: {path}{note}")
             return 0
         before = None
@@ -731,6 +736,8 @@ def main() -> int:
         else:
             if args.command != "replay":
                 claim(args.out, "report")
+            elif _is_semantic(args.path, "run.json"):
+                return _verify_semantic(args.path, "run.json")
             result = read_record(args.path)
             if args.command == "replay":
                 for row in result.results:
@@ -867,32 +874,61 @@ def _semantic(args: argparse.Namespace) -> int:
             lambda stop: run_semantic(plan, variant=args.variant, stop=stop),
             args.stop_file,
         )
-    doc = result.document()
+    summary = "\n".join(_semantic_lines(result))
+    if args.action in ("run", "explore"):
+        outputs = {}
+        name = "run.json"
+        if isinstance(result, SemanticSearch):
+            name = "explore.json"
+            for i, finding in enumerate(result.findings, 1):
+                outputs[f"finding-{i}.json"] = json.dumps(
+                    finding.document(), separators=(",", ":")
+                )
+        outputs[name] = json.dumps(result.document(), separators=(",", ":"))
+        template = (
+            files("perturb").joinpath("semantic.html").read_text(encoding="utf-8")
+        )
+        outputs["report.html"] = template.replace("__SUMMARY__", html.escape(summary))
+        claim(args.out, "semantic")
+        args.out.mkdir(parents=True, exist_ok=True)
+        obsolete = [
+            args.out / k
+            for k in ("run.json", "explore.json", "stats.json", "junit.xml")
+            if k not in outputs
+        ]
+        obsolete += [
+            stale
+            for stale in args.out.glob("finding-*.json")
+            if re.fullmatch(r"finding-[0-9]+\.json", stale.name)
+            and stale.name not in outputs
+        ]
+        _publish(args.out, outputs, remove=obsolete)
+    print(summary)
+    return EXIT[result.verdict]
+
+
+def _verify_semantic(path: Path, name: str) -> int:
+    """Verify a perturb.dev/v2 run, or as explore.json a search, and print what
+    each row decided."""
+    search = name == "explore.json"
+    with path.open("rb") as stream:
+        data = stream.read((2 * LIMIT + 65536 if search else LIMIT) + 1)
+    result = SemanticSearch.parse(data) if search else SemanticRun.parse(data)
+    print("\n".join(_semantic_lines(result)))
+    return EXIT[result.verdict]
+
+
+def _semantic_lines(result: SemanticRun | SemanticSearch) -> list[str]:
+    """A semantic run or search in a few lines: its verdict, then each case's
+    rows, facts and decisions."""
     lines = [f"semantic {result.variant} {result.verdict}"]
-    outputs = {}
     if isinstance(result, SemanticSearch):
         runs = result.runs
-        lines.append(
-            " ".join(
-                f"{k}={doc[k]}"
-                for k in (
-                    "eligible",
-                    "attempted",
-                    "observed",
-                    "passed",
-                    "violated",
-                    "unknown",
-                )
-            )
-        )
-        for i, finding in enumerate(result.findings, 1):
-            outputs[f"finding-{i}.json"] = json.dumps(
-                finding.document(), separators=(",", ":")
-            )
-        name = "explore.json"
+        doc = result.document()
+        counts = "eligible attempted observed passed violated unknown"
+        lines.append(" ".join(f"{k}={doc[k]}" for k in counts.split()))
     else:
         runs = (result,)
-        name = "run.json"
     for record in runs:
         plan = record.design
         lines.append(f"{plan.profile} {plan.case} {record.verdict}")
@@ -920,29 +956,7 @@ def _semantic(args: argparse.Namespace) -> int:
                     lines.append(
                         f"  {i} {names[i - 1]}: {d.reason} fact={d.fact} reference={d.reference}"
                     )
-    summary = "\n".join(lines)
-    if args.action in ("run", "explore"):
-        outputs[name] = json.dumps(doc, separators=(",", ":"))
-        template = (
-            files("perturb").joinpath("semantic.html").read_text(encoding="utf-8")
-        )
-        outputs["report.html"] = template.replace("__SUMMARY__", html.escape(summary))
-        claim(args.out, "semantic")
-        args.out.mkdir(parents=True, exist_ok=True)
-        obsolete = [
-            args.out / k
-            for k in ("run.json", "explore.json", "stats.json", "junit.xml")
-            if k not in outputs
-        ]
-        obsolete += [
-            stale
-            for stale in args.out.glob("finding-*.json")
-            if re.fullmatch(r"finding-[0-9]+\.json", stale.name)
-            and stale.name not in outputs
-        ]
-        _publish(args.out, outputs, remove=obsolete)
-    print(summary)
-    return EXIT[result.verdict]
+    return lines
 
 
 def _findings(found: Exploration) -> list[str]:

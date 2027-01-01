@@ -7,6 +7,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from contract import contract, under
 from perturb import (
     Check,
     Experiment,
@@ -30,7 +31,7 @@ BASE = Experiment(
     "Private hypothesis marker",
     (Fault("probe", "fail"),),
     (Check("max", "refunds", 1),),
-    api_version=V3,
+    **contract(V3),
 )
 OPERATIONS = {"model": "call", "probe": "call", "a": "call", "b": "call"}
 
@@ -104,7 +105,7 @@ def test_script_requires_v3_and_registered_operations():
     assert list(document)[-1] == "script"
     assert list(document["script"]) == ["operation", "control", "treatment"]
     with pytest.raises(ValueError):
-        Experiment.parse({**plan.definition(), "apiVersion": VERSION})
+        Experiment.parse(under(VERSION, plan.definition()))
     for operation in ("a", "b", "model"):
         with pytest.raises(ValueError):
             plan.validate(
@@ -440,7 +441,7 @@ def test_distill_projects_only_applied_hits_and_their_parameters(tmp_path):
 def test_v1_lost_response_belongs_to_the_deferred_write(tmp_path):
     plan = replace(
         BASE,
-        api_version=VERSION,
+        **contract(VERSION),
         faults=(Fault("post", "defer"), Fault("post", "response_loss")),
     )
 

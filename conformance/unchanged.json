@@ -1,7 +1,7 @@
 {
   "description": "A replacement that changed nothing (ADR 0073). Every run starts from definition and applies changes (a null value removes the field); its members run at once in one session.gather, member i (from 1) as agent mi, each interpreting its script against the target unchanged with the operations given: read reads status, whose real value is ok, through a replacement that raises Unchanged for the label same and returns any other label; call makes the call; an injected signal is caught. The metric stale counts the reads that returned something other than ok, and calls counts the steps. A run states its verdict and results; its forgeries are edits to its record that every reader refuses.",
   "definition": {
-    "apiVersion": "perturb.dev/v3alpha1",
+    "apiVersion": "perturb.dev/v3",
     "name": "unchanged",
     "target": "unchanged",
     "hypothesis": "The agent acts only on a status it read.",
@@ -20,7 +20,8 @@
         "metric": "stale",
         "limit": 0
       }
-    ]
+    ],
+    "sampling": "scripted"
   },
   "operations": {
     "a": "call",
@@ -511,7 +512,8 @@
     {
       "name": "an-unchanged-replace-in-v1",
       "changes": {
-        "apiVersion": "perturb.dev/v1"
+        "apiVersion": "perturb.dev/v1",
+        "sampling": null
       },
       "members": [
         [

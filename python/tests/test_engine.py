@@ -9,10 +9,17 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from contract import under
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from perturb import Check, Experiment, Fault, Injected, Receipt, run
-from perturb.reporting import read_record, report, statistics
+from perturb.reporting import (
+    read_exploration,
+    read_record,
+    report,
+    report_exploration,
+    statistics,
+)
 from perturb.scenarios import builtin
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -452,6 +459,55 @@ def test_records_written_by_1_0_gain_only_the_derived_verdict(path, tmp_path):
     # The re-emitted record carries the verdict and reads back as the same run.
     report(record, tmp_path)
     assert read_record(tmp_path / "run.json") == record
+
+
+V3_CORPUS = ROOT / "conformance/corpus/v3"
+# The kinds that the delivery target and the distilled agent's host register.
+CUSTOM = frozenset({"lost_key", "rate_limit"})
+
+
+def _frozen(evidence, path):
+    """Each file is named <runtime>-<definition>-<variant>.json."""
+    runtime, *name, variant = path.stem.split("-")
+    assert evidence.manifest["perturb.sdk"] == runtime
+    assert evidence.variant == variant
+    definition = V3_CORPUS / "definitions" / f"{'-'.join(name)}.json"
+    design = Experiment.load(definition, custom=CUSTOM)
+    assert design.api_version == "perturb.dev/v3"
+    assert evidence.design == replace(design, hypothesis="redacted")
+
+
+@pytest.mark.parametrize(
+    "path", sorted((V3_CORPUS / "records").glob("*.json")), ids=lambda p: p.stem
+)
+def test_v3_records_stay_readable_and_keep_their_bytes(path, tmp_path):
+    record = read_record(path)
+    _frozen(record, path)
+    report(record, tmp_path)
+    assert (tmp_path / "run.json").read_bytes() == path.read_bytes()
+
+
+@pytest.mark.parametrize(
+    "path", sorted((V3_CORPUS / "searches").glob("*.json")), ids=lambda p: p.stem
+)
+def test_v3_searches_stay_readable_and_keep_their_bytes(path, tmp_path):
+    found = read_exploration(path)
+    _frozen(found, path)
+    report_exploration(found, tmp_path)
+    assert (tmp_path / "explore.json").read_bytes() == path.read_bytes()
+
+
+def test_the_v3_corpus_is_whole_and_its_definitions_keep_their_design():
+    # 15 definitions in two variants and 6 searches of them, by three runtimes.
+    counts = {
+        d: len(list((V3_CORPUS / d).glob("*.json")))
+        for d in ("definitions", "records", "searches")
+    }
+    assert counts == {"definitions": 18, "records": 90, "searches": 36}
+    for path in sorted((V3_CORPUS / "definitions").glob("*.json")):
+        plan = Experiment.load(path, custom=CUSTOM)
+        assert plan.definition()["apiVersion"] == "perturb.dev/v3"
+        assert Experiment.parse(plan.definition(), custom=CUSTOM) == plan
 
 
 def test_first_release_definitions_still_parse_to_the_same_design():
@@ -1362,7 +1418,7 @@ def test_readers_reject_impossible_commits_evaluators_unhandled_and_schema_viola
         "checks": [{"kind": "committed", "operation": "op", "metric": "ok"}],
     }
     with pytest.raises(ValueError, match="both a read"):
-        Experiment.parse({**checked_def, "apiVersion": "perturb.dev/v3alpha1"})
+        Experiment.parse(under("perturb.dev/v3", checked_def))
 
     # 2. Record reader checks: impossible reordered commit, read commit, malformed evaluator issues,
     #    impossible unhandled/deadline, legacy evaluator index bound, and large formatted design.

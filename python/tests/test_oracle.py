@@ -152,6 +152,7 @@ def test_the_oracle_rejects_tasks_and_metrics_it_cannot_place(steps):
 def test_the_oracle_rejects_checks_it_does_not_decide():
     definition = {
         "apiVersion": V3,
+        "sampling": "scripted",
         "trials": 1,
         "seed": 0,
         "faults": [],

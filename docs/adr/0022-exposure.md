@@ -6,7 +6,7 @@
 `ineffective` when it changed nothing, and `unknown` when nobody reported what
 it did. A treatment arm whose rule fired but never applied is Not Exercised
 with the issue `unexposed-N`, as a rule that never fired is with `miss-N`. The
-[contract](../../spec/contract.md#attempt-evidence-v3alpha1) states the rules;
+[contract](../../spec/contract.md#attempt-evidence) states the rules;
 this record states why ([#34](https://github.com/yoichiozaki/perturb/issues/34)).
 
 ## Context

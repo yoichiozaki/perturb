@@ -4,7 +4,7 @@
 [ADR 0022](0022-exposure.md)) every fault kind acts in one phase of a call, and
 a definition whose rules could put two effects in one later phase of one call
 is refused before any arm runs, naming both rules. The
-[contract](../../spec/contract.md#attempt-evidence-v3alpha1) states the rules;
+[contract](../../spec/contract.md#attempt-evidence) states the rules;
 this record states why ([#34](https://github.com/yoichiozaki/perturb/issues/34)).
 
 ## Context

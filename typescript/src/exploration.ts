@@ -52,7 +52,7 @@ export const MAX_PARALLEL = 64;
 export const HALT_ERROR = "The exploration's halt or work differs from its replay";
 export type SearchHalt = "budget" | "stop" | "work" | "size";
 /**
- * The most a reader reads of a record (RECORD_LIMIT). A v3alpha1 search stops
+ * The most a reader reads of a record (RECORD_LIMIT). A v3 search stops
  * before a candidate would take its compact explore.json past it (#62); only
  * tests lower it.
  */
@@ -66,7 +66,7 @@ const SIGNALS: readonly string[] = ["fail", "timeout", "response_loss"];
 /** A search enumerates fault schedules and judges each by its arms; it does not sample a failure rate (ADR 0027). */
 export const SAMPLED =
   "A search enumerates fault schedules; it cannot sample independent trials. " +
-  "Explore a copy without sampling, or with scripted sampling";
+  "Explore a copy with scripted sampling";
 /** A profile fixes the one fault that delivers its case (ADR 0028); a search would judge schedules its evaluator does not bind. */
 export const PROFILED =
   "A profile fixes the one fault that delivers its case; a search cannot " +
@@ -75,7 +75,7 @@ export const PROFILED =
 /**
  * A candidate's treatment arms by what they showed. failed counts those that
  * failed with every fault fired and every declared change confirmed; missed
- * those in which a fault did not fire or, in perturb.dev/v3alpha1, never
+ * those in which a fault did not fire or, in perturb.dev/v3, never
  * applied. A trial whose control did not pass has no treatment.
  */
 export class Treatments {
@@ -92,7 +92,7 @@ export class Treatments {
 
 /**
  * What one rule of a candidate did in its treatment arms, in
- * perturb.dev/v3alpha1: the treatments in which its injection applied, was
+ * perturb.dev/v3: the treatments in which its injection applied, was
  * ineffective, or stayed unknown.
  */
 export class Exposure {
@@ -109,7 +109,7 @@ export class Exposure {
 
 /**
  * A candidate's verdict: violation when a treatment counts toward failed,
- * passed when the run passed, ineffective in perturb.dev/v3alpha1 when every
+ * passed when the run passed, ineffective in perturb.dev/v3 when every
  * control passed and every treatment changed nothing (each is Not Exercised
  * only because a fault that fired was ineffective at its call, never unknown),
  * and incomplete otherwise, including when only a control failed.
@@ -119,7 +119,7 @@ export type CandidateVerdict = Verdict | "ineffective";
 /**
  * One explored fault set, its verdict and the issues of its arms that did not
  * pass. evidence holds the rows of the first trial that shows the verdict;
- * exposures one Exposure per fault in perturb.dev/v3alpha1 (empty in v1); and
+ * exposures one Exposure per fault in perturb.dev/v3 (empty in v1); and
  * exposed the treatments in which every rule applied (0 in v1).
  */
 export class Candidate {
@@ -209,7 +209,7 @@ export class Extension {
 }
 
 /**
- * The space a perturb.dev/v3alpha1 search covered and what it left out:
+ * The space a perturb.dev/v3 search covered and what it left out:
  * eligible fault sets could act at their calls; attempted ran (passed,
  * violation, incomplete and ineffective by verdict); superset
  * contained a finding; budget, stopped or size were still pending when the
@@ -253,10 +253,10 @@ export class Boundary {
  * runs; complete is false when the budget, a stop or the size of the record
  * ended the search; varied
  * lists the calls only some trials made; boundary is the searched space in
- * perturb.dev/v3alpha1 and null in v1. baseline holds the rows of the
+ * perturb.dev/v3 and null in v1. baseline holds the rows of the
  * definition's control arms, the only arms of the definition that a search
- * runs, with their errors, in memory only; a v3alpha1 record keeps them in
- * boundary, and a search read from a file has none. A perturb.dev/v3alpha1
+ * runs, with their errors, in memory only; a v3 record keeps them in
+ * boundary, and a search read from a file has none. A perturb.dev/v3
  * search also states what the host registered (ADR 0052) and its manifest,
  * the provenance a run records.
  */
@@ -442,7 +442,7 @@ function rowDocument(row: Trial, attempts: boolean, facts: boolean): JsonObject 
   return doc;
 }
 
-// A rule that did not fire, or in v3alpha1 never applied, cannot be credited
+// A rule that did not fire, or in v3 never applied, cannot be credited
 // with a failure. An unhandled signal, or the call cap after a broken calls
 // check (#77), ends the arm before evaluation can add miss-N or unexposed-N
 // issues.
@@ -606,7 +606,7 @@ export function searched(after: number, s: Site): SearchedCall {
  * that holds in every arm; its ordinal is its number among the arm's calls
  * when that is the same in every arm.
  *
- * With phases, a perturb.dev/v3alpha1 search's, the same call comes first
+ * With phases, a perturb.dev/v3 search's, the same call comes first
  * when every arm's last injection, the candidate's last fault at its exact
  * call, continued that call: its phase is set, and only a later phase goes
  * there (ADR 0066). A delay counts only in a timed arm, where it moves the
@@ -845,7 +845,7 @@ export function blockers(plan: Experiment): ReadonlySet<string> {
 /**
  * The effects a search places, in the order it places them at each site: the
  * signals, defer, each registered custom kind, each other effect the
- * definition names and then, in perturb.dev/v3alpha1, each failure that lasts
+ * definition names and then, in perturb.dev/v3, each failure that lasts
  * and each outage the definition names, in its order (#76). A fail or timeout
  * rule with a limit above 1 lasts: it is placed from each call of its
  * operation (and agent, if it names one) on, with its limit. An outage rule is
@@ -1173,12 +1173,12 @@ export interface ExploreOptions {
   readonly stop?: () => boolean;
   readonly evaluators?: ReadonlyMap<string, Evaluator> | Readonly<Record<string, Evaluator>>;
   readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>;
-  /** Provenance labels a perturb.dev/v3alpha1 search records, with the rules of a run's manifest. */
+  /** Provenance labels a perturb.dev/v3 search records, with the rules of a run's manifest. */
   readonly manifest?: Readonly<Record<string, string>>;
   /**
    * Registered operations, such as a model an adapter observes, whose faults
    * are tried only by themselves: no candidate adds one to another fault and
-   * none that holds one is extended (perturb.dev/v3alpha1 searches).
+   * none that holds one is extended (perturb.dev/v3 searches).
    */
   readonly alone?: readonly string[];
   /** Called with the number of candidates recorded after each one, as a command line reports how far a search got. */
@@ -1277,7 +1277,7 @@ function keys(value: unknown): string[] {
  * candidate that passes is extended, up to depth faults, by the calls every
  * one of its treatments made after its last injection. Calls that only some
  * arms made are recorded in varied instead. At most budget candidates run;
- * supersets of a violation are skipped. A perturb.dev/v3alpha1 search also
+ * supersets of a violation are skipped. A perturb.dev/v3 search also
  * ends before it records a candidate that would take its compact explore.json
  * past RECORD_LIMIT, which a reader reads at most; that candidate and the sets
  * after it are omitted by size. Its record states the registered operations
@@ -1377,7 +1377,7 @@ export async function exploreVerified(
           : new Map(Object.entries(isObject(options.interventions) ? options.interventions : {})),
       )
     : null;
-  // The phases of the registered kinds, which a perturb.dev/v3alpha1 search
+  // The phases of the registered kinds, which a perturb.dev/v3 search
   // uses to put a second effect on a call that its last one continued.
   const phases = stated !== null ? stated.kinds : null;
   const search = new Search(effects(plan, kinds, phases), single, work);
@@ -1411,7 +1411,7 @@ export async function exploreVerified(
   const facts = plan.facts.length > 0;
   const candidates: Candidate[] = [];
   // The compact explore.json the search has recorded so far, with its counts
-  // at their widest: a v3alpha1 search stops before a candidate would take it
+  // at their widest: a v3 search stops before a candidate would take it
   // past what a reader reads (#62).
   let used = 0;
   if (v3) {

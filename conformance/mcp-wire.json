@@ -793,8 +793,8 @@
       ]
     },
     {
-      "about": "A fixture that raises Unchanged says that its answer equals the server's (ADR 0073): in perturb.dev/v3alpha1 the call is sent, the client gets the server's result and replace is ineffective.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "about": "A fixture that raises Unchanged says that its answer equals the server's (ADR 0073): in perturb.dev/v3 the call is sent, the client gets the server's result and replace is ineffective.",
+      "apiVersion": "perturb.dev/v3",
       "request": {
         "jsonrpc": "2.0",
         "id": 7,
@@ -831,7 +831,7 @@
     },
     {
       "about": "A read whose replacement changed nothing reaches the server, so an rpc_error before it swaps the server's result and is applied.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "request": {
         "jsonrpc": "2.0",
         "id": 7,
@@ -1863,7 +1863,7 @@
       ]
     },
     {
-      "about": "A write whose connection drops after the server posted records the commit in v3alpha1 and raises the HTTP library's error for a response that ended early; the lookup's fault never applies.",
+      "about": "A write whose connection drops after the server posted records the commit in v3 and raises the HTTP library's error for a response that ended early; the lookup's fault never applies.",
       "request": {
         "jsonrpc": "2.0",
         "id": 7,
@@ -1879,7 +1879,7 @@
         "operation": "lookup_order",
         "kind": "fail"
       },
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "drop": "after",
       "sent": true,
       "error": "response_ended",
@@ -1906,7 +1906,7 @@
         "operation": "issue_refund",
         "kind": "response_loss"
       },
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "drop": "after",
       "sent": true,
       "error": "response_ended",
@@ -1934,7 +1934,7 @@
         "operation": "issue_refund",
         "kind": "response_loss"
       },
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "drop": "before",
       "sent": false,
       "error": "response_ended",
@@ -1960,7 +1960,7 @@
         "operation": "issue_refund",
         "kind": "response_loss"
       },
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "drop": "down",
       "sent": true,
       "error": "response_ended",
@@ -2027,7 +2027,7 @@
     },
     {
       "about": "rpc_error is applied when it swaps the server's result.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "request": {
         "jsonrpc": "2.0",
         "id": 7,
@@ -2059,7 +2059,7 @@
     },
     {
       "about": "In an event stream, rpc_error swaps the data of the first JSON-RPC response and keeps the other events, here a notification before it, on a read.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "stream": true,
       "request": {
         "jsonrpc": "2.0",
@@ -2092,7 +2092,7 @@
     },
     {
       "about": "An error that the server answered passes unchanged, so rpc_error is ineffective.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "serves": "error",
       "request": {
         "jsonrpc": "2.0",
@@ -2125,7 +2125,7 @@
     },
     {
       "about": "So is an error that the server streams, on a plain call.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "serves": "error",
       "stream": true,
       "request": {
@@ -2159,7 +2159,7 @@
     },
     {
       "about": "A failure that a later rule injects before sending leaves rpc_error ineffective: the server never answered.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "request": {
         "jsonrpc": "2.0",
         "id": 7,
@@ -2193,7 +2193,7 @@
     },
     {
       "about": "A read that a later rule replaces never reaches the server, so rpc_error is ineffective and the replacement passes.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "request": {
         "jsonrpc": "2.0",
         "id": 7,
@@ -2236,7 +2236,7 @@
     },
     {
       "about": "A lost session answers 404, so the server's answer and any error in its place never reach the client: rpc_error is ineffective.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "request": {
         "jsonrpc": "2.0",
         "id": 7,
@@ -2271,7 +2271,7 @@
     },
     {
       "about": "response_loss ends the write after it commits, so rpc_error is ineffective.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "request": {
         "jsonrpc": "2.0",
         "id": 7,
@@ -2356,7 +2356,7 @@
     },
     {
       "about": "rpc_error reads a response nested 64 deep, as the A2A adapters read an answer, and swaps its result.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "depth": 64,
       "request": {
         "jsonrpc": "2.0",
@@ -2413,7 +2413,7 @@
     },
     {
       "about": "late holds a tools/call write and answers the client as a timeout. Before the later call that it waits for, the adapter sends the held request as a copy that belongs to no client exchange (ADR 0064): the server receives the session and the other fields, without those that belong to the client's connection (Connection, Keep-Alive and the fields that Connection names), and its event stream is read to the end. The commit is the held call's.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "stream": true,
       "headers": [
         ["mcp-session-id", "s-1"],
@@ -2474,7 +2474,7 @@
     },
     {
       "about": "A held request that names a session which session_lost has ended since is answered 404 without being sent, as every later request in that session is, so it commits nothing.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "headers": [
         ["mcp-session-id", "s-1"]
       ],

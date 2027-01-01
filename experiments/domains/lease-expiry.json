@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "lease-expiry",
   "target": "lease",
   "hypothesis": "When the lease holder's refund stalls past its lease and a standby takes over, the refund posts once.",
@@ -13,5 +13,6 @@
     {"kind":"max","metric":"refunds","limit":1},
     {"kind":"min","metric":"refunds","limit":1}
   ],
-  "facts": [{"role":"refund","subject":[1,1],"value":[1,16]}]
+  "facts": [{"role":"refund","subject":[1,1],"value":[1,16]}],
+  "sampling": "scripted"
 }

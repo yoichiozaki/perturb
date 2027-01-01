@@ -39,7 +39,7 @@ import { Exploration as ExplorationClass, SEARCH_LIMIT, type Candidate } from ".
 import { Boundary, Search, Site, effects, exploreVerified } from "../src/exploration.js";
 import { readExplorationDocument } from "../src/reader.js";
 import { compareSearches, pythonJson } from "../src/report.js";
-import { ROOT } from "./support.js";
+import { ROOT, under } from "./support.js";
 
 const SAFETY = Experiment.load(join(ROOT, "experiments/explore/refund.json"));
 const ORDERS = Experiment.load(join(ROOT, "experiments/explore/cart.json"));
@@ -139,7 +139,7 @@ test("parallel search halt, bounded drain and resume are replayable", async () =
     assert.throws(() => readExplorationDocument({ ...documents.get("exact"), work }), { message: HALT.rangeError });
     await assert.rejects(explore(plan, scenario, { ...settings, work: work as number }), { message: HALT.rangeError });
   }
-  await assert.rejects(search(SAFETY, "fixed", { work: 1 }), /Only a perturb.dev\/v3alpha1 exploration/);
+  await assert.rejects(search(SAFETY, "fixed", { work: 1 }), /Only a perturb.dev\/v3 exploration/);
 });
 
 test("parallel search halt does not hide a duplicate refund", async () => {
@@ -616,8 +616,7 @@ test("a custom fault is explored on its own operation", async () => {
 function staleSearch(version: string, report?: (s: Session) => void): Promise<Exploration> {
   const stale: Intervention = async () => "continue";
   const plan = Experiment.parse(
-    {
-      apiVersion: version,
+    under(version, {
       name: "exposure",
       target: "exposure",
       hypothesis: "A stale price is noticed.",
@@ -625,7 +624,7 @@ function staleSearch(version: string, report?: (s: Session) => void): Promise<Ex
       seed: 0,
       faults: [{ operation: "price", kind: "stale" }],
       checks: [{ kind: "max", metric: "done", limit: 1 }],
-    },
+    }),
     { custom: new Set(["stale"]) },
   );
   return explore(
@@ -646,7 +645,7 @@ function staleCandidate(found: Exploration): Candidate {
 }
 
 test("exploration counts an unreported custom effect as missed", async () => {
-  const candidate = staleCandidate(await staleSearch("perturb.dev/v3alpha1"));
+  const candidate = staleCandidate(await staleSearch("perturb.dev/v3"));
   assert.deepStrictEqual([candidate.verdict, candidate.issues], ["incomplete", ["unexposed-1"]]);
   assert.deepStrictEqual([candidate.treatments.passed, candidate.treatments.missed], [0, 2]);
   assert.deepStrictEqual(candidate.exposures, [new Exposure(0, 0, 2)]);
@@ -656,7 +655,7 @@ test("exploration counts an unreported custom effect as missed", async () => {
 });
 
 test("a placement that changed nothing is ineffective, not a pass", async () => {
-  const found = await staleSearch("perturb.dev/v3alpha1", (s) => s.expose(1, 1, false));
+  const found = await staleSearch("perturb.dev/v3", (s) => s.expose(1, 1, false));
   const candidate = staleCandidate(found);
   assert.deepStrictEqual([candidate.verdict, candidate.issues], ["ineffective", ["unexposed-1"]]);
   assert.deepStrictEqual(candidate.exposures, [new Exposure(0, 2, 0)]);
@@ -692,9 +691,9 @@ test("a placement that changed nothing is ineffective, not a pass", async () => 
   document.boundary["incomplete"] = 1;
   assert.throws(() => readExplorationDocument(document as unknown as JsonObject), /changed nothing/);
   // Negative control: an unreported effect is not known to have changed nothing.
-  assert.equal(staleCandidate(await staleSearch("perturb.dev/v3alpha1", () => undefined)).verdict, "incomplete");
+  assert.equal(staleCandidate(await staleSearch("perturb.dev/v3", () => undefined)).verdict, "incomplete");
   // Negative control: an effect that applied passes.
-  const applied = await staleSearch("perturb.dev/v3alpha1", (s) => s.expose(1, 1, true));
+  const applied = await staleSearch("perturb.dev/v3", (s) => s.expose(1, 1, true));
   assert.equal(staleCandidate(applied).verdict, "passed");
 });
 
@@ -704,7 +703,8 @@ test("a committed check names a write that never commits", async () => {
   // that lists its call as a plain call is a document no host could produce
   // (#61, #71).
   const plan = Experiment.parse({
-    apiVersion: "perturb.dev/v3alpha1",
+    apiVersion: "perturb.dev/v3",
+    sampling: "scripted",
     name: "zero",
     target: "zero",
     hypothesis: "A refused post credits no attempt.",
@@ -985,11 +985,12 @@ test("a cut search resumes from verified frontiers without re-running saved cand
   }
 });
 
-/** A v3alpha1 definition of three calls to get, each explored with fail and timeout. */
+/** A v3 definition of three calls to get, each explored with fail and timeout. */
 function looks(): Experiment {
   return Experiment.parse({
     ...definition([{ operation: "get", kind: "fail", invocation: 10 }], [{ kind: "max", metric: "lost", limit: 0 }]).definition(),
-    apiVersion: "perturb.dev/v3alpha1",
+    apiVersion: "perturb.dev/v3",
+    sampling: "scripted",
   });
 }
 
@@ -1687,7 +1688,7 @@ test("a search refuses independent sampling and a profile", async () => {
   await assert.rejects(search(profiled, "fixed", { depth: 1 }), /a search cannot vary it/);
 });
 
-// The search boundary of a perturb.dev/v3alpha1 exploration (#38).
+// The search boundary of a perturb.dev/v3 exploration (#38).
 
 interface Vectors {
   readonly definition: string;
@@ -1831,7 +1832,7 @@ test("a fault on an operation tried alone is never combined", async () => {
   assert.deepStrictEqual([every.boundary.alone, every.boundary.combined], [[], 0]);
 });
 
-test("only a v3alpha1 search tries registered operations alone", async () => {
+test("only a v3 search tries registered operations alone", async () => {
   const plan = Experiment.load(join(ROOT, "experiments/attempts/inflight.json"));
   const old = Experiment.load(join(ROOT, "experiments/attempts/inflight-v1.json"));
   await assert.rejects(search(plan, "fixed", { alone: ["transfer"] }), /'transfer' is tried alone but not registered/);
@@ -1880,7 +1881,7 @@ test("a search ends before its record outgrows what a reader reads", async () =>
 });
 
 test("a reader takes an exploration up to 128 MiB", async () => {
-  // An explore.json is v3alpha1, so it may take what a v3alpha1 record may
+  // An explore.json is v3, so it may take what a v3 record may
   // (#74); spaces after it leave its JSON value unchanged.
   const full = await boundarySearch("full");
   const document = new TextEncoder().encode(pythonJson(full.document(), "compact"));
@@ -1903,9 +1904,8 @@ test("a reader takes an exploration up to 128 MiB", async () => {
  * A search of trials that look looks(n) times and then tell, with failures
  * tolerated, for a definition whose fail on tell lasts.
  */
-function lasting(looks: (n: number) => number, apiVersion = "perturb.dev/v3alpha1"): Promise<Exploration> {
-  const plan = Experiment.parse({
-    apiVersion,
+function lasting(looks: (n: number) => number, apiVersion = "perturb.dev/v3"): Promise<Exploration> {
+  const plan = Experiment.parse(under(apiVersion, {
     name: "lasting",
     target: "probe",
     hypothesis: "A failing tell is tolerated.",
@@ -1913,7 +1913,7 @@ function lasting(looks: (n: number) => number, apiVersion = "perturb.dev/v3alpha
     seed: 0,
     faults: [{ operation: "tell", kind: "fail", limit: 2 }],
     checks: [{ kind: "max", metric: "count", limit: 0 }],
-  });
+  }));
   return explore(
     plan,
     async (s) => {
@@ -1968,7 +1968,8 @@ test("every trial's varied calls are read back", async () => {
   // lists three varied calls: more than budget + 1 times the calls an arm may
   // make, the bound before #62.
   const plan = Experiment.parse({
-    apiVersion: "perturb.dev/v3alpha1",
+    apiVersion: "perturb.dev/v3",
+    sampling: "scripted",
     name: "varied",
     target: "probe",
     hypothesis: "Each trial calls as another agent.",
@@ -2013,7 +2014,8 @@ function permits(scope: number, hypothesis: string, domains = 0): Experiment {
   const roles = Array.from({ length: 24 }, (_, i) => `r${String(i).padStart(2, "0")}`.padEnd(64, "x"));
   const kinds = ["grant", "consume", "revoke"];
   return Experiment.parse({
-    apiVersion: "perturb.dev/v3alpha1",
+    apiVersion: "perturb.dev/v3",
+    sampling: "scripted",
     name: "permits",
     target: "probe",
     hypothesis,
@@ -2075,7 +2077,7 @@ test("a finding past 64 KiB even compact is refused", async () => {
   // The definition fits in 65,491 bytes; its finding adds an agent, an
   // invocation and a name suffix, and takes 65,591 even compact. Every runtime
   // derives it, and refuses it before any file is written (#62).
-  const plan = permits(2, "h".repeat(256), 8);
+  const plan = permits(2, "h".repeat(240), 8);
   assert.equal(pythonJson(plan.definition(), "compact").length, 65491);
   const found = await tells(plan, "a".repeat(64));
   assert.deepStrictEqual(
@@ -2102,7 +2104,7 @@ test("a v1 search records no boundary", async () => {
   assert.ok(!("boundary" in document));
   const candidates = document["candidates"] as JsonObject[];
   assert.ok(candidates.every((c) => !("exposed" in c)));
-  // The refunds are made inside a gather, which only a v3alpha1 record states.
+  // The refunds are made inside a gather, which only a v3 record states.
   const events = candidates.flatMap((c) =>
     (c["evidence"] as JsonObject[]).flatMap((row) => row["events"] as JsonObject[]),
   );
@@ -2156,10 +2158,9 @@ class Garbler {
   }
 }
 
-function portPlan(faults: unknown[], version = "perturb.dev/v3alpha1", trials = 1): Experiment {
+function portPlan(faults: unknown[], version = "perturb.dev/v3", trials = 1): Experiment {
   return Experiment.parse(
-    {
-      apiVersion: version,
+    under(version, {
       name: "port",
       target: "port",
       hypothesis: "The agent notices a garbled answer.",
@@ -2167,7 +2168,7 @@ function portPlan(faults: unknown[], version = "perturb.dev/v3alpha1", trials = 
       seed: 0,
       faults,
       checks: [{ kind: "max", metric: "garbled", limit: 0 }],
-    },
+    }),
     { custom: new Set(Object.keys(GARBLE)) },
   );
 }

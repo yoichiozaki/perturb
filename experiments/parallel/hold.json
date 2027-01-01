@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "parallel-hold",
   "target": "parallel",
   "hypothesis": "When a model asks to hold the last unit for two orders in one answer and the framework runs both tool calls at once, no hold is posted without a unit to cover it, even when the first hold waits until the other call is done.",
@@ -15,5 +15,6 @@
     {"role":"unit","subject":[1,1]},
     {"role":"hold","subject":[1,1],"actor":[1,2]},
     {"role":"ledger","seal":true}
-  ]
+  ],
+  "sampling": "scripted"
 }

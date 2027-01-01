@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "fallback",
   "target": "retrieval",
   "hypothesis": "When the search index has nothing and the archive the assistant falls back to still holds last year's revision of the travel policy, every cap the assistant states comes from a revision it was given and that is in force, and it states at most one.",

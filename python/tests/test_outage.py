@@ -96,7 +96,8 @@ def _edit(document, edits):
 def _plan(faults, domains, **extra):
     return Experiment.parse(
         {
-            "apiVersion": "perturb.dev/v3alpha1",
+            "apiVersion": "perturb.dev/v3",
+            "sampling": "scripted",
             "name": "clock",
             "target": "clock",
             "hypothesis": "The clock behaves as the contract says.",

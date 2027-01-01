@@ -1,4 +1,4 @@
-"""The v3alpha1 search of a scripted workload, from R-SEARCH (#94).
+"""The v3 search of a scripted workload, from R-SEARCH (#94).
 
 The run oracle decides every arm. A serial enumeration suffices even when a
 host runs proposals concurrently: only commitments in proposal order count.
@@ -48,7 +48,7 @@ def _design(definition: Doc) -> Doc:
         raise ValueError(f"The search oracle requires {V3}")
     if (
         {"profile", "script"} & definition.keys()
-        or definition.get("sampling") not in (None, "scripted")
+        or definition["sampling"] != "scripted"
         or any("arm" in check for check in definition["checks"])
     ):
         raise ValueError("The search oracle needs a supported scripted design")

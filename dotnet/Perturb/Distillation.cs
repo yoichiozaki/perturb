@@ -13,7 +13,7 @@ public sealed partial record Run
         var run = Parse(utf8);
         Experiment.ValidateLabel(model);
         if (run.ApiVersion is not (Experiment.Version or Experiment.V3))
-            throw new FormatException("Distillation needs a v1 or v3alpha1 record.");
+            throw new FormatException("Distillation needs a v1 or v3 record.");
         var plan = run.Plan();
         var row = run.Results.SingleOrDefault(r => r.Trial == trial && r.Arm == "treatment");
         if (row is not { Outcome: "Failed" or "Inconclusive" }

@@ -18,7 +18,7 @@ Each step has exactly one of these keys, and only the keys listed with it. `agen
 
 - `{"mark": label, "agent"?}` records a mark, which an `after` rule can wait for.
 - `{"note": label, "agent"?}` records a note.
-- `{"read": operation, "value" | "posted", "into"?, "unchanged"?, "inside"?, "agent"?}` calls a read, which returns `value`, or `"yes"` or `"no"` as the arm's ledger holds the key `posted` or not. A selected `replace` returns its own value instead. `into` stores the result in a variable. With `"unchanged": true`, in a `perturb.dev/v3alpha1` run, a `replace` whose value equals the step's `value` raises `Unchanged`, so its injection is ineffective and the read goes on (R-CUSTOM-6); another value replaces the result as usual.
+- `{"read": operation, "value" | "posted", "into"?, "unchanged"?, "inside"?, "agent"?}` calls a read, which returns `value`, or `"yes"` or `"no"` as the arm's ledger holds the key `posted` or not. A selected `replace` returns its own value instead. `into` stores the result in a variable. With `"unchanged": true`, in a `perturb.dev/v3` run, a `replace` whose value equals the step's `value` raises `Unchanged`, so its injection is ineffective and the read goes on (R-CUSTOM-6); another value replaces the result as usual.
 - `{"write": operation, "key", "commit": "fresh" | "never" | "unknown", "again"?, "into"?, "inside"?, "agent"?}` calls a write. With `fresh` it commits, adding `key` to the arm's ledger, when the ledger does not hold `key` yet; with `never` it never commits. With `unknown` the ledger holds `key` afterwards, and the host reports that it cannot tell whether the write took effect, which records `unknown`; in a `v1` run that is a host defect. Only a committed write records `commit`. The reply is the key; `into` stores it if the caller receives it.
 - `{"settle": true}` calls the SDK's settle operation, completing every request still held. There is no automatic settle at script end. This lets a script distinguish an outstanding request from a completed one before measuring its ledger (R-LATE-4, R-LATE-7).
 - `{"call": operation, "inside"?, "agent"?}` calls an operation that neither reads nor writes.
@@ -57,7 +57,7 @@ Only `oracle.py` checks the rules for `spawn`, `join` and `omit` that span a who
 A result keeps `trial`, `arm`, `outcome`, `issues`, `metrics` and `events`, and under a definition that declares `facts` also `facts` and `decisions`, both empty when the arm ended without a decision (R-FACT-1). Each event is a list, in the record's order:
 
 1. `kind`, `name`, `agent` and `rule`;
-2. then `call` when the event has one (`inject`, `complete`, `commit` or `unknown` in `v3alpha1`);
+2. then `call` when the event has one (`inject`, `complete`, `commit` or `unknown` in `v3`);
 3. then `stop` and `exposure` for an injection that records them;
 4. then `["time", t]` in a timed arm;
 5. last, `"gather"` when the call ran in a gather of two or more members.

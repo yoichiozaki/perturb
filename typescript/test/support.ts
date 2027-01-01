@@ -4,10 +4,17 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
-import { ValidationError, readDocument } from "../src/index.js";
+import { V3, ValidationError, readDocument } from "../src/index.js";
 
 /** The repository root: this module runs from typescript/dist/test. */
 export const ROOT = resolve(fileURLToPath(import.meta.url), "../../../..");
+
+/** `definition` in `version`, with scripted sampling in perturb.dev/v3 alone: an earlier contract refuses it (ADR 0092). */
+export function under(version: string, definition: object): { [key: string]: unknown } {
+  const changed: { [key: string]: unknown } = { ...definition, apiVersion: version };
+  delete changed["sampling"];
+  return version === V3 ? { ...changed, sampling: "scripted" } : changed;
+}
 
 /** The names of the fields that a request came with, in lower case. */
 export function received(input: string | URL | Request, init: RequestInit | undefined): Set<string> {

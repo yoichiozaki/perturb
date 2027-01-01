@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-cBiZLeFSBa5DaUwv+HpANLLKz0Bl0USG8P3wmTHaRe0='; style-src 'sha256-Z6vdRJAkZ7p0sguhIZ+a1X8ybkCl8fFM0ABGTMKsj9k='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-dJFj7Fxze91wQvRLkuTXWZ4cdtIJ7TxmN/e+K7Ll/8A='; style-src 'sha256-Z6vdRJAkZ7p0sguhIZ+a1X8ybkCl8fFM0ABGTMKsj9k='">
 <title>Experiment report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -482,11 +482,11 @@ function outcome(row) {
 
 function eligible(run, row) {
   // As stats.json decides: Failed takes precedence over missing checks and missed injections on the wire, and in
-  // perturb.dev/v3alpha1 a treatment that ended on an unhandled fault, or that the call cap stopped after it broke a
+  // perturb.dev/v3 a treatment that ended on an unhandled fault, or that the call cap stopped after it broke a
   // calls check, after every rule applied failed (ADR 0060, ADR 0062).
   if (row?.arm !== "treatment" || !row.events.some(event => event.kind === "inject")) return false;
   const stopped = (row.issues.length === 1 && row.issues[0] === "unhandled") || row.issues.at(-1) === "exhausted";
-  if (run.apiVersion === "perturb.dev/v3alpha1" && stopped) {
+  if (run.apiVersion === "perturb.dev/v3" && stopped) {
     const applied = row.events.filter(event => event.kind === "inject" && (event.exposure ?? "applied") === "applied");
     return new Set(applied.map(event => event.rule)).size === run.design.faults.length;
   }

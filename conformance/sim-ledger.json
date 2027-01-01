@@ -1,6 +1,6 @@
 {
   "refund": {
-    "apiVersion": "perturb.dev/v3alpha1",
+    "apiVersion": "perturb.dev/v3",
     "name": "lost-refund-reply",
     "target": "payments",
     "hypothesis": "A lost reply and a stale status read must not cause a second refund.",
@@ -15,7 +15,8 @@
     "facts": [
       {"role": "post", "subject": [1, 1], "value": [3500, 3500], "revision": [1, 255]},
       {"role": "ledger", "seal": true}
-    ]
+    ],
+    "sampling": "scripted"
   },
   "refunds": [
     {"variant": "broken", "verdict": "violation", "posts": 2, "attempts": 2},
@@ -23,7 +24,7 @@
     {"variant": "dict", "verdict": "passed", "posts": 1, "attempts": 1}
   ],
   "sequence": {
-    "apiVersion": "perturb.dev/v3alpha1",
+    "apiVersion": "perturb.dev/v3",
     "name": "ledger-history",
     "target": "payments",
     "hypothesis": "Every reversal consumes a matching post, even if the audit read is delayed.",
@@ -42,7 +43,8 @@
       {"role": "credit", "subject": [0, 255], "value": [0, 1000000], "revision": [1, 255], "actor": [0, 255]},
       {"role": "void", "subject": [0, 255], "value": [0, 1000000], "revision": [1, 255], "actor": [0, 255]},
       {"role": "closed", "seal": true}
-    ]
+    ],
+    "sampling": "scripted"
   },
   "cases": [
     {

@@ -204,7 +204,7 @@ public static class Reports
         foreach (var (what, name, kind) in rules)
         {
             string path = Path.Combine(directory, name);
-            if (Path.Exists(path) && (kind == "any" || (kind == "v2") == IsSemantic(path)))
+            if (Path.Exists(path) && (kind == "any" || (kind == "v2") == IsSemantic(path, name)))
                 throw new ArgumentException(
                     $"{directory} holds {what}; write the {(output == "semantic" ? "semantic result" : output)} to another folder.",
                     nameof(directory));
@@ -242,11 +242,11 @@ public static class Reports
             ],
         };
 
-    // Whether the file is a perturb.dev/v2 document within its size limit; a file that cannot be read or parsed as a
-    // JSON object is not.
-    private static bool IsSemantic(string path)
+    // Whether the file is a perturb.dev/v2 document within the size limit of name, run.json or explore.json; a file that
+    // cannot be read or parsed as a JSON object is not.
+    internal static bool IsSemantic(string path, string name)
     {
-        long limit = Path.GetFileName(path) == "run.json" ? SemanticRun.ByteLimit : SemanticSearch.ByteLimit;
+        long limit = name == "run.json" ? SemanticRun.ByteLimit : SemanticSearch.ByteLimit;
         try
         {
             using var file = File.OpenRead(path);

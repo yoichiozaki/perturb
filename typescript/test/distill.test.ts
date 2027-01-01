@@ -21,7 +21,7 @@ import {
   type Capability,
   type RecordedTurn,
 } from "../src/index.js";
-import { ROOT } from "./support.js";
+import { ROOT, under } from "./support.js";
 
 type Json = Record<string, unknown>;
 const vectors = JSON.parse(readFileSync(join(ROOT, "conformance", "distill.json"), "utf8")) as {
@@ -55,6 +55,7 @@ function save(name: string, doc: Json): string {
 
 const base = {
   apiVersion: V3,
+  sampling: "scripted",
   name: "refund",
   target: "agent",
   hypothesis: "PrivatePromptMarker",
@@ -144,7 +145,7 @@ for (const item of vectors.scripts) {
 
 test("scripts are v3 only, bounded and bound to registered operations", () => {
   const script = { operation: "model", control: [["lookup_order"]], treatment: [[]] };
-  assert.throws(() => Experiment.parse({ ...base, apiVersion: VERSION, script }), ValidationError);
+  assert.throws(() => Experiment.parse(under(VERSION, { ...base, script })), ValidationError);
   const unknown = Experiment.parse({ ...base, script: { ...script, operation: "unregistered" } });
   assert.throws(() => unknown.validate(base.target, operations), ValidationError);
   const limit = Array(256).fill(Array(16).fill("lookup_order"));

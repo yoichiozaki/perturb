@@ -134,6 +134,60 @@ public sealed class ContractTests
         Assert.Equal(run, Run.Parse(System.Text.Encoding.UTF8.GetBytes(run.ToJson())));
     }
 
+    public static TheoryData<string> FrozenRecords() =>
+        new(Directory.GetFiles(Corpus("records", "v3"), "*.json").Select(Path.GetFileName).Order()!);
+
+    public static TheoryData<string> FrozenSearches() =>
+        new(Directory.GetFiles(Corpus("searches", "v3"), "*.json").Select(Path.GetFileName).Order()!);
+
+    // The kinds that the delivery target and the distilled agent's host register.
+    private static readonly HashSet<string> Registered = ["lost_key", "rate_limit"];
+
+    // Each file is named <runtime>-<definition>-<variant>.json; a record keeps its design without the hypothesis.
+    private static void Frozen(string name, string variant, IReadOnlyDictionary<string, string> manifest, JsonElement design)
+    {
+        string[] parts = Path.GetFileNameWithoutExtension(name).Split('-');
+        Assert.Equal((parts[0], parts[^1]), (manifest["perturb.sdk"], variant));
+        var definition = Experiment.Parse(File.ReadAllBytes(
+            Path.Combine(Corpus("definitions", "v3"), string.Join('-', parts[1..^1]) + ".json")), Registered);
+        Assert.Equal(Experiment.V3, definition.ApiVersion);
+        Assert.True(JsonElement.DeepEquals(definition.Definition(redact: true), design));
+    }
+
+    [Theory]
+    [MemberData(nameof(FrozenRecords))]
+    public void V3RecordsStayReadableAndKeepTheirBytes(string name)
+    {
+        var bytes = File.ReadAllBytes(Path.Combine(Corpus("records", "v3"), name));
+        var run = Run.Parse(bytes);
+        Frozen(name, run.Variant, run.Manifest, run.Design);
+        Assert.Equal(bytes, System.Text.Encoding.UTF8.GetBytes(run.ToJson()));
+    }
+
+    [Theory]
+    [MemberData(nameof(FrozenSearches))]
+    public void V3SearchesStayReadableAndKeepTheirBytes(string name)
+    {
+        var bytes = File.ReadAllBytes(Path.Combine(Corpus("searches", "v3"), name));
+        var found = Exploration.Parse(bytes);
+        Frozen(name, found.Variant, found.Manifest, found.Design.Definition());
+        Assert.Equal(bytes, System.Text.Encoding.UTF8.GetBytes(found.ToJson()));
+    }
+
+    [Fact]
+    public void TheV3CorpusIsWholeAndItsDefinitionsKeepTheirDesign()
+    {
+        // 15 definitions in two variants and 6 searches of them, by three runtimes.
+        int Count(string kind) => Directory.GetFiles(Corpus(kind, "v3"), "*.json").Length;
+        Assert.Equal((18, 90, 36), (Count("definitions"), Count("records"), Count("searches")));
+        foreach (var file in Directory.GetFiles(Corpus("definitions", "v3"), "*.json"))
+        {
+            var definition = Experiment.Parse(File.ReadAllBytes(file), Registered).Definition();
+            Assert.Equal(Experiment.V3, definition.GetProperty("apiVersion").GetString());
+            Assert.True(JsonElement.DeepEquals(definition, Experiment.Parse(definition.GetRawText(), Registered).Definition()));
+        }
+    }
+
     [Fact]
     public void FirstReleaseDefinitionsStillParseToTheSameDesign()
     {

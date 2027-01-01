@@ -265,8 +265,8 @@ public sealed class OutageTests
 
     private static string Plan(string faults, bool domains = true, string extra = "") =>
         $$"""
-        {"apiVersion":"perturb.dev/v3alpha1","name":"clock","target":"clock","hypothesis":"The clock behaves as the contract says.",
-         "trials":1,"seed":1,"faults":[{{faults}}],"checks":[{"kind":"require","event":"done"}]
+        {"apiVersion":"perturb.dev/v3","name":"clock","target":"clock","hypothesis":"The clock behaves as the contract says.",
+         "sampling":"scripted","trials":1,"seed":1,"faults":[{{faults}}],"checks":[{"kind":"require","event":"done"}]
          {{(domains ? ""","domains":{"store":["read"]}""" : "")}}{{extra}}}
         """;
 

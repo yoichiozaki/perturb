@@ -182,6 +182,7 @@ def test_provider_error_and_intermediate_text_are_distinct_turns():
 def test_script_shapes(case):
     definition = {
         "apiVersion": V3,
+        "sampling": "scripted",
         "name": "script",
         "target": "refund",
         "hypothesis": "No duplicate refunds.",

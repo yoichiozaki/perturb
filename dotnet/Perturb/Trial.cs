@@ -118,7 +118,7 @@ public sealed class ExperimentStoppedException : Exception
 
 /// <summary>
 /// Thrown by a replacement, or the fixture it calls, when the value it would return equals what the real read returns.
-/// A perturb.dev/v3alpha1 record then states the <c>replace</c> ineffective, and the call goes on to its later rules
+/// A perturb.dev/v3 record then states the <c>replace</c> ineffective, and the call goes on to its later rules
 /// and its read (ADR 0073); a v1 arm ends as Infrastructure Error.
 /// </summary>
 public sealed class UnchangedException : Exception
@@ -132,7 +132,7 @@ internal sealed class Schedule(Experiment experiment, int trial, bool enabled)
     internal int[] Applications { get; } = new int[experiment.Faults.Count];
     internal HashSet<string> Marks { get; } = [];
     internal int Calls { get; private set; }
-    // v3alpha1 consumes a response_loss limit when the write commits, not when it is called, so deferred writes
+    // v3 consumes a response_loss limit when the write commits, not when it is called, so deferred writes
     // cannot exceed it.
     internal bool AtCommit { get; } = experiment.ApiVersion == Experiment.V3;
 
@@ -252,7 +252,7 @@ internal sealed record Membership(Group Group, int Index);
 
 /// <summary>
 /// What exploration may place at one call: whether another member of its gather could go first, the custom kinds its
-/// adapter offers, and whether it committed. A v3alpha1 record shows the gather (<see cref="TraceEvent.Gather"/>) and
+/// adapter offers, and whether it committed. A v3 record shows the gather (<see cref="TraceEvent.Gather"/>) and
 /// the commit (the <see cref="TraceEvent.Call"/> of a commit event); a v1 record shows neither, and no record shows the
 /// offers.
 /// </summary>

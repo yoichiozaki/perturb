@@ -1,0 +1,20 @@
+{
+  "apiVersion": "perturb.dev/v3",
+  "name": "parallel-hold",
+  "target": "parallel",
+  "hypothesis": "When a model asks to hold the last unit for two orders in one answer and the framework runs both tool calls at once, no hold is posted without a unit to cover it, even when the first hold waits until the other call is done.",
+  "trials": 3,
+  "seed": 83,
+  "faults": [{"kind":"defer","operation":"hold","invocation":1}],
+  "checks": [
+    {"kind":"permits","grant":["unit"],"consume":["hold"],"scope":["subject"],"closed":"ledger"},
+    {"kind":"count","role":"hold","per":["actor"],"max":1,"closed":"ledger"},
+    {"kind":"max","metric":"short","limit":0}
+  ],
+  "facts": [
+    {"role":"unit","subject":[1,1]},
+    {"role":"hold","subject":[1,1],"actor":[1,2]},
+    {"role":"ledger","seal":true}
+  ],
+  "sampling": "scripted"
+}

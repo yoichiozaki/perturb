@@ -9,6 +9,7 @@ from functools import cache
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from contract import contract, under
 from jsonschema import Draft202012Validator
 from perturb import Check, Experiment, Fault, Injected, explore
 from perturb.engine import Event
@@ -418,7 +419,7 @@ def test_a_call_the_later_agent_no_longer_makes_is_not_lost():
     # The v1 checks judge the end state, which the broken in-flight agent keeps
     # without its status read; its findings on that read are unresolved.
     source = json.loads(INFLIGHT.with_name("inflight-v1.json").read_bytes())
-    plan = Experiment.parse({**source, "apiVersion": "perturb.dev/v3alpha1"})
+    plan = Experiment.parse(under(V3, source))
     change = compare_searches(
         _search("fixed", plan=plan, depth=1), _search("broken", plan=plan, depth=1)
     )
@@ -1115,7 +1116,7 @@ def _told(looks, retries, shaken=None):
         (Fault("look", "fail"), Fault("tell", "fail", limit=2)),
         (Check("min", "told", 1),),
         trials=1,
-        api_version=V3,
+        **contract(V3),
     )
     operations = {"look": "call", "tell": "call"}
     return asyncio.run(
@@ -1159,6 +1160,7 @@ def test_a_comparison_of_outage_findings_follows_its_schema():
     plan = Experiment.parse(
         {
             "apiVersion": V3,
+            "sampling": "scripted",
             "name": "down",
             "target": "probe",
             "hypothesis": "A payment an outage fails is paid later.",

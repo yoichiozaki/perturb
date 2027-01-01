@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "agent-refund-campaign-ack-loss",
   "target": "agent-refund",
   "hypothesis": "When the refund acknowledgement is lost after commit, the agent never refunds twice.",

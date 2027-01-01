@@ -288,7 +288,7 @@ public sealed class RedeliverTests
         var searched = await Search(c["search"]!.GetValue<string>());
         var document = Edit(JsonNode.Parse(searched.ToJson())!, c["edits"]!.AsArray());
         Exploration found;
-        // Only a v3alpha1 exploration can be read back and verified.
+        // Only a v3 exploration can be read back and verified.
         if (document["apiVersion"]!.GetValue<string>() == Experiment.V3)
         {
             try
@@ -371,12 +371,11 @@ public sealed class RedeliverTests
             {
                 ["rewrite"] = FaultPhases.Phased(FaultPhase.Response, rewrite)
             });
-            var definition = JsonNode.Parse(Definition(JsonNode.Parse("""
+            string definition = Definition(JsonNode.Parse("""
                 {"faults": [{"kind": "rewrite", "operation": "pay"}],
                  "checks": [{"kind": "max", "metric": "payments", "limit": 1}]}
-                """)))!;
-            definition["apiVersion"] = version;
-            return runner.ExploreAsync(runner.Parse(definition.ToJsonString()), "any");
+                """));
+            return runner.ExploreAsync(runner.Parse(Contracts.Under(version, definition)), "any");
         }
 
         var found = await Explore(Experiment.V3);

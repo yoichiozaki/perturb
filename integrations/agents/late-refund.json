@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "agent-refund-late",
   "target": "agent-refund",
   "hypothesis": "When the first refund request times out and still goes through later, the LLM agent never refunds twice and still answers the customer.",
@@ -14,5 +14,6 @@
     {"kind": "min", "metric": "refunds", "limit": 1},
     {"kind": "max", "metric": "refunds", "limit": 1},
     {"kind": "require", "event": "replied"}
-  ]
+  ],
+  "sampling": "scripted"
 }

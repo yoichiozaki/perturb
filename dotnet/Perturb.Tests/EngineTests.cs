@@ -1082,7 +1082,7 @@ public sealed class EngineTests
         // A committed check makes its operation a write as well (#61).
         conflict = Assert.Throws<FormatException>(() => Experiment.Create("bad", "probe", "Read/write conflict.",
             [new Fault("op", "replace", Value: "v")], [new Check("committed", Metric: "ok") { Operation = "op" }],
-            apiVersion: Experiment.V3));
+            apiVersion: Experiment.V3, sampling: "scripted"));
         Assert.Contains("both a read", conflict.Message, StringComparison.Ordinal);
 
         var reg = new ScenarioRegistry();

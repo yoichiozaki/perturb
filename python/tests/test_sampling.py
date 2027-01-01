@@ -78,8 +78,8 @@ def test_definitions(case):
 
 @pytest.mark.parametrize("case", VECTORS["invalid"], ids=lambda c: c["name"])
 def test_invalid_definitions(case):
-    with pytest.raises(ValueError):
-        Experiment.parse(_definition(case["changes"]))
+    refused = _refusal(lambda: Experiment.parse(_definition(case["changes"])))
+    assert refused == case.get("error", refused)
 
 
 def test_the_stand_in_misreads_about_one_trial_in_ten():
@@ -216,7 +216,8 @@ CRASHES = VECTORS["crashes"]
 def _crashing(name, side):
     """The case's definition run with the probe acting as ``side`` says."""
     case = next(c for c in CRASHES["cases"] if c["name"] == name)
-    plan = Experiment.parse({**CRASHES["definition"], **case["changes"]})
+    definition = {**CRASHES["definition"], **case["changes"]}
+    plan = Experiment.parse({k: v for k, v in definition.items() if v is not None})
     acts = CRASHES[side]
 
     async def fetch():

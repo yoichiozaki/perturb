@@ -138,7 +138,8 @@ test("reconcile.json: the outage is placed from each call into its domain, and t
 
 test("a decision is cited only for the check it decides", async () => {
   const plan = Experiment.parse({
-    apiVersion: "perturb.dev/v3alpha1",
+    apiVersion: "perturb.dev/v3",
+    sampling: "scripted",
     name: "mixed",
     target: "probe",
     hypothesis: "A failed notice is not lost.",

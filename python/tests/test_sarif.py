@@ -7,6 +7,7 @@ import sys
 from dataclasses import replace
 
 import pytest
+from contract import under
 from perturb import Check, Experiment, run
 from perturb.reporting import (
     _artifact_uri,
@@ -167,7 +168,7 @@ def test_a_comparison_fails_a_new_finding_and_warns_of_what_it_lost(tmp_path):
 
 def test_an_unresolved_finding_is_a_warning_though_the_comparison_passes(tmp_path):
     source = json.loads(INFLIGHT.with_name("inflight-v1.json").read_bytes())
-    plan = Experiment.parse({**source, "apiVersion": "perturb.dev/v3alpha1"})
+    plan = Experiment.parse(under("perturb.dev/v3", source))
     change = report_search_comparison(
         _search("fixed", plan=plan, depth=1),
         _search("broken", plan=plan, depth=1),

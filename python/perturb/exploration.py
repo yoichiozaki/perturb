@@ -60,9 +60,9 @@ MAX_PARALLEL = 64
 # page. Speculation never crosses that page ahead of an uncommitted result.
 _PAGE = 128
 _HALT_ERROR = "The exploration's halt or work differs from its replay"
-# The most a reader reads of a record: a perturb.dev/v3alpha1 record or
+# The most a reader reads of a record: a perturb.dev/v3 record or
 # explore.json may take all of it, a v1 or v1alpha1 record 96 MiB (#74). A
-# v3alpha1 search stops before a candidate would take its compact
+# v3 search stops before a candidate would take its compact
 # explore.json past it (#62).
 RECORD_LIMIT = 128 * 1024 * 1024
 # Keep the original size cut: six counts add at most four digits each,
@@ -75,7 +75,7 @@ _SIGNALS = ("fail", "timeout", "response_loss")
 # sample a failure rate (ADR 0027).
 _SAMPLED = (
     "A search enumerates fault schedules; it cannot sample independent trials. "
-    "Explore a copy without sampling, or with scripted sampling"
+    "Explore a copy with scripted sampling"
 )
 # A profile fixes the one fault that delivers its case (ADR 0028); a search
 # would judge schedules the profile's evaluator does not bind.
@@ -90,7 +90,7 @@ class Treatments:
     """A candidate's treatment arms by what they showed. ``failed`` counts those
     that failed with every fault fired and every declared change confirmed.
     ``missed`` counts those in which a fault did
-    not fire or, in perturb.dev/v3alpha1, never applied; a trial whose control
+    not fire or, in perturb.dev/v3, never applied; a trial whose control
     did not pass has no treatment. The observed
     failure rate is ``failed / (passed + failed)``."""
 
@@ -102,7 +102,7 @@ class Treatments:
 @dataclass(frozen=True)
 class Exposure:
     """What one rule of a candidate did in its treatment arms, in
-    perturb.dev/v3alpha1: the treatments in which its injections ``applied``
+    perturb.dev/v3: the treatments in which its injections ``applied``
     (one did), stayed ``unknown`` (none applied, one stayed unknown) or were
     ``ineffective`` (all were). A failure that lasts and an outage can inject
     in many calls of a treatment, which still counts once (#76); the
@@ -119,7 +119,7 @@ class Candidate:
     not pass.
 
     The verdict is ``violation`` when a treatment counts toward ``failed``,
-    ``passed`` when the run passed, ``ineffective`` in perturb.dev/v3alpha1
+    ``passed`` when the run passed, ``ineffective`` in perturb.dev/v3
     when every control passed and every treatment changed nothing (each is Not
     Exercised only because a fault that fired was ``ineffective`` at its call,
     never ``unknown``), and ``incomplete`` otherwise, including when only a
@@ -127,7 +127,7 @@ class Candidate:
     the verdict: one whose treatment failed for a violation, one with an arm
     that did not pass for an incomplete or ineffective candidate, and the first
     trial for a pass. ``exposures`` holds one :class:`Exposure` per fault in
-    perturb.dev/v3alpha1 and is empty in v1; ``exposed`` counts the treatments
+    perturb.dev/v3 and is empty in v1; ``exposed`` counts the treatments
     in which every rule applied (0 in v1)."""
 
     faults: tuple[Fault, ...]
@@ -190,7 +190,7 @@ class Extension:
 
 @dataclass(frozen=True)
 class Boundary:
-    """The space a perturb.dev/v3alpha1 search covered and what it left out.
+    """The space a perturb.dev/v3 search covered and what it left out.
 
     ``eligible`` fault sets could act at their calls: ``attempted`` ran
     (``passed``, ``violation``, ``incomplete`` and ``ineffective`` by verdict;
@@ -245,10 +245,10 @@ class Exploration:
     ``stopped_at`` records the cursor only when a stop truncated that count.
     ``varied``
     lists the calls the search did not explore because only some trials made
-    them. ``boundary`` is the searched space in perturb.dev/v3alpha1 and None
+    them. ``boundary`` is the searched space in perturb.dev/v3 and None
     in v1. ``baseline`` holds the rows of the definition's control arms, the
     only arms of the definition that a search runs, with their errors in memory
-    only; a v3alpha1 record keeps them in ``boundary``. A perturb.dev/v3alpha1
+    only; a v3 record keeps them in ``boundary``. A perturb.dev/v3
     search also states what the host ``registered`` (ADR 0052) and its
     ``manifest``, the provenance a run records.
     """
@@ -481,7 +481,7 @@ def _row(row: Trial, attempts: bool = False, facts: bool = False) -> dict[str, o
 
 
 def _missed(row: Trial, size: int) -> bool:
-    # A rule that did not fire, or in v3alpha1 never applied, cannot be credited
+    # A rule that did not fire, or in v3 never applied, cannot be credited
     # with a failure. An unhandled signal, or the call cap after a broken calls
     # check (#77), ends the arm before evaluation can add miss-N or unexposed-N
     # issues.
@@ -642,7 +642,7 @@ def _sites(
     member) and a kind offered there when that holds in every arm; its ordinal
     is its number among the arm's calls when that is the same in every arm.
 
-    With ``phases``, a perturb.dev/v3alpha1 search's, the same call comes
+    With ``phases``, a perturb.dev/v3 search's, the same call comes
     first when every arm's last injection, the candidate's last fault at its
     exact call, continued that call: its phase is set, and only a later phase
     goes there (ADR 0066). A delay counts only in a timed arm, where it moves
@@ -841,7 +841,7 @@ def _effects(
 ) -> list[_Effect]:
     """The effects a search places, in the order it places them at each site:
     the signals, ``defer``, each registered custom kind, each other effect the
-    definition names and then, in perturb.dev/v3alpha1, each failure that
+    definition names and then, in perturb.dev/v3, each failure that
     lasts and each outage the definition names, in its order (#76). A ``fail``
     or ``timeout`` rule with a ``limit`` above 1 lasts: it is placed from each
     call of its operation (and agent, if it names one) on, with its limit. An
@@ -1252,7 +1252,7 @@ async def _explore(
     kind on every call whose adapter offers it (the HTTP adapter offers
     ``cut``); each other effect of the plan's faults goes on every call of that
     fault's operation (and agent, if it names one). replace goes only on reads
-    and response_loss only on writes that committed. In perturb.dev/v3alpha1 a
+    and response_loss only on writes that committed. In perturb.dev/v3 a
     ``fail`` or ``timeout`` of the plan with a ``limit`` above 1 also goes on
     each call of its operation as a failure that lasts from that call, and an
     outage of the plan from each call into its domain, with the rule's limit,
@@ -1262,7 +1262,7 @@ async def _explore(
     that only some arms made are recorded in ``varied`` instead. At most
     ``budget`` candidates run; supersets of a violation are skipped. ``work``
     bounds proposals in v3, including pruned proposals and the drain. A
-    perturb.dev/v3alpha1 search also ends before it records a candidate that
+    perturb.dev/v3 search also ends before it records a candidate that
     would take its compact explore.json past ``RECORD_LIMIT``, which a reader
     reads at most; that candidate and the sets after it are omitted by size.
     Its record states the registered operations and kinds and the
@@ -1384,7 +1384,7 @@ async def _explore(
         baseline = resume.baseline or resume.boundary.baseline
         controls = [(row, {}) for row in baseline if row.arm == "control"]
         control = resume.control
-    # The phases of the registered kinds, which a perturb.dev/v3alpha1 search
+    # The phases of the registered kinds, which a perturb.dev/v3 search
     # uses to put a second effect on a call that its last one continued.
     phases = stated.kinds if stated is not None else None
     v3, facts = plan.api_version == V3, bool(plan.facts)
@@ -1447,7 +1447,7 @@ async def _explore(
     blockers = _blockers(plan)
     complete = control == "passed"
     # The compact explore.json the search has recorded so far, with its counts
-    # at their widest: a v3alpha1 search stops before a candidate would take it
+    # at their widest: a v3 search stops before a candidate would take it
     # past what a reader reads (#62).
     used, outgrown = 0, False
     if v3:

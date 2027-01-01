@@ -986,10 +986,11 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
         if (rules.Count == 0 && limits.Count == 0)
             throw new InvalidOperationException("State at least one invariant or goal first.");
         if (faults.Count == 0) throw new ArgumentException("Give at least one fault.", nameof(faults));
+        // Scripted is what perturb migrate writes for a design that stated none (ADR 0092); a search accepts no other.
         return Experiment.Create(name ?? Name, Name, $"The business rules of {Name} hold when a dependency fails",
             faults, [.. Checks()], trials ?? options.Trials, options.Seed, options.MaxCalls,
             faults.Select(f => f.Kind).Where(k => !Experiment.IsBuiltIn(k)).ToHashSet(StringComparer.Ordinal),
-            options.DeadlineMs, Experiment.V3);
+            options.DeadlineMs, Experiment.V3, sampling: "scripted");
     }
 
     private static readonly Check AnswerCheck = new("require", Event: Harness.Answered);

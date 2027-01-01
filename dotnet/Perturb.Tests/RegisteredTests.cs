@@ -4,7 +4,7 @@ using Xunit;
 
 namespace Perturb.Tests;
 
-/// <summary>What a perturb.dev/v3alpha1 record registered (ADR 0052, #71).</summary>
+/// <summary>What a perturb.dev/v3 record registered (ADR 0052, #71).</summary>
 public sealed class RegisteredTests
 {
     private static readonly DirectoryInfo Root = FindRoot();
@@ -273,6 +273,7 @@ public sealed class RegisteredTests
         var v1 = Definition(new Runner(ScenarioRegistry.BuiltIns()), "inflight", raw =>
         {
             raw["apiVersion"] = "perturb.dev/v1";
+            raw.AsObject().Remove("sampling");
             var checks = raw["checks"]!.AsArray();
             foreach (var check in checks.Where(c => c!["kind"]!.GetValue<string>() == "committed").ToArray())
                 checks.Remove(check);
@@ -287,6 +288,7 @@ public sealed class RegisteredTests
         var v1 = Definition(runner, "inflight", raw =>
         {
             raw["apiVersion"] = "perturb.dev/v1";
+            raw.AsObject().Remove("sampling");
             var checks = raw["checks"]!.AsArray();
             foreach (var check in checks.Where(c => c!["kind"]!.GetValue<string>() == "committed").ToArray())
                 checks.Remove(check);

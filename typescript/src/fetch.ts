@@ -60,7 +60,7 @@ export interface ProposalFixture {
  * Closed proposal.v1 fixture: two allowed subjects, one integer amount.
  *
  * Create one per arm, with the arm's tape, new Tape(session) for a
- * perturb.dev/v3alpha1 definition of the profile, and give it to faultFetch.
+ * perturb.dev/v3 definition of the profile, and give it to faultFetch.
  * The host, not the adapter, must record the SDK's decoded proposal before
  * applying its guard.
  */

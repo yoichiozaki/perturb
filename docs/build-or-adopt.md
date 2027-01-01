@@ -60,7 +60,7 @@ You can build every part of Perturb from tools you probably have: a mock library
 
 **What makes it hard.** The assertion is one more line that every test must remember. On a request the agent never makes, the test passes without it ([`test_a_mock_that_is_never_awaited_lets_the_test_pass`](../samples/diy/test_diy.py)).
 
-**Perturb.** A treatment in which a fault never fired is Not Exercised, and the run is incomplete (exit code 3), whatever the checks say. `perturb.dev/v3alpha1` goes further: an effect that fired but changed nothing, such as `malformed_arguments` on an answer without tool calls, is recorded as `ineffective`, and the trial is not counted as a pass.
+**Perturb.** A treatment in which a fault never fired is Not Exercised, and the run is incomplete (exit code 3), whatever the checks say. `perturb.dev/v3` goes further: an effect that fired but changed nothing, such as `malformed_arguments` on an answer without tool calls, is recorded as `ineffective`, and the trial is not counted as a pass.
 
 **Gain.** "The fault reached the agent" is part of the verdict, not a convention.
 
@@ -98,7 +98,7 @@ You can build every part of Perturb from tools you probably have: a mock library
 
 **What makes it hard.** Someone has to list every call and every fault that can act on it. A random rate rarely hits the one call that matters, and when it does, the failure has to be reproduced and kept.
 
-**Perturb.** `perturb explore` runs the definition once, then tries `fail`, `timeout`, `response_loss` (on writes that committed), `defer` inside gathers, the kinds each adapter offers and the definition's own faults at every call. It combines them up to a depth, breadth first, within a budget, and writes each finding as a definition that reproduces it ([Explore faults](guide/explore.md)). On the DIY desk it found the lost refund reply and also a failed order lookup that nobody asked for. The written finding fails on the broken desk and passes on the fixed one ([`test_exploration_finds_faults_nobody_wrote_a_test_for`](../samples/diy/test_diy.py)). A `perturb.dev/v3alpha1` search states what it covered and what it skipped, by reason, and `verify-search` re-derives those counts ([What a search covered](guide/explore.md#what-a-search-covered)).
+**Perturb.** `perturb explore` runs the definition once, then tries `fail`, `timeout`, `response_loss` (on writes that committed), `defer` inside gathers, the kinds each adapter offers and the definition's own faults at every call. It combines them up to a depth, breadth first, within a budget, and writes each finding as a definition that reproduces it ([Explore faults](guide/explore.md)). On the DIY desk it found the lost refund reply and also a failed order lookup that nobody asked for. The written finding fails on the broken desk and passes on the fixed one ([`test_exploration_finds_faults_nobody_wrote_a_test_for`](../samples/diy/test_diy.py)). A `perturb.dev/v3` search states what it covered and what it skipped, by reason, and `verify-search` re-derives those counts ([What a search covered](guide/explore.md#what-a-search-covered)).
 
 **Gain.** A failure found once becomes a regression test without anyone writing it, and a search says what it did not try.
 
@@ -145,7 +145,7 @@ You can build every part of Perturb from tools you probably have: a mock library
 
 **Build it yourself.** A loop and a counter, then a decision about how many trials are enough.
 
-**Perturb.** Every run reports the treatment failure rate with a 95% Wilson interval. `compare` adds Newcombe's interval and a paired McNemar test, and `pool` combines runs with different seeds. A `perturb.dev/v3alpha1` definition can declare `"sampling": "independent"` and a tolerance, so a run too small to rule that rate out is incomplete rather than passed ([measurement](measurement.md), [A pass states the failure rate it rules out](guide/measure.md#a-pass-states-the-failure-rate-it-rules-out)).
+**Perturb.** Every run reports the treatment failure rate with a 95% Wilson interval. `compare` adds Newcombe's interval and a paired McNemar test, and `pool` combines runs with different seeds. A `perturb.dev/v3` definition can declare `"sampling": "independent"` and a tolerance, so a run too small to rule that rate out is incomplete rather than passed ([measurement](measurement.md), [A pass states the failure rate it rules out](guide/measure.md#a-pass-states-the-failure-rate-it-rules-out)).
 
 ## Time
 
@@ -156,7 +156,7 @@ You can build every part of Perturb from tools you probably have: a mock library
 - [`FakeTimeProvider`](https://learn.microsoft.com/en-us/dotnet/core/extensions/timeprovider-testing) moves only code that takes a `TimeProvider`.
 - [Jest](https://jestjs.io/docs/timer-mocks) and [Vitest](https://vitest.dev/guide/mocking/timers) fake timers control timers only.
 
-**Perturb.** A `perturb.dev/v3alpha1` outage takes down the operations of a failure domain until a mark, a number of calls or a virtual duration, and `session.clock` moves virtual time through `delay` and the host's own waits ([Outages in virtual time](guide/time.md)). It has the same limit as the tools above: timers inside vendor SDKs still run in real time. Route waits through the clock and turn off SDK retries inside a domain ([limits](known-limitations.md#what-a-result-can-and-cannot-show)).
+**Perturb.** A `perturb.dev/v3` outage takes down the operations of a failure domain until a mark, a number of calls or a virtual duration, and `session.clock` moves virtual time through `delay` and the host's own waits ([Outages in virtual time](guide/time.md)). It has the same limit as the tools above: timers inside vendor SDKs still run in real time. Route waits through the clock and turn off SDK retries inside a domain ([limits](known-limitations.md#what-a-result-can-and-cannot-show)).
 
 ## Python, C# and TypeScript
 

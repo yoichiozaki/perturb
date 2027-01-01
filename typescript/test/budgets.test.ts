@@ -1,5 +1,5 @@
 /**
- * Call budgets (perturb.dev/v3alpha1, ADR 0062, #77), on the shared vectors in
+ * Call budgets (perturb.dev/v3, ADR 0062, #77), on the shared vectors in
  * conformance/budgets.json: a calls check bounds the calls of an operation, and
  * an agent that loops until the call cap stops it fails that check instead of
  * ending the run.

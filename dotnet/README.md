@@ -43,7 +43,7 @@ directory is `perturb-explore`.
 
 Runs follow the `perturb.dev/v1` contract. Each arm is aborted with the issue `deadline`
 when it exceeds `deadline_ms` (default 300000). Repeat `--manifest KEY=VALUE` on `run`, or on
-`explore` of a `perturb.dev/v3alpha1` definition, to record
+`explore` of a `perturb.dev/v3` definition, to record
 up to 32 host labels, such as a build or model revision, next to the automatic
 `perturb.*` entries. The manifest is provenance, not evidence: it never affects
 run equality or two-run comparisons, while `pool` requires identical host manifest entries
@@ -71,7 +71,7 @@ run.AssertPassed();
 `Comparison.Compute(before, after)` returns the same comparison as `perturb compare`,
 `Pool.Compute(runs)` and `Reports.WritePool(after, directory, before)` the same pool as `perturb pool`, and
 `runner.ExploreAsync(plan, variant, depth, budget)` and `Reports.WriteExploration(exploration, directory)` the same
-search as `perturb explore`, and `Exploration.Parse(bytes)` verifies a `perturb.dev/v3alpha1` `explore.json` by
+search as `perturb explore`, and `Exploration.Parse(bytes)` verifies a `perturb.dev/v3` `explore.json` by
 replaying its search, as `perturb verify-search` does. `SearchComparison.Compute(before, after)` and
 `Reports.WriteSearchComparison(before, after, directory)` compare two such searches as `perturb compare-search`
 does, failing only on a new finding ([guide](../docs/guide/explore.md#compare-two-searches-in-a-pull-request)).
@@ -88,10 +88,10 @@ Implement `Task<IReadOnlyDictionary<string,int>> ExecuteAsync(Trial trial,
 CancellationToken cancellationToken)`. Use `trial.Mark` for business milestones.
 `ReadAsync` accepts a string-producing delegate, or a typed delegate and replacement
 converter; a converter whose value would equal the real one throws
-`UnchangedException` (`perturb.dev/v3alpha1` only), and the read then runs with the
+`UnchangedException` (`perturb.dev/v3` only), and the read then runs with the
 `replace` recorded ineffective. `WriteAsync` requires `Task<Receipt<T>>`: set `Committed` only for a
 newly observed commit, not a successful retry, and return `Receipt<T>.Unknown(value)`
-when the host cannot tell (`perturb.dev/v3alpha1` only). `CallAsync<T>` is an opaque boundary.
+when the host cannot tell (`perturb.dev/v3` only). `CallAsync<T>` is an opaque boundary.
 Await all tasks, never nest operations in a hook, and pass the supplied cancellation
 token to the underlying action. Catch `InjectedFault` for simulated disruptions;
 do not swallow real cancellation or `ExperimentStoppedException`. An adapter should

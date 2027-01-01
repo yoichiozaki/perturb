@@ -81,11 +81,12 @@ for (const forgery of VECTORS.forged) {
 
 for (const invalid of VECTORS.invalid) {
   test(`an invalid goal is refused: ${String(invalid["name"])}`, () => {
-    const definition = {
+    const definition: Json = {
       ...VECTORS.definition,
       apiVersion: invalid["apiVersion"] ?? VECTORS.definition["apiVersion"],
       checks: [invalid["check"]],
     };
+    if (invalid["sampling"] === null) delete definition["sampling"];
     assert.ok(refused(() => Experiment.parse(definition)));
   });
 }

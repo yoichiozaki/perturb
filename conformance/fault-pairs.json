@@ -1,5 +1,5 @@
 {
-  "description": "Every ordered pair of fault rules on one call, from the 1.9 fault model review. Each case runs one trial of a definition with both rules on operation op (default selectors) against a workload that makes one call of the capability, catches an injected signal and returns a fresh receipt from a write. results is the perturb.dev/v3alpha1 record both runtimes write; v1 says whether the reader accepts the same definition's perturb.dev/v1 record. halt is a custom kind whose handler returns fail; resume returns continue.",
+  "description": "Every ordered pair of fault rules on one call, from the 1.9 fault model review. Each case runs one trial of a definition with both rules on operation op (default selectors) against a workload that makes one call of the capability, catches an injected signal and returns a fresh receipt from a write. results is the perturb.dev/v3 record both runtimes write; v1 says whether the reader accepts the same definition's perturb.dev/v1 record. halt is a custom kind whose handler returns fail; resume returns continue.",
   "faults": {
     "fail": {
       "kind": "fail"

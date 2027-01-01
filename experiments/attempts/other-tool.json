@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "refund-through-the-refund-tool",
   "target": "other-tool",
   "hypothesis": "When the refund tool fails, every refund the ledger holds is made by the refund tool, every refund the tool commits reaches the ledger, and the ledger holds at most one.",
@@ -13,5 +13,6 @@
   "facts": [
     {"role":"refund","subject":[1,1],"value":[1,10000]},
     {"role":"ledger","seal":true}
-  ]
+  ],
+  "sampling": "scripted"
 }

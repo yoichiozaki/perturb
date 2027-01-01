@@ -199,7 +199,8 @@ describe("sampling.json: a crash on the fault", () => {
 
   /** The case's definition run with the probe acting as side says. */
   function crashing(c: Json, side: "before" | "after"): Promise<Run> {
-    const plan = Experiment.parse({ ...(CRASHES["definition"] as Json), ...(c["changes"] as Json) });
+    const stated = Object.entries({ ...(CRASHES["definition"] as Json), ...(c["changes"] as Json) });
+    const plan = Experiment.parse(Object.fromEntries(stated.filter(([, value]) => value !== null)));
     const acts = CRASHES[side] as string;
     const fetch = async (): Promise<number> => 1;
     return run(

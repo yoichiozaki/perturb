@@ -282,7 +282,7 @@
     },
     {
       "about": "task_failed_after_commit sends the message, sees the write commit, and then answers that the agent failed the task: the agent's own task and context, a status message that says so, and the message in its history. The failed task reached the client, so the effect is applied.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "refunds",
       "request": {
         "jsonrpc": "2.0",
@@ -350,7 +350,7 @@
     },
     {
       "about": "A streaming message that task_failed_after_commit fails gets the failed task as a stream of one event, with the task and context that the agent's stream named rather than those of the message.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "notify",
       "request": {
         "jsonrpc": "2.0",
@@ -421,7 +421,7 @@
     },
     {
       "about": "An agent that answers a message with a JSON-RPC error has reported its own failure: task_failed_after_commit leaves the answer as it is, so its effect is ineffective and the treatment is Not Exercised, although the write committed.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "refunds",
       "remote": "error",
       "request": {
@@ -461,7 +461,7 @@
     },
     {
       "about": "An id in the agent's answer that is not Unicode text, here a lone surrogate, is skipped, so the failed task takes the message's task and context and nothing throws.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "refunds",
       "answer": [
         "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"task\":{\"id\":\"\\ud800\",\"contextId\":\"\\udc00\",\"status\":{\"state\":\"TASK_STATE_COMPLETED\"}}}}"
@@ -534,7 +534,7 @@
     },
     {
       "about": "In a stream, an id that is not Unicode text is skipped and a later event's id counts.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "notify",
       "answer": [
         "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"statusUpdate\":{\"taskId\":\"\\ud800\",\"contextId\":\"context-1\",\"status\":{\"state\":\"TASK_STATE_WORKING\"}}}}\n\n",
@@ -607,7 +607,7 @@
     },
     {
       "about": "No number decides anything: an answer with an integer of 5,000 digits, more than Python reads by default, is a result.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "refunds",
       "answer": [
         "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"task\":{\"id\":\"task-1\",\"contextId\":\"context-1\",\"metadata\":{\"n\":",
@@ -680,7 +680,7 @@
     },
     {
       "about": "An answer nested 64 arrays and objects deep, counting the outermost, is a result.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "refunds",
       "answer": [
         "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"task\":{\"id\":\"task-1\",\"contextId\":\"context-1\",\"metadata\":{\"d\":",
@@ -754,7 +754,7 @@
     },
     {
       "about": "An answer nested 65 deep is not a result in either SDK: it reaches the client as it is, and the effect is ineffective.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "refunds",
       "answer": [
         "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"task\":{\"id\":\"task-1\",\"contextId\":\"context-1\",\"metadata\":{\"d\":",
@@ -796,7 +796,7 @@
     },
     {
       "about": "When a property repeats in the agent's answer, its last value counts, as both SDKs' JSON readers keep it.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "refunds",
       "answer": [
         "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"task\":{\"id\":\"task-a\",\"contextId\":\"context-a\",\"id\":\"task-b\",\"contextId\":\"context-b\"}}}"
@@ -1511,7 +1511,7 @@
     },
     {
       "about": "task_failed_after_commit echoes a message nested 64 deep with the agent's own task and context ids.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "refunds",
       "body": [
         "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"SendMessage\",\"params\":{\"message\":{\"messageId\":\"m-1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"refund order-1\"}],\"contextId\":\"context-9\",\"taskId\":\"task-9\",\"metadata\":{\"d\":",
@@ -2404,7 +2404,7 @@
     },
     {
       "about": "After task_failed_after_commit, the agent's task methods agree with the fault rather than with the agent, which completed the task: GetTask gets the failed task, CancelTask -32002 and SubscribeToTask -32004. The same task id at another agent passes.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "refunds",
       "request": {
         "jsonrpc": "2.0",
@@ -2596,7 +2596,7 @@
     },
     {
       "about": "A task_failed_after_commit that left the agent's answer as it is failed no task, so a GetTask for the agent's task passes.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "refunds",
       "remote": "error",
       "request": {
@@ -2841,7 +2841,7 @@
     },
     {
       "about": "An answer whose repeated property hides a value nested 64 deep is a result.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "refunds",
       "answer": [
         "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"task\":{\"id\":\"task-1\",\"contextId\":\"context-1\",\"metadata\":{\"d\":",
@@ -2915,7 +2915,7 @@
     },
     {
       "about": "An answer whose repeated property hides a value nested 65 deep is not a result in either SDK: it reaches the client as it is, and the effect is ineffective.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "refunds",
       "answer": [
         "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"task\":{\"id\":\"task-1\",\"contextId\":\"context-1\",\"metadata\":{\"d\":",
@@ -3321,8 +3321,8 @@
       ]
     },
     {
-      "about": "A fixture that raises Unchanged says that its answer equals the remote agent's (ADR 0073): in perturb.dev/v3alpha1 the message is sent, the client gets the agent's result and replace is ineffective.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "about": "A fixture that raises Unchanged says that its answer equals the remote agent's (ADR 0073): in perturb.dev/v3 the message is sent, the client gets the agent's result and replace is ineffective.",
+      "apiVersion": "perturb.dev/v3",
       "agent": "orders",
       "request": {
         "jsonrpc": "2.0",
@@ -3446,7 +3446,7 @@
     },
     {
       "about": "In the agent's answer, such a name is none either, so the answer is a result.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "refunds",
       "answer": [
         "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"task\":{\"id\":\"task-b\",\"contextId\":\"context-b\",\"i\\udc00xxxxxxx\":1}},\"r\\ud800xxxxxxx\":1}"
@@ -4270,7 +4270,7 @@
       ]
     },
     {
-      "about": "A message whose connection drops after the agent took it records the commit in v3alpha1 and raises the HTTP library's error for a response that ended early; the lookup's fault never applies.",
+      "about": "A message whose connection drops after the agent took it records the commit in v3 and raises the HTTP library's error for a response that ended early; the lookup's fault never applies.",
       "agent": "refunds",
       "request": {
         "jsonrpc": "2.0",
@@ -4292,7 +4292,7 @@
         "operation": "lookup_order",
         "kind": "fail"
       },
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "drop": "after",
       "sent": true,
       "error": "response_ended",
@@ -4325,7 +4325,7 @@
         "operation": "issue_refund",
         "kind": "response_loss"
       },
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "drop": "after",
       "sent": true,
       "error": "response_ended",
@@ -4359,7 +4359,7 @@
         "operation": "issue_refund",
         "kind": "response_loss"
       },
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "drop": "before",
       "sent": false,
       "error": "response_ended",
@@ -4391,7 +4391,7 @@
         "operation": "issue_refund",
         "kind": "response_loss"
       },
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "drop": "down",
       "sent": true,
       "error": "response_ended",
@@ -4434,7 +4434,7 @@
     },
     {
       "about": "task_canceled sends the message, sees the write commit, and then answers that the agent canceled the task: the agent's own task and context in TASK_STATE_CANCELED, a status message that says so, and the message in its history. The task's methods agree: GetTask gets the canceled task and, as the task is terminal, CancelTask gets -32002 and SubscribeToTask -32004 with the state's name.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "refunds",
       "request": {
         "jsonrpc": "2.0",
@@ -4582,7 +4582,7 @@
     },
     {
       "about": "task_input_required answers, after the write commits, that the agent's own task waits for input: TASK_STATE_INPUT_REQUIRED, which is not terminal. GetTask gets the task; SubscribeToTask gets it as a stream of one event, which ends there; CancelTask cancels it and gets it in TASK_STATE_CANCELED, its status message moved to the end of its history and its status without one, as the A2A Python SDK's server answers when the agent cancels the task without a message. From then on the task is canceled: GetTask gets it so, CancelTask gets -32002 and SubscribeToTask -32004. Another agent's task passes.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "refunds",
       "request": {
         "jsonrpc": "2.0",
@@ -4855,7 +4855,7 @@
     },
     {
       "about": "A streaming message that task_input_required answers gets the task as a stream of one event, with the task and context that the agent's stream named.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "notify",
       "request": {
         "jsonrpc": "2.0",
@@ -4926,7 +4926,7 @@
     },
     {
       "about": "An agent that answers a message with a JSON-RPC error has reported its own failure: task_canceled leaves the answer as it is, so its effect is ineffective and the treatment is Not Exercised, and a GetTask for the agent's task passes.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "refunds",
       "remote": "error",
       "request": {
@@ -4980,7 +4980,7 @@
     },
     {
       "about": "When the connection fails after the agent handled the message, task_input_required never answers: the client gets the HTTP library's error, the effect is ineffective, and a GetTask for the agent's task passes.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "refunds",
       "drop": "after",
       "request": {
@@ -5030,7 +5030,7 @@
     },
     {
       "about": "late holds a message to an agent and answers the client as a timeout. Before the later call that it waits for, the adapter sends the held message as a copy that belongs to no client exchange (ADR 0064): the agent receives the other fields, without those that belong to the client's connection (Connection, Keep-Alive and the fields that Connection names). The commit is the held call's.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "refunds",
       "headers": [
         ["connection", "close, x-hop"],
@@ -5097,7 +5097,7 @@
     },
     {
       "about": "A held streaming message goes the same way, and the stream that the agent answers it with is read to the end.",
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "agent": "refunds",
       "request": {
         "jsonrpc": "2.0",

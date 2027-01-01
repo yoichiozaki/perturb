@@ -11,12 +11,17 @@ import tarfile
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from xml.etree import ElementTree as ET
 from xml.sax.saxutils import quoteattr
 
 from perturb.model import SDK_VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
+# The same release as SDK_VERSION, in SemVer's form (2.0.0-rc.1 for 2.0.0rc1).
+NUGET_VERSION = ET.parse(ROOT / "dotnet/Directory.Build.props").findtext(
+    "PropertyGroup/Version"
+)
 NPM = shutil.which("npm") or "npm"
 RUNTIMES = ("python", "dotnet", "typescript")
 # What the npm package holds: its manifest, readme and license, and the build of src.
@@ -285,7 +290,7 @@ def main():
                     "install",
                     "Perturb.Cli",
                     "--version",
-                    SDK_VERSION,
+                    NUGET_VERSION,
                     "--tool-path",
                     scripts,
                     "--source",
@@ -445,14 +450,14 @@ def main():
             "restore",
             "--source",
             DIST,
-            f"-p:PerturbVersion={SDK_VERSION}",
+            f"-p:PerturbVersion={NUGET_VERSION}",
             cwd=sample,
         )
         native = check(
             "dotnet",
             "run",
             "--no-restore",
-            f"-p:PerturbVersion={SDK_VERSION}",
+            f"-p:PerturbVersion={NUGET_VERSION}",
             cwd=sample,
         )
         installed = (
@@ -487,14 +492,14 @@ def main():
             "restore",
             "--source",
             DIST,
-            f"-p:PerturbVersion={SDK_VERSION}",
+            f"-p:PerturbVersion={NUGET_VERSION}",
             cwd=sample,
         )
         native = check(
             "dotnet",
             "run",
             "--no-restore",
-            f"-p:PerturbVersion={SDK_VERSION}",
+            f"-p:PerturbVersion={NUGET_VERSION}",
             cwd=sample,
         ).splitlines()
         assert native == first, (native, first)
@@ -502,7 +507,7 @@ def main():
         adapter = home / "adapter"
         adapter.mkdir()
         (adapter / "Adapter.csproj").write_text(
-            CONSUMER.format(version=SDK_VERSION), encoding="utf-8"
+            CONSUMER.format(version=NUGET_VERSION), encoding="utf-8"
         )
         (adapter / "Program.cs").write_text(ADAPTER, encoding="utf-8")
         (adapter / "nuget.config").write_text(isolated_config(), encoding="utf-8")

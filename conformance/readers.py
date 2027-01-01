@@ -1,7 +1,8 @@
 """The three readers on generated inputs (#94).
 
-The Python command line writes the bases of conformance/invalid-inputs.json,
-and two definitions stand beside them. Each mutant edits one base at random,
+The bases are those of conformance/invalid-inputs.json, which the Python
+command line writes or the frozen v3 corpus holds, and two definitions, which
+are only validated and resolved. Each mutant edits one base at random,
 from a seed, and goes to every reader of its kind in the three command lines,
 which must reach the same decision: the same exit code; on a refusal (exit 2)
 one line on stderr that starts 'perturb: ', nothing on stdout and no output
@@ -30,11 +31,13 @@ from tempfile import TemporaryDirectory
 from compare import PY, THREE, file_evidence
 
 VECTORS = json.loads(Path("conformance/invalid-inputs.json").read_bytes())
-# Definitions, which every command line reads before it runs anything.
+# Definitions, which every command line reads before it runs anything. A mutant
+# of one is not run: what it asks for could take minutes.
 DEFINITIONS = {
     "hold": "experiments/stock/hold.json",
     "refund": "experiments/refund.json",
 }
+EXECUTED = {"definition", "campaign"}
 DEFINITION_READERS = [["validate", "{input}"], ["run", "{input}", "--dry-run"]]
 # The values a replacement or an added member takes: every JSON type, integers
 # at the edges of 32 bits and of a double's exact range, and text beyond ASCII.
@@ -296,7 +299,7 @@ def disagreement(answers):
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--seed", type=int, default=94)
-    parser.add_argument("--count", type=int, default=96)
+    parser.add_argument("--count", type=int, default=176)
     parser.add_argument("--keep", type=Path, default=Path("artifacts/readers"))
     parser.add_argument("--base", action="append", help="only these bases")
     options = parser.parse_args(argv)
@@ -305,6 +308,12 @@ def main(argv):
         root = Path(directory)
         bases, readers = {}, {}
         for name, base in VECTORS["bases"].items():
+            if name in EXECUTED:
+                continue
+            readers[name] = VECTORS["readers"][name]
+            if "args" not in base:
+                bases[name] = Path(base["file"])
+                continue
             out = root / "bases" / name
             result = subprocess.run(
                 [*PY, *arguments(base["args"], {"out": str(out)})],
@@ -313,7 +322,6 @@ def main(argv):
             )
             assert result.returncode == base["exit"], (name, result)
             bases[name] = out / base["file"]
-            readers[name] = VECTORS["readers"][name]
         for name, path in DEFINITIONS.items():
             bases[name] = Path(path)
             readers[name] = DEFINITION_READERS

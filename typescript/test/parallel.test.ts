@@ -211,7 +211,8 @@ describe("the parallel target", () => {
 
 function member(): Experiment {
   return Experiment.parse({
-    apiVersion: "perturb.dev/v3alpha1",
+    apiVersion: "perturb.dev/v3",
+    sampling: "scripted",
     name: "member",
     target: "member",
     hypothesis: "h",

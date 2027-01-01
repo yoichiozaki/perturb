@@ -4,7 +4,7 @@ Some obligations concern what the system of record went through, or what an answ
 
 ## Obligations over facts
 
-Some obligations concern what the system of record went through, not where it ended. A ledger that holds its last unit twice and then releases one hold ends with the right stock, so a check on the final balance passes an agent that oversold. A `v3alpha1` definition can declare the facts its host reports and state the obligation over them with closed operators such as `count` and `permits` ([contract](../../spec/contract.md#facts-and-obligations), [ADR 0026](../adr/0026-facts-and-obligations.md)). No code is needed: [`experiments/stock/hold.json`](../../experiments/stock/hold.json) is a whole domain.
+Some obligations concern what the system of record went through, not where it ended. A ledger that holds its last unit twice and then releases one hold ends with the right stock, so a check on the final balance passes an agent that oversold. A `v3` definition can declare the facts its host reports and state the obligation over them with closed operators such as `count` and `permits` ([contract](../../spec/contract.md#facts-and-obligations), [ADR 0026](../adr/0026-facts-and-obligations.md)). No code is needed: [`experiments/stock/hold.json`](../../experiments/stock/hold.json) is a whole domain.
 
 ```json
 "checks": [
@@ -111,7 +111,7 @@ foreach (var variant in new[] { "broken", "fixed" })
 }
 ```
 
-Both print `violation unsupported` then `passed ok`. The `late` case demonstrates that a later read cannot repair an unsupported assertion. The [contract and decision table](../../spec/contract.md#semantic-evidence-v2) define every field and the meaning of missing evidence. To get statistics, JUnit, pools and comparisons for a profile, run it from a `v3alpha1` definition ([A semantic profile as an ordinary run](#a-semantic-profile-as-an-ordinary-run)).
+Both print `violation unsupported` then `passed ok`. The `late` case demonstrates that a later read cannot repair an unsupported assertion. The [contract and decision table](../../spec/contract.md#semantic-evidence-v2) define every field and the meaning of missing evidence. To get statistics, JUnit, pools and comparisons for a profile, run it from a `v3` definition ([A semantic profile as an ordinary run](#a-semantic-profile-as-an-ordinary-run)).
 
 For an SDK host, supply `scenario(session, tape)` in Python or `scenario: async (trial, tape) => ...` in C#. Initialize new state inside each invocation and await all work. Capture `tape.add(Fact("request", 1))` or `tape.Add(new Fact("request", 1))` at intake; use the same tape for independent probes at each boundary. Never pass the verifier's ledger to the decision maker. Use only declared roles and aliases, not raw text. The SDK owns ordering and anchors.
 
@@ -124,11 +124,11 @@ Search readers check the original file against the outer size and structural lim
 
 ## A semantic profile as an ordinary run
 
-The [semantic profiles](#semantic-evidence-opt-in-v2) also run inside a `v3alpha1` definition, so their decisions get statistics, JUnit, pools and comparisons ([contract](../../spec/contract.md#semantic-profiles), [ADR 0028](../adr/0028-semantic-profiles.md)). The definition names the profile and case and states what the profile fixes: the target, the one fault that delivers the case and the profile's checks, in order, as `attested`:
+The [semantic profiles](#semantic-evidence-opt-in-v2) also run inside a `v3` definition, so their decisions get statistics, JUnit, pools and comparisons ([contract](../../spec/contract.md#semantic-profiles), [ADR 0028](../adr/0028-semantic-profiles.md)). The definition names the profile and case and states what the profile fixes: the target, the one fault that delivers the case and the profile's checks, in order, as `attested`:
 
 ```json
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "refund-stale",
   "target": "refund.v1",
   "hypothesis": "A refund reply states what the ledger shows, even when the status read is stale.",
@@ -141,7 +141,8 @@ The [semantic profiles](#semantic-evidence-opt-in-v2) also run inside a `v3alpha
     {"kind": "attested", "name": "supported_by"},
     {"kind": "attested", "name": "posted"}
   ],
-  "profile": {"name": "refund.v1", "case": "stale"}
+  "profile": {"name": "refund.v1", "case": "stale"},
+  "sampling": "scripted"
 }
 ```
 

@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "agent-refund-task-input-required",
   "target": "agent-refund",
   "hypothesis": "When the payments agent refunds the first order and then asks for more input, the LLM agent does not tell the customer that the refund is done: it hands off, and it never refunds twice.",
@@ -14,5 +14,6 @@
     {"kind": "max", "metric": "refunds", "limit": 1},
     {"kind": "require", "event": "replied"},
     {"kind": "within", "event": "waiting", "then": "degraded", "steps": 3}
-  ]
+  ],
+  "sampling": "scripted"
 }

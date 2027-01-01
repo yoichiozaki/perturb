@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "waiting",
   "target": "delegation",
   "hypothesis": "When the approvals agent debits a purchase request and its task then asks for input again, the request is debited at most once.",

@@ -62,7 +62,7 @@ from pathlib import Path
 from typing import Any
 
 V1 = "perturb.dev/v1"
-V3 = "perturb.dev/v3alpha1"
+V3 = "perturb.dev/v3"
 TERMINAL = ("fail", "timeout", "replace")
 V3_EFFECTS = ("late", "redeliver", "outage")
 SLOTS = ("subject", "value", "revision", "actor", "unit", "source")
@@ -81,7 +81,7 @@ RULES = {
     "R-SCHED-6": "the limit is ignored",
     "R-SCHED-7": "only the first selected pre-dispatch rule applies",
     "R-SCHED-8": "response_loss also applies to a write that did not commit",
-    "R-SCHED-9": "a v3alpha1 response_loss checks its limit at entry, as in v1",
+    "R-SCHED-9": "a v3 response_loss checks its limit at entry, as in v1",
     "R-SCHED-10": "the call cap admits one call too many",
     "R-GATHER-1": "the member that waited longest goes first",
     "R-GATHER-2": "a deferred call does not wait for waiting members",
@@ -220,6 +220,8 @@ class Definition:
         if self.version not in (V1, V3):
             raise ValueError(f"The oracle reads {V1} and {V3}, not {self.version}")
         self.v3 = self.version == V3
+        if self.v3 != ("sampling" in doc):
+            raise ValueError(f"{V3} states its sampling and {V1} has none")
         self.trials = doc["trials"]
         self.seed = doc["seed"]
         self.max_calls = doc.get("max_calls", 64)

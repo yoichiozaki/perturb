@@ -105,6 +105,23 @@ public sealed class MigrationTests : IDisposable
         Directory.GetFiles(folder).ToDictionary(file => Path.GetFileName(file), File.ReadAllText);
 
     [Fact]
+    public async Task AFindingOfThePreviewReproducesOnceMigrated()
+    {
+        // Perturb 1.20 wrote a harness's finding as perturb.dev/v3alpha1, with no sampling.
+        var (_, document) = await HarnessTests.LostReplyAsync(root);
+        document["apiVersion"] = "perturb.dev/v3alpha1";
+        Assert.True(document.Remove("sampling"));
+        string path = HarnessTests.Saved(root, document, "preview.json");
+        var refused = await Assert.ThrowsAsync<FormatException>(() =>
+            HarnessTests.Build().ReproduceAsync(path, "Charge order o-1"));
+        Assert.Equal("perturb.dev/v3alpha1 was a preview of perturb.dev/v3: run perturb migrate on this definition " +
+            "to write it in perturb.dev/v3", refused.Message);
+        Assert.Equal(0, (await Perturb("migrate", path)).Code);
+        Assert.Equal("violation", (await HarnessTests.Build().ReproduceAsync(path, "Charge order o-1")).Verdict);
+        (await HarnessTests.Build(retries: false).ReproduceAsync(path, "Charge order o-1")).AssertPassed();
+    }
+
+    [Fact]
     public async Task CheckWritesNothingAndExits1WhenADefinitionWouldChange()
     {
         string folder = Folder();

@@ -108,7 +108,7 @@ class Injected(Exception):
 
 class Unchanged(Exception):
     """Raised by a replacement, or the fixture it calls, when the value it would
-    return equals what the real read returns. A perturb.dev/v3alpha1 record then
+    return equals what the real read returns. A perturb.dev/v3 record then
     states the ``replace`` ineffective, and the call goes on to its later rules
     and its read (ADR 0073); a v1 arm ends as Infrastructure Error."""
 
@@ -136,7 +136,7 @@ class ExperimentStopped(BaseException):
 class Receipt(Generic[T]):
     """What a write did: its value for the agent, whether it changed state and
     the exception its action ended in. ``committed`` is None when the host
-    cannot tell; only perturb.dev/v3alpha1 definitions record that, as an
+    cannot tell; only perturb.dev/v3 definitions record that, as an
     ``unknown`` event."""
 
     value: T
@@ -154,7 +154,7 @@ class Receipt(Generic[T]):
     def failed(error: Exception, committed: bool | None) -> Receipt[Any]:
         """A receipt for a write whose action raised ``error``, saying whether
         it changed state first (None when the host cannot tell). In
-        perturb.dev/v3alpha1 the call records the commit or the unknown effect
+        perturb.dev/v3 the call records the commit or the unknown effect
         and then raises ``error`` to the agent, unless a ``response_loss``
         selected for the call applies after the commit and raises in its
         place. In perturb.dev/v1 the call only raises ``error``."""
@@ -170,16 +170,16 @@ class Event:
     name: str
     agent: str
     rule: int = 0
-    # perturb.dev/v3alpha1 only: the seq of the call an injection or commit
+    # perturb.dev/v3 only: the seq of the call an injection or commit
     # belongs to, whether an injection ended that call, and what it did to the
     # call: applied, ineffective or unknown.
     call: int = 0
     stop: bool | None = None
     exposure: str | None = None
-    # perturb.dev/v3alpha1 only: a call made inside a gather with another
+    # perturb.dev/v3 only: a call made inside a gather with another
     # member, where exploration can hold it with defer.
     gather: bool = False
-    # perturb.dev/v3alpha1 with domains only (ADR 0030): the arm's virtual
+    # perturb.dev/v3 with domains only (ADR 0030): the arm's virtual
     # clock, in milliseconds, when the event was recorded.
     time: int | None = None
 
@@ -215,7 +215,7 @@ class Trial:
     # one an attached agent's request handler raised, for the calling test
     # only. Records never contain it: its text can hold customer data.
     error: BaseException | None = field(default=None, compare=False, repr=False)
-    # perturb.dev/v3alpha1 with declared facts (ADR 0026): what the host
+    # perturb.dev/v3 with declared facts (ADR 0026): what the host
     # reported, and one decision for each fact check. A row that ended without
     # a decision keeps neither, as it keeps no metrics.
     facts: tuple[Fact, ...] = ()
@@ -243,7 +243,7 @@ class Assurance(TypedDict):
 
 def _evaluable(row: Trial, run: Run) -> bool:
     """A treatment whose outcome the statistics count: Passed or Failed, with
-    injection evidence and only check issues. In perturb.dev/v3alpha1 a
+    injection evidence and only check issues. In perturb.dev/v3 a
     treatment that ended on an unhandled fault, or that the call cap stopped
     after it broke a calls check, after every rule applied counts too, as a
     failure (ADR 0060, ADR 0062); v1 leaves it out."""
@@ -378,7 +378,7 @@ class Run:
     # Provenance differs by SDK and host; two runs with the same evidence are equal.
     manifest: Mapping[str, str] = field(default_factory=dict, compare=False)
     api_version: str = VERSION
-    # What the host registered (ADR 0052), stated by perturb.dev/v3alpha1
+    # What the host registered (ADR 0052), stated by perturb.dev/v3
     # records only; a declaration, not evidence.
     registered: Registered | None = field(default=None, compare=False)
 
@@ -539,7 +539,7 @@ def phased(phase: Phase, handler: Intervention) -> Intervention:
     """Declare where the effect of a custom kind whose handler continues acts:
     ``dispatch`` (what is sent, or whether it is), ``response`` (what comes
     back) or ``admit`` (before the call is sent, the default). In
-    perturb.dev/v3alpha1, ``run`` and ``explore`` refuse two rules that could act
+    perturb.dev/v3, ``run`` and ``explore`` refuse two rules that could act
     in one dispatch or response phase of one call. The phase travels with the
     returned handler through dictionary merges; wrapping it again loses it."""
     if phase not in ("admit", "dispatch", "response"):
@@ -579,7 +579,7 @@ class _Schedule:
         self._counts = [0] * len(self.faults)
         self.hits = [0] * len(self.faults)
         self.calls = 0
-        # v3alpha1 consumes a response_loss limit when the write commits, not
+        # v3 consumes a response_loss limit when the write commits, not
         # when it is called, so deferred writes cannot exceed it.
         self.at_commit = plan.api_version == V3
         # The arm's virtual clock in milliseconds (ADR 0030), the outages that
@@ -749,7 +749,7 @@ class _Late:
 class _Facts:
     """What exploration may place at one call: whether another member of its
     gather could go first, the custom kinds its adapter offers, and whether it
-    committed. A perturb.dev/v3alpha1 record shows the gather (``gather``) and
+    committed. A perturb.dev/v3 record shows the gather (``gather``) and
     the commit (the ``call`` of a ``commit`` event); a v1 record shows neither,
     and no record shows the offers."""
 
@@ -1367,7 +1367,7 @@ class Session:
         ``continue``: ``applied`` if it changed what the agent received, False if
         it changed nothing, as a rewrite of a response that has nothing to
         rewrite. ``attempt`` and ``rule`` name the injection, as its
-        ``FaultContext`` does. A perturb.dev/v3alpha1 record states the answer;
+        ``FaultContext`` does. A perturb.dev/v3 record states the answer;
         an injection nobody reports stays ``unknown``. Reporting an injection
         that does not wait for a report is a host defect: the arm ends as
         Infrastructure Error."""
@@ -1410,7 +1410,7 @@ class Session:
 
     def observe(self, fact: Fact) -> None:
         """Report a fact of the system of record, such as a posted hold or a
-        complete ledger, for the definition's fact checks (perturb.dev/v3alpha1,
+        complete ledger, for the definition's fact checks (perturb.dev/v3,
         ADR 0026). The record anchors it after the events recorded so far and
         names the call whose operation reports it, or none outside an operation.
 
@@ -1627,7 +1627,7 @@ class Session:
 
     async def settle(self) -> None:
         """Complete every request that a ``late`` injection still holds, in the
-        order their calls were admitted (perturb.dev/v3alpha1, ADR 0064). Call
+        order their calls were admitted (perturb.dev/v3, ADR 0064). Call
         it when the agent has finished and before measuring: a request that
         never completes leaves its injection ineffective, so the arm is Not
         Exercised. It does nothing when nothing is held. Calling it inside an
@@ -2356,7 +2356,7 @@ def evaluate(
         elif result is None:
             issues.append(f"missing-{n}")
     if treatment:
-        # A rule that never fired is missed. In perturb.dev/v3alpha1 a rule
+        # A rule that never fired is missed. In perturb.dev/v3 a rule
         # that fired but never applied (it changed nothing, or nobody reported
         # what it did) is unexposed: neither can show what the agent does
         # under the fault. v1 records carry no exposure.
@@ -2451,7 +2451,7 @@ def registrations(
     operations: Mapping[str, Capability],
     interventions: Mapping[str, Intervention] | None = None,
 ) -> Registered:
-    """What a perturb.dev/v3alpha1 record states the host registered: each
+    """What a perturb.dev/v3 record states the host registered: each
     operation's capability and each custom kind's phase (ADR 0052)."""
     return Registered(
         dict(sorted(operations.items())),

@@ -1,7 +1,7 @@
 {
-  "description": "Virtual time for the members of a gather (perturb.dev/v3alpha1, ADR 0065). Every run starts from definition and applies changes (a null value removes the field); its members run at once in one session.gather, member i (from 1) as agent mi, each interpreting its script against the target concurrent with the operations given: sleep waits on the arm's clock, loop waits 1 ms that many times, call and write make the call (a write commits), slow makes a call of slow whose action waits that many ms on the clock, mark records that mark, and an injected signal is caught. The metric calls counts the calls of all members. A run states its verdict and results; its forgeries are edits to its record that every reader refuses.",
+  "description": "Virtual time for the members of a gather (perturb.dev/v3, ADR 0065). Every run starts from definition and applies changes (a null value removes the field); its members run at once in one session.gather, member i (from 1) as agent mi, each interpreting its script against the target concurrent with the operations given: sleep waits on the arm's clock, loop waits 1 ms that many times, call and write make the call (a write commits), slow makes a call of slow whose action waits that many ms on the clock, mark records that mark, and an injected signal is caught. The metric calls counts the calls of all members. A run states its verdict and results; its forgeries are edits to its record that every reader refuses.",
   "definition": {
-    "apiVersion": "perturb.dev/v3alpha1",
+    "apiVersion": "perturb.dev/v3",
     "name": "concurrent",
     "target": "concurrent",
     "hypothesis": "The members of a gather share the arm's clock.",
@@ -24,7 +24,8 @@
       "service": [
         "a"
       ]
-    }
+    },
+    "sampling": "scripted"
   },
   "operations": {
     "a": "call",

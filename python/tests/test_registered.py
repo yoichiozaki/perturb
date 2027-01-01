@@ -1,4 +1,4 @@
-"""What a perturb.dev/v3alpha1 record registered (ADR 0052, #71)."""
+"""What a perturb.dev/v3 record registered (ADR 0052, #71)."""
 
 import asyncio
 import copy
@@ -8,6 +8,7 @@ from functools import cache
 from pathlib import Path
 
 import pytest
+from contract import contract
 from perturb import Experiment, Registered, explore, run
 from perturb.reporting import (
     _read_document,
@@ -209,7 +210,7 @@ def test_a_v3_run_registers_at_most_256_operations():
     # v1 records list no registrations, so the bound does not apply there.
     v1 = replace(
         plan,
-        api_version="perturb.dev/v1",
+        **contract("perturb.dev/v1"),
         checks=tuple(c for c in plan.checks if c.kind != "committed"),
     )
     assert asyncio.run(run(v1, workload, target=plan.target, operations=many))

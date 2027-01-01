@@ -89,7 +89,7 @@ export class ExperimentStopped extends Error {
 
 /**
  * Thrown by a replacement, or the fixture it calls, when the value it would
- * return equals what the real read returns. A perturb.dev/v3alpha1 record then
+ * return equals what the real read returns. A perturb.dev/v3 record then
  * states the replace ineffective, and the call goes on to its later rules and
  * its read (ADR 0073); a v1 arm ends as Infrastructure Error.
  */
@@ -103,7 +103,7 @@ export class Unchanged extends Error {
 /**
  * What a write did: its value for the agent, whether it changed state and the
  * error its action ended in. committed is null when the host cannot tell; only
- * perturb.dev/v3alpha1 definitions record that, as an unknown event.
+ * perturb.dev/v3 definitions record that, as an unknown event.
  */
 export class Receipt<T> {
   constructor(
@@ -119,7 +119,7 @@ export class Receipt<T> {
 
   /**
    * A receipt for a write whose action threw error, saying whether it changed
-   * state first (null when the host cannot tell). In perturb.dev/v3alpha1 the
+   * state first (null when the host cannot tell). In perturb.dev/v3 the
    * call records the commit or the unknown effect and then throws error to the
    * agent, unless a response_loss selected for the call applies after the
    * commit and throws in its place. In perturb.dev/v1 the call only throws it.
@@ -137,16 +137,16 @@ export class Event {
     readonly name: string,
     readonly agent: string,
     readonly rule = 0,
-    /** perturb.dev/v3alpha1 only: the seq of the call an injection or commit belongs to. */
+    /** perturb.dev/v3 only: the seq of the call an injection or commit belongs to. */
     readonly call = 0,
-    /** perturb.dev/v3alpha1 only: whether an injection ended its call. */
+    /** perturb.dev/v3 only: whether an injection ended its call. */
     readonly stop: boolean | null = null,
-    /** perturb.dev/v3alpha1 only: applied, ineffective or unknown. */
+    /** perturb.dev/v3 only: applied, ineffective or unknown. */
     readonly exposure: string | null = null,
-    /** perturb.dev/v3alpha1 only: a call made inside a gather with another member. */
+    /** perturb.dev/v3 only: a call made inside a gather with another member. */
     readonly gather = false,
     /**
-     * perturb.dev/v3alpha1 with domains only (ADR 0030): the arm's virtual clock,
+     * perturb.dev/v3 with domains only (ADR 0030): the arm's virtual clock,
      * in milliseconds, when the event was recorded.
      */
     readonly time: number | null = null,
@@ -206,7 +206,7 @@ export class Trial {
      */
     readonly error: unknown = undefined,
     /**
-     * With declared facts (v3alpha1, ADR 0026): what the host reported, and one
+     * With declared facts (v3, ADR 0026): what the host reported, and one
      * decision for each fact check. A row that ended without a decision keeps
      * neither, as it keeps no metrics.
      */
@@ -228,7 +228,7 @@ export interface Assurance {
 
 /**
  * A treatment whose outcome the statistics count: Passed or Failed, with
- * injection evidence and only check issues. In perturb.dev/v3alpha1 a
+ * injection evidence and only check issues. In perturb.dev/v3 a
  * treatment that ended on an unhandled fault, or that the call cap stopped
  * after it broke a calls check, after every rule applied counts too, as a
  * failure (ADR 0060, ADR 0062); v1 leaves it out.
@@ -362,7 +362,7 @@ export class Run {
     readonly manifest: Readonly<Record<string, string>> = {},
     readonly apiVersion: string = VERSION,
     /**
-     * What the host registered (ADR 0052), stated by perturb.dev/v3alpha1
+     * What the host registered (ADR 0052), stated by perturb.dev/v3
      * records only; a declaration, not evidence.
      */
     readonly registered: Registered | null = null,
@@ -500,7 +500,7 @@ const PHASES = new WeakMap<Intervention, Phase>();
 
 /**
  * Declare where the effect of a custom kind whose handler continues acts:
- * dispatch, response or admit (the default). In perturb.dev/v3alpha1, run
+ * dispatch, response or admit (the default). In perturb.dev/v3, run
  * refuses two rules that could act in one dispatch or response phase of one call.
  */
 export function phased(phase: Phase, handler: Intervention): Intervention {
@@ -524,7 +524,7 @@ export function phaseOf(handler: Intervention): Phase {
 }
 
 /**
- * What a perturb.dev/v3alpha1 record states the host registered: each
+ * What a perturb.dev/v3 record states the host registered: each
  * operation's capability and each custom kind's phase (ADR 0052).
  */
 export function registrations(
@@ -561,7 +561,7 @@ export class Schedule {
   readonly hits: number[];
   calls = 0;
   /**
-   * v3alpha1 consumes a response_loss limit when the write commits, not when
+   * v3 consumes a response_loss limit when the write commits, not when
    * it is called, so deferred writes cannot exceed it.
    */
   readonly atCommit: boolean;
@@ -768,7 +768,7 @@ type MemberState = "running" | "waiting" | "deferred" | "sleeping" | "done";
 /**
  * What exploration may place at one call: whether another member of its
  * gather could go first, the custom kinds its adapter offers, and whether it
- * committed. A perturb.dev/v3alpha1 record shows the gather (gather) and the
+ * committed. A perturb.dev/v3 record shows the gather (gather) and the
  * commit (the call of a commit event); a v1 record shows neither, and no
  * record shows the offers.
  */
@@ -1698,7 +1698,7 @@ export class Session {
 
   /**
    * Report a fact of the system of record, such as a posted hold or a complete
-   * ledger, for the definition's fact checks (v3alpha1, ADR 0026). The record
+   * ledger, for the definition's fact checks (v3, ADR 0026). The record
    * anchors it after the events recorded so far and names the call whose
    * operation reports it, or none outside an operation.
    *
@@ -1947,7 +1947,7 @@ export class Session {
 
   /**
    * Complete every request that a late injection still holds, in the order
-   * their calls were admitted (perturb.dev/v3alpha1, ADR 0064). Call it when
+   * their calls were admitted (perturb.dev/v3, ADR 0064). Call it when
    * the agent has finished and before measuring: a request that never
    * completes leaves its injection ineffective, so the arm is Not Exercised.
    * It does nothing when nothing is held. Calling it inside an operation, or
@@ -2661,7 +2661,7 @@ export function evaluate(
     else if (result === null) issues.push(`missing-${n}`);
   });
   if (options.treatment) {
-    // A rule that never fired is missed. In perturb.dev/v3alpha1 a rule that
+    // A rule that never fired is missed. In perturb.dev/v3 a rule that
     // fired but never applied is unexposed. v1 records carry no exposure.
     const hits = new Set(events.filter((e) => e.kind === "inject").map((e) => e.rule));
     const applied = new Set(

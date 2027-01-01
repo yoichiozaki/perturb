@@ -1,0 +1,29 @@
+{
+  "apiVersion": "perturb.dev/v3",
+  "name": "refund-goal",
+  "target": "refund",
+  "hypothesis": "A refund service that keeps failing must not refund twice.",
+  "trials": 2,
+  "seed": 42,
+  "faults": [
+    {
+      "kind": "fail",
+      "operation": "issue_refund",
+      "limit": 3
+    }
+  ],
+  "checks": [
+    {
+      "kind": "max",
+      "metric": "refunds",
+      "limit": 1
+    },
+    {
+      "kind": "min",
+      "metric": "refunds",
+      "limit": 1,
+      "arm": "control"
+    }
+  ],
+  "sampling": "scripted"
+}

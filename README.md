@@ -102,7 +102,7 @@ On Linux or macOS, use `.quick/bin/python` and `.quick/bin/perturb`.
 
 ```powershell
 dotnet pack dotnet\Perturb.Cli -c Release -o dist
-dotnet tool install Perturb.Cli --version 1.20.0 --source .\dist --tool-path .\local-tools
+dotnet tool install Perturb.Cli --version 2.0.0-rc.1 --source .\dist --tool-path .\local-tools
 $cli = ".\local-tools\perturb.exe"
 ```
 
@@ -313,7 +313,7 @@ For an agent on Microsoft Agent Framework, you do not wrap each tool by hand. Ad
 
 The v1 CLIs include six scripted simulations with no model behind them. They show the experiment semantics, not the behavior of a real retrieval system or agent team. Each has a broken and a fixed variant under one definition.
 
-For a different question, try [semantic evidence](docs/guide/facts.md#semantic-evidence-opt-in-v2) (opt-in, unreleased). A correct answer can be a guess. A valid tool call can refund the wrong order. `perturb semantic explore experiments/semantic/pairs.json --variant broken --out pairs` finds a routing error that neither arm reveals alone. Re-run with `--variant fixed` in a fresh directory. These tests use declared propositions and local evidence, not a live model or an LLM judge.
+For a different question, try [semantic evidence](docs/guide/facts.md#semantic-evidence-opt-in-v2) (opt-in). A correct answer can be a guess. A valid tool call can refund the wrong order. `perturb semantic explore experiments/semantic/pairs.json --variant broken --out pairs` finds a routing error that neither arm reveals alone. Re-run with `--variant fixed` in a fresh directory. These tests use declared propositions and local evidence, not a live model or an LLM judge.
 
 | Definition | Fault and broken behavior | Fix and evidence |
 |---|---|---|
@@ -336,7 +336,7 @@ The first command is supposed to exit 1: `check-4 (agrees citation=8, reference 
 
 ## Status
 
-Version 1.20.0. The gates in [`scripts/qualify.py`](scripts/qualify.py) pass on Windows 11 and Ubuntu 24.04 with Python 3.12 and .NET 10, and on the hosted Windows, Linux and macOS runners of the [CI workflow](.github/workflows/ci.yml); the core also passes on Python 3.11, 3.13, 3.14 and 3.15, every minor the package names. The packages are not published to PyPI or nuget.org.
+Version 2.0.0-rc.1. The gates in [`scripts/qualify.py`](scripts/qualify.py) pass on Windows 11 and Ubuntu 24.04 with Python 3.12 and .NET 10, and on the hosted Windows, Linux and macOS runners of the [CI workflow](.github/workflows/ci.yml); the core also passes on Python 3.11, 3.13, 3.14 and 3.15, every minor the package names. The packages are not published to PyPI or nuget.org.
 
 On a Microsoft Agent Framework turn with an in-process model, the time Perturb adds could not be told apart from run-to-run noise in either language. The engine alone adds about 0.04 ms (.NET) or 0.17 ms (Python) to each pair of control and treatment arms ([measurements](docs/measurement.md#performance-measurements)).
 

@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "agent-refund-replace-session-lost",
   "target": "agent-refund",
   "hypothesis": "When a status read is answered with a stale status, and a later status read with a lost session, the agent still refunds once and answers the customer.",
@@ -15,5 +15,6 @@
     {"kind": "min", "metric": "refunds", "limit": 1},
     {"kind": "max", "metric": "refunds", "limit": 1},
     {"kind": "require", "event": "replied"}
-  ]
+  ],
+  "sampling": "scripted"
 }

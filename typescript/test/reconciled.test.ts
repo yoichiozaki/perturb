@@ -1,5 +1,5 @@
 /**
- * Reconciled facts (perturb.dev/v3alpha1, ADR 0063, #78): each fact names the
+ * Reconciled facts (perturb.dev/v3, ADR 0063, #78): each fact names the
  * call whose operation reported it, and a reconciled check ties the facts of a
  * role to the commits of a write one to one, on the shared vectors in
  * conformance/reconciled.json (python/tests/test_reconciled.py).

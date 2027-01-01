@@ -10,15 +10,14 @@ environment object for each arm. C# retains its existing exploration signatures
 and adds overloads for these settings; Python and TypeScript add optional
 settings to their existing APIs.
 
-## Search halt and work (unreleased)
+## Search halt and work (2.0.0)
 
-`perturb.dev/v3alpha1` searches record an explicit `work` after `budget` and
+`perturb.dev/v3` searches record an explicit `work` after `budget` and
 require `halt` after `complete` at a cut, including a control left undecided
 by an abort. Only a stop that interrupts the count also writes `stoppedAt`.
 `changes.json` sides include the optional `work` and `halt`. Older readers
-reject these fields. Rerun an old cut before verifying, resuming or comparing
-it: a missing reason cannot be reconstructed reliably. Uncut records with
-no work limit, `v1` explorations and `v2` semantic searches keep their bytes.
+reject these fields. Uncut searches with no work limit, `v1` explorations and
+`v2` semantic searches keep their bytes.
 
 `--work` is optional (1 to 1,000,000). The host applies it per case. C# adds
 overloads of `Runner.ExploreAsync` and `Harness.ExploreAsync`, preserving
@@ -54,19 +53,19 @@ Infrastructure Error; it was recorded as the agent's failure, or as an answer,
 which could pass with `answers=False`. The plain-tool and HTTP adapters support synchronous
 tools and clients.
 
-Each runtime states the same release: the version of the newest released heading of [`CHANGELOG.md`](../CHANGELOG.md), with `-preview` in the TypeScript package until it is supported. Completing a milestone raises the SDK constants and package files of all three together with a new heading, and `conformance/fitness.py` fails when one differs ([ADR 0049](adr/0049-release-hygiene.md)). `perturb.version` in a record's manifest is that version.
+Each runtime states the same release: the version of the newest released heading of [`CHANGELOG.md`](../CHANGELOG.md), which Python writes in the form of PEP 440 (`2.0.0rc1` for `2.0.0-rc.1`). Completing a milestone raises the SDK constants and package files of all three together with a new heading, and `conformance/fitness.py` fails when one differs ([ADR 0049](adr/0049-release-hygiene.md)). `perturb.version` in a record's manifest is that version.
 
-The unreleased TypeScript `perturb-agents/tools` subpath adds tool definition instrumentation without changing record or definition formats. Async generator definitions and async iterable results are refused; synchronous definitions are wrapped with an accurately mapped promise return type. Of the tools that the OpenAI Agents SDK built, a local shell and an `apply_patch` tool are wired; instrument the options of a function tool before construction. Unsupported definitions are refused with what to do instead ([ADR 0077](adr/0077-typescript-tools.md#amendment-tools-that-an-sdk-built-89)).
+The TypeScript `perturb-agents/tools` subpath adds tool definition instrumentation without changing record or definition formats. Async generator definitions and async iterable results are refused; synchronous definitions are wrapped with an accurately mapped promise return type. Of the tools that the OpenAI Agents SDK built, a local shell and an `apply_patch` tool are wired; instrument the options of a function tool before construction. Unsupported definitions are refused with what to do instead ([ADR 0077](adr/0077-typescript-tools.md#amendment-tools-that-an-sdk-built-89)).
 
-The unreleased TypeScript `perturb-agents/scripted` subpath adds `ScriptedModel`, an offline model for the OpenAI SDKs. It changes no record or definition format, and the Python and C# models keep their behaviour, which the shared vectors in [`conformance/scripted-model.json`](../conformance/scripted-model.json) now pin ([ADR 0084](adr/0084-typescript-scripted-model.md)).
+The TypeScript `perturb-agents/scripted` subpath adds `ScriptedModel`, an offline model for the OpenAI SDKs. It changes no record or definition format, and the Python and C# models keep their behaviour, which the shared vectors in [`conformance/scripted-model.json`](../conformance/scripted-model.json) now pin ([ADR 0084](adr/0084-typescript-scripted-model.md)).
 
-The unreleased TypeScript attach harness (`attach` from `perturb-agents`, `wireModel` from `/fetch`, `wireTools` from `/tools` and `runHost` from `/host`) only adds names. It writes the definitions, records and summaries of the Python and C# harnesses, so a finding that one language wrote reproduces under the same harness in another ([ADR 0087](adr/0087-typescript-attach-harness.md)). `instrumentTools` now gives an instrumented function the name of the original, which a framework may read, and makes it as enumerable as the original, so a spread of the definition keeps it. With `wireModel` and `wireTools`, the tool calls of one answer that start together record `gather`, and a search offers `defer` on them ([ADR 0067](adr/0067-parallel-tool-calls.md#amendment-the-typescript-harness-89)). A tool that runs outside the arm, such as an unregistered local shell or the function of a definition that `wireTools` was given, ends it as Infrastructure Error ([ADR 0087](adr/0087-typescript-attach-harness.md#amendment-a-function-that-the-harness-did-not-wire-89)). The TypeScript `perturb init` takes `--agent` and then writes a toy agent and its host; without it, it does what it did ([ADR 0057](adr/0057-host-command-line.md#amendment-the-typescript-scaffold-89)).
+The TypeScript attach harness (`attach` from `perturb-agents`, `wireModel` from `/fetch`, `wireTools` from `/tools` and `runHost` from `/host`) only adds names. It writes the definitions, records and summaries of the Python and C# harnesses, so a finding that one language wrote reproduces under the same harness in another ([ADR 0087](adr/0087-typescript-attach-harness.md)). `instrumentTools` now gives an instrumented function the name of the original, which a framework may read, and makes it as enumerable as the original, so a spread of the definition keeps it. With `wireModel` and `wireTools`, the tool calls of one answer that start together record `gather`, and a search offers `defer` on them ([ADR 0067](adr/0067-parallel-tool-calls.md#amendment-the-typescript-harness-89)). A tool that runs outside the arm, such as an unregistered local shell or the function of a definition that `wireTools` was given, ends it as Infrastructure Error ([ADR 0087](adr/0087-typescript-attach-harness.md#amendment-a-function-that-the-harness-did-not-wire-89)). The TypeScript `perturb init` takes `--agent` and then writes a toy agent and its host; without it, it does what it did ([ADR 0057](adr/0057-host-command-line.md#amendment-the-typescript-scaffold-89)).
 
 The `TypeError` that the TypeScript `cut` (`perturb-agents/fetch`) and `response_loss` (`/mcp` and `/a2a`) give a client is now `fetch`'s own: its message is `terminated` in the middle of a body and `fetch failed` before the answer, and its `cause` has the code `UND_ERR_SOCKET`. Perturb's words moved to the message of the `cause`, so code that matched them in the error itself must read it there. No definition, record or public name changes. A client that retries by the message or the code, such as LangChain and the Vercel AI SDK, now sends the request again, so its arm records another call where it used to end its run; the OpenAI, MCP and A2A SDKs behave as before.
 
 ## Contract versions
 
-Distilled scripts are opt-in `v3alpha1` definitions with separate required
+Distilled scripts are optional in `v3` definitions, with separate required
 `control` and `treatment` turn lists. A provider-error turn is
 `{"error":"provider"}`; it contains no provider message. Older readers reject
 `script` and the `diverged` issue; upgrade all writers and readers before
@@ -92,12 +91,15 @@ Python's `reporting.Output` and TypeScript's `Output` gain the `campaign` value.
 
 | Contract | Packages that write it | Readers |
 |---|---|---|
-| `perturb.dev/v1alpha1` | 0.1.0 | 0.1.0 and 1.x |
-| `perturb.dev/v1` | 1.x | 1.x |
-| `perturb.dev/v2` | Unreleased, explicit semantic API only | Matching semantic readers only |
-| `perturb.dev/v3alpha1` | Unreleased, definitions that opt in | Readers from this change on |
+| `perturb.dev/v1alpha1` | 0.1.0 | 0.1.0, 1.x and 2.x |
+| `perturb.dev/v1` | 1.x and 2.x | 1.x and 2.x |
+| `perturb.dev/v2` | From 1.19.0, the semantic commands and API | From 1.19.0; `replay` and `verify-search` from 2.0.0 |
+| `perturb.dev/v3alpha1` | 1.19.0 and 1.20.0, the preview of `v3` | 1.19.0 and 1.20.0 |
+| `perturb.dev/v3` | From 2.0.0-rc.1 | From 2.0.0-rc.1 |
 
-To adopt [v2](../spec/contract.md#semantic-evidence-v2), retain historical records and run a new experiment with a versioned profile, instrumented producers and a fresh control. Do not relabel old metrics. Use `semantic verify` for a run and `semantic verify-search` for a catalog result. V1 statistics, comparison and pooling do not consume these files. A profile change is a new design even when trial counts and host labels match. The only changed existing Python signature adds an optional keyword-only `proposal` to `FaultTransport`; .NET adds an opt-in property without changing its constructor.
+Every 2.x release runs `v1alpha1`, `v1` and `v3` definitions and reads the evidence of all but the preview ([ADR 0092](adr/0092-the-v3-freeze.md)). [Migrating from 1.x to 2.0](#migrating-from-1x-to-20) says what to do with each. The notes below name the release that made each change; those of 1.19.0 and 1.20.0 describe `v3` under its preview name, `v3alpha1`.
+
+To adopt [v2](../spec/contract.md#semantic-evidence-v2), retain historical records and run a new experiment with a versioned profile, instrumented producers and a fresh control. Do not relabel old metrics. Use `replay` or `semantic verify` for a run and `verify-search` or `semantic verify-search` for a catalog result. V1 statistics, comparison and pooling do not consume these files. A profile change is a new design even when trial counts and host labels match. The only changed existing Python signature adds an optional keyword-only `proposal` to `FaultTransport`; .NET adds an opt-in property without changing its constructor.
 
 The v2 search reader now measures embedded run budgets on compact ASCII JSON in all three runtimes ([ADR 0044](adr/0044-semantic-search-run-budget.md)). Previously C# could refuse a valid search solely because whitespace inside a run exceeded its raw 4 MiB limit. The outer raw-byte limit and standalone run limits are unchanged; no record fields or public APIs change.
 
@@ -139,7 +141,7 @@ No definition, event, outcome, signature or record shape changes. Readers now ac
 
 ### Attempt evidence (1.19.0)
 
-`perturb.dev/v3alpha1` is opt-in: a `v1` definition, record, event or verdict does not change, and `v1` records are written byte for byte as before. A definition that states `v3alpha1` has the same fields and one more check kind, `committed`; its records add `call` to `inject` and `commit` events and `stop` to `inject` events ([contract](../spec/contract.md#attempt-evidence-v3alpha1)). One execution rule differs: a `response_loss` rule's `limit` is consumed at commit, so deferred writes that all selected a `limit: 1` rule lose one reply instead of one each. Earlier readers reject `v3alpha1` definitions and records as unknown versions. To migrate a definition, change its `apiVersion` and run it again; never relabel a record. Pools and comparisons refuse to mix the two versions.
+`perturb.dev/v3alpha1` is opt-in: a `v1` definition, record, event or verdict does not change, and `v1` records are written byte for byte as before. A definition that states `v3alpha1` has the same fields and one more check kind, `committed`; its records add `call` to `inject` and `commit` events and `stop` to `inject` events ([contract](../spec/contract.md#attempt-evidence)). One execution rule differs: a `response_loss` rule's `limit` is consumed at commit, so deferred writes that all selected a `limit: 1` rule lose one reply instead of one each. Earlier readers reject `v3alpha1` definitions and records as unknown versions. To migrate a definition, change its `apiVersion` and run it again; never relabel a record. Pools and comparisons refuse to mix the two versions.
 
 Public API changes, all additive except one: Python `Experiment` gains a last field `api_version` (default `perturb.dev/v1`), `Event` gains `call` and `stop` with defaults and a `document()` method, `Session` gains `attempt`, and `perturb.model` gains `V3`. C# `Experiment` gains `V3` and `ApiVersion`, `Experiment.Create` an overload with a last optional `apiVersion` parameter (the 1.x signature remains, so compiled callers keep binding to it), `TraceEvent` init-only `Call` and `Stop`, `Check` init-only `Operation` (Python `Check.operation`) for the `committed` check, and `Trial` gains `Attempt`. `Receipt` gains `Receipt.unknown(value)` in Python, whose `committed` field is now typed `bool | None`, and `Receipt<T>.Unknown(value)` with the init-only `IsUnknown` in C#; a type checker may ask code that reads `committed` to handle `None`.
 
@@ -506,7 +508,7 @@ A `perturb.dev/v3alpha1` definition may state a `calls` check, and a `v3alpha1` 
 - **Built-in targets.** The registry gains `search`.
 - **API.** Python `Check` gains `agent` as its last field and C# `Check` the init property `Agent`; TypeScript `Check` gains `agent` and `FactCheckFields` an optional `agent`. The Python `Harness` gains `limit(operation, *, at_most)` and `limits`, and the C# `Harness` gains `Limit(operation, atMost)`.
 
-### Findings that moved (unreleased)
+### Findings that moved (2.0.0)
 
 `compare-search` now recognizes a finding that shifted to a corresponding call instead of treating the shifted fault set as new ([#87](https://github.com/yoichiozaki/perturb/issues/87), [ADR 0059](adr/0059-moved-findings.md)). An exact earlier finding takes priority, but an earlier passed candidate alone does not prevent a move. Any LCS alignment can establish correspondence, but one alignment must cover all faults in the finding. Each sequence contains `(operation, agent)` for every `kind=call` event of the first control trial in that search's `boundary.baseline`, in event order. Earlier findings are claimed once, in before order, and eligible claims use the smallest invocation tuple in the later candidate's existing fault order. The later finding's broken checks must be a subset of the earlier finding's broken checks.
 
@@ -524,9 +526,9 @@ A `perturb.dev/v3alpha1` fact names the call that reported it, and a definition 
 - **Built-in targets.** The registry gains `other-tool`.
 - **API.** `Fact` gains `call`: the last field in Python, the last positional parameter `int Call = 0` in C#, so code that deconstructs a `Fact` must take one more value, and a property in TypeScript, whose `FactSlots` gains an optional `call`.
 
-### Late requests (1.21.0)
+### Late requests (2.0.0)
 
-A `perturb.dev/v3alpha1` definition may hold a write's request past its call with the fault kind `late` ([ADR 0064](adr/0064-late-requests.md), [#80](https://github.com/yoichiozaki/perturb/issues/80)). `v1` definitions and records and `v2` semantic records do not change.
+A `perturb.dev/v3` definition may hold a write's request past its call with the fault kind `late` ([ADR 0064](adr/0064-late-requests.md), [#80](https://github.com/yoichiozaki/perturb/issues/80)). `v1` definitions and records and `v2` semantic records do not change.
 
 Rerun workloads where a timed gather delay could reorder `late` injections and multiple requests completed together. The three runtimes and readers now order each group by original call number, not by injection number ([ADR 0091](adr/0091-reference-rules-effects.md)). Which request committed can change. Do not reorder old events by hand. The schema is unchanged.
 
@@ -536,9 +538,9 @@ Rerun workloads where a timed gather delay could reorder `late` injections and m
 - **Built-in targets.** The registry gains `late-refund`.
 - **API.** Python `Session.settle()` and `Fault.calls` (last field); C# `Trial.SettleAsync()` and `Fault.Calls`; TypeScript `Session.settle()` and `Fault.calls`.
 
-### Virtual time for gather members (1.21.0)
+### Virtual time for gather members (2.0.0)
 
-In a `perturb.dev/v3alpha1` definition with domains, the members of one gather share the arm's clock ([ADR 0065](adr/0065-virtual-time-for-gather-members.md), [#81](https://github.com/yoichiozaki/perturb/issues/81)).
+In a `perturb.dev/v3` definition with domains, the members of one gather share the arm's clock ([ADR 0065](adr/0065-virtual-time-for-gather-members.md), [#81](https://github.com/yoichiozaki/perturb/issues/81)).
 
 - **Hosts.** A gather member's wait on the clock outside an operation, which ended the arm as Infrastructure Error, now sleeps the member until the others wait. A `delay` at a call whose event states `gather` now lets the other members run while it holds its call, so their events may come between the delay and the call's next event, and that event is at the delay's time plus `ms`. No shipped definition delays a call in a gather. A wait inside an operation that would pass a sleeping member's wake-up ends the arm as Infrastructure Error. Waits from spawned tasks, and a member's wait while a spawned task can run, stay refused.
 - **Every definition.** The 4,097th wait on the clock in one arm stops the arm (Aborted), in every definition; before, only a wait past 86,400,000 ms did.
@@ -546,17 +548,17 @@ In a `perturb.dev/v3alpha1` definition with domains, the members of one gather s
 - **Built-in targets.** The registry gains `lease`.
 - **API.** None: `session.clock.sleep` / `trial.Clock.SleepAsync` keep their signatures.
 
-### Redelivery and same-site placement (1.21.0)
+### Redelivery and same-site placement (2.0.0)
 
-A `perturb.dev/v3alpha1` definition may deliver a write's request twice with the fault kind `redeliver`, and a `v3alpha1` search tries a call again after a fault that let it go on ([ADR 0066](adr/0066-redelivery-and-same-site-placement.md), [#82](https://github.com/yoichiozaki/perturb/issues/82)). `v1` definitions, records and explorations and `v2` semantic records do not change.
+A `perturb.dev/v3` definition may deliver a write's request twice with the fault kind `redeliver`, and a `v3` search tries a call again after a fault that let it go on ([ADR 0066](adr/0066-redelivery-and-same-site-placement.md), [#82](https://github.com/yoichiozaki/perturb/issues/82)). `v1` definitions, records and explorations and `v2` semantic records do not change.
 
 - **Definitions.** `redeliver` is a built-in kind, so a host can no longer register a custom kind named `redeliver`. A `v1` or `v1alpha1` definition with `redeliver` is refused. The refusal of a `replace` rule on a write now reads `Operation 'x' cannot be both a read (replace) and a write (response_loss, late, redeliver, committed or reconciled)`, and the refusal of an unknown fault kind lists `redeliver`.
 - **Records.** A call with a `redeliver` injection may record a second `commit` or `unknown` right after its first. A 1.20 reader refuses a record with `redeliver` as an unknown fault kind. `spec/run.schema.json` and `spec/experiment.schema.json` accept it.
-- **Searches.** A `v3alpha1` search whose last fault continued its call, such as a `defer` inside a gather or a custom kind that continues, now lists that call again in `boundary.calls` with `phase` and may run more candidates and report more findings. Four of the shared boundary searches count more `incompatible` placements and run the same candidates. A `v3alpha1` `explore.json` written before this change whose search continued a call no longer verifies: explore again. `spec/explore.schema.json` admits `phase` on a call.
+- **Searches.** A `v3` search whose last fault continued its call, such as a `defer` inside a gather or a custom kind that continues, now lists that call again in `boundary.calls` with `phase` and may run more candidates and report more findings. Four of the shared boundary searches count more `incompatible` placements and run the same candidates. `spec/explore.schema.json` admits `phase` on a call.
 - **Command lines.** `run`, `validate` and `explore` read a definition of a built-in target with the custom kinds its host registers; only `delivery` registers one, `lost_key`.
 - **Built-in targets.** The registry gains `delivery`.
 
-### Parallel tool calls (1.21.0)
+### Parallel tool calls (2.0.0)
 
 Adapters run the tool calls that a framework runs at once for one model answer as one gather ([ADR 0067](adr/0067-parallel-tool-calls.md), [#83](https://github.com/yoichiozaki/perturb/issues/83)). Definitions, records and readers do not change.
 
@@ -567,14 +569,14 @@ Adapters run the tool calls that a framework runs at once for one model answer a
 - **Built-in targets.** The registry gains `parallel`.
 - **API.** Python `Port.member`, `Wiring.gather`, `Capabilities.gathers` and `PerturbMiddleware.answers`; C# `Port.MemberAsync` (with and without a result), `Wiring.Gather`, `Capabilities.Gathers`, the `PerturbChat.Chat` overload with `configure`, `ScriptStep.Calls` and an implicit conversion from `ToolCall[]` (`ScriptStep.Call` is the first call); TypeScript `Port.member`, whose optional last argument `{ signal }` takes a waiting call out of its answer.
 
-### Deferrals outside a gather (1.21.0)
+### Deferrals outside a gather (2.0.0)
 
 A `defer` waits only while another member of its gather is unfinished, and the readers refuse an applied `defer` at a call that does not state `gather` (R-GATHER-2, [#106](https://github.com/yoichiozaki/perturb/issues/106)). Definitions do not change.
 
 - **Runs.** In a gather whose other members have all finished, a gather of one included, a deferred call keeps its place: a spawned task's call, or any other call queued meanwhile, no longer goes first, and the deferral is `ineffective`. A run that relied on that reordering can go from Failed to Not Exercised. A gather with another unfinished member, and the tool calls of one model answer, behave as before.
-- **Records.** A `v3alpha1` record with an applied `defer` at a call without `gather` is refused with `A defer is applied only at a call in a gather`, so `replay` of such a record, which only the case above could produce, exits 2. `v1` records state no exposure and read as before.
+- **Records.** A `v3` record with an applied `defer` at a call without `gather` is refused with `A defer is applied only at a call in a gather`, so `replay` of such a record, which only the case above could produce, exits 2. `v1` records state no exposure and read as before.
 
-### Model and protocol faults (1.21.0)
+### Model and protocol faults (2.0.0)
 
 The HTTP adapters gain the custom kinds `unknown_tool`, `wrong_type_arguments`, `repeated_call`, `refusal`, `stream_error`, `unauthorized` and `forbidden` ([ADR 0068](adr/0068-model-and-protocol-faults.md), [#84](https://github.com/yoichiozaki/perturb/issues/84)). Definitions, records and readers do not change.
 
@@ -583,7 +585,7 @@ The HTTP adapters gain the custom kinds `unknown_tool`, `wrong_type_arguments`, 
 - **Retried statuses.** `fail`, `server_error`, `rate_limit` and `overloaded` carry `retry-after-ms: 1` where they carried `0`, so the Python and Node.js OpenAI SDKs retry after a millisecond rather than after their own back-off, and a run with retries ends sooner. Pass `retry_after=False` / `RetryAfter = false` / `retryAfter: false` to send them without retry headers and keep each SDK's own back-off, as the previous headers did.
 - **API.** Python `FaultTransport(..., retry_after=True)` and `wire_model(..., retry_after=True)`, keyword arguments with defaults; C# `FaultHttpHandler.RetryAfter`, an init-only property, so the constructor keeps its signature, and the overload `wiring.Model(inner, operation, retryAfter)` beside `wiring.Model(inner, operation = "model")`, which compiled callers keep; TypeScript `FaultFetchOptions.retryAfter`.
 
-### JSON-RPC errors and paged tool lists (1.21.0)
+### JSON-RPC errors and paged tool lists (2.0.0)
 
 The MCP wire adapters gain the custom kind `rpc_error`, and the operations of an MCP server can come from every page of its tool list ([ADR 0069](adr/0069-rpc-errors-and-paged-tool-lists.md), [#84](https://github.com/yoichiozaki/perturb/issues/84)). Definitions, records and readers do not change.
 
@@ -592,7 +594,7 @@ The MCP wire adapters gain the custom kind `rpc_error`, and the operations of an
 - **Tool lists.** `operations()` and `McpTools.Operations` now accept a list of every page of a `tools/list` result, in order. A single page with a `nextCursor` is still refused. A C# JSON object with both `tools` and `name` is now refused, as in Python.
 - **API.** C# gains the overload `McpTools.Operations(IEnumerable<(string? NextCursor, IEnumerable<(string Name, bool? ReadOnlyHint)> Tools)> pages, registered)`; the other overloads keep their signatures. Python and TypeScript take the pages in the argument they had.
 
-### Canceled and waiting A2A tasks (1.21.0)
+### Canceled and waiting A2A tasks (2.0.0)
 
 The A2A wire adapters gain the custom kinds `task_canceled` and `task_input_required`, and their answers about a task that a fault answered follow its state ([ADR 0070](adr/0070-a2a-tasks-canceled-or-waiting.md), [#84](https://github.com/yoichiozaki/perturb/issues/84)). Definitions, records and readers do not change.
 
@@ -600,51 +602,51 @@ The A2A wire adapters gain the custom kinds `task_canceled` and `task_input_requ
 - **Searches.** With the A2A kinds registered, a search offers both new kinds at every delegated call, two more candidates per message site and four more on the reference A2A hosts, which try 55 single faults in `safety.json`.
 - **Task methods.** The terminal-state error of `SubscribeToTask` now names the task's state, `TASK_STATE_CANCELED` for a canceled task. About a task that waits for input, `CancelTask` and `SubscribeToTask` answer as described in the ADR, without reaching the agent.
 
-### Repeated calls in stored conversations (1.21.0)
+### Repeated calls in stored conversations (2.0.0)
 
 After `repeated_call` changed a Responses answer, the model transports state the copy in a later Responses request that answers it without stating it ([ADR 0071](adr/0071-repeated-calls-in-stored-conversations.md), [#84](https://github.com/yoichiozaki/perturb/issues/84)). Definitions, records, readers and APIs do not change.
 
 - **Requests.** In an arm where `repeated_call` was applied to a Responses answer, the service can now receive a request with one more `input` item than the client sent: `{"type": "function_call", "call_id", "name", "arguments"}`, before the first output that answers the copy or its call. A host that asserts on the exact bytes its model server receives sees it. Every other request is sent as the client wrote it.
 - **Searches.** A client that continues a stored response, such as Agent Framework .NET, used to end every `repeated_call` candidate on the Responses API as Infrastructure Error, so its searches were `incomplete` (exit 3). They now complete, and a broken agent's `repeated_call` finding appears where it was hidden.
 
-### A cut the client never read (1.21.0)
+### A cut the client never read (2.0.0)
 
 The HTTP adapters report `cut` applied when the client reads up to it, ineffective when the client closes the body first, and leave it `unknown` when neither happens while the arm runs ([ADR 0072](adr/0072-a-cut-the-client-never-read.md), [#84](https://github.com/yoichiozaki/perturb/issues/84)). Definitions, records and readers keep their shape.
 
-- **Outcomes.** A `cut` was applied as soon as the adapter returned its response. A `perturb.dev/v3alpha1` arm whose agent never reads a cut body, or closes it before the cut, used to pass; it is now Not Exercised with `unexposed-N`, and a search marks that candidate `ineffective` or `incomplete`. An agent that reads every answer, as the OpenAI SDKs and the reference hosts do, keeps its records.
+- **Outcomes.** A `cut` was applied as soon as the adapter returned its response. A `perturb.dev/v3` arm whose agent never reads a cut body, or closes it before the cut, used to pass; it is now Not Exercised with `unexposed-N`, and a search marks that candidate `ineffective` or `incomplete`. An agent that reads every answer, as the OpenAI SDKs and the reference hosts do, keeps its records.
 - **Timing.** The report comes from the client's read or close, so a host that inspects the record between returning a cut response and reading it sees the effect unreported. A TypeScript response whose status cannot carry a body gets the error at once, and its cut is applied then.
 - **API.** `Port` gains `try_expose(attempt, rule, applied)` (C# `TryExpose`, TypeScript `tryExpose`), which reports as `expose` does unless the arm has ended, reached its deadline or is stopping, and then returns false. `expose` keeps its behavior.
 
-### A replacement that changed nothing (1.21.0)
+### A replacement that changed nothing (2.0.0)
 
 A replacement, or the fixture an adapter calls inside it, can raise `perturb.Unchanged()` (C# `UnchangedException`, TypeScript `Unchanged`) to say that its value equals what the real read returns ([ADR 0073](adr/0073-a-replacement-that-changed-nothing.md), [#84](https://github.com/yoichiozaki/perturb/issues/84)). Replacements that never raise it keep their behavior and records.
 
-- **Records.** In `perturb.dev/v3alpha1` the `replace` injection is then `ineffective` with `stop: false`, the call goes on to its later rules and its real action, and the treatment is Not Exercised with `unexposed-N` unless a later effect fails a check. A reader before 1.21.0 refuses such a record, because it held a `replace` to `applied` and `stop: true`.
+- **Records.** In `perturb.dev/v3` the `replace` injection is then `ineffective` with `stop: false`, the call goes on to its later rules and its real action, and the treatment is Not Exercised with `unexposed-N` unless a later effect fails a check. An earlier reader held a `replace` to `applied` and `stop: true`.
 - **Readers.** A `replace` may now be `applied` or `ineffective`, and readers refuse one whose `stop` differs from whether it is `applied`. Every earlier record satisfies that.
 - **`v1`.** A `v1` or `v1alpha1` record cannot say it, so the signal ends the arm as Infrastructure Error.
 - **Wire adapters.** A read whose fixture raises it is sent: the server or remote agent runs it, and an MCP `rpc_error` on the same read can then act.
 
-### Late requests over the wire adapters (1.21.0)
+### Late requests over the wire adapters (2.0.0)
 
 The MCP and A2A wire adapters complete a request that `late` held ([ADR 0064](adr/0064-late-requests.md#amendment-late-requests-over-the-wire-adapters-105), [#105](https://github.com/yoichiozaki/perturb/issues/105)). Definitions, records, readers and public API keep their shape.
 
-- **Records.** A held write over a wire adapter used to complete without a commit in C#, and in TypeScript when the client had aborted the request's signal: the adapter sent the client's request, which the client had disposed or aborted. It now commits as the server commits it, so a `perturb.dev/v3alpha1` treatment with `late` on a wire write may now fail a check where it passed, or pass where it was Not Exercised.
+- **Records.** A held write over a wire adapter used to complete without a commit in C#, and in TypeScript when the client had aborted the request's signal: the adapter sent the client's request, which the client had disposed or aborted. It now commits as the server commits it, so a `perturb.dev/v3` treatment with `late` on a wire write may now fail a check where it passed, or pass where it was Not Exercised.
 - **What reaches the server.** The completion is a copy of the request, sent through the adapter's inner transport without the client's signal or cancellation. It keeps the method, URL, HTTP version and body, and drops the fields of one connection (`Connection`, `Content-Length`, `Keep-Alive`, `Proxy-*`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`) and those that `Connection` names; Python used to send them as the client did. Its answer is read whole and discarded.
 - **Lost sessions.** A held MCP tool call whose session `session_lost` ended is answered 404 without being sent, as every later request in that session is; its commit probe decides the effect.
 
-### Canonical evidence bytes (1.21.0)
+### Canonical evidence bytes (2.0.0)
 
-A `perturb.dev/v3alpha1` run record and exploration now have one byte representation, stated by the [contract](../spec/contract.md#canonical-evidence-bytes) instead of by what Python's serializer wrote ([ADR 0080](adr/0080-canonical-evidence-bytes.md), [#95](https://github.com/yoichiozaki/perturb/issues/95)). No field, value, verdict or validation rule changes, and `v1alpha1`, `v1` and `v2` documents keep their bytes.
+A `perturb.dev/v3` run record and exploration now have one byte representation, stated by the [contract](../spec/contract.md#canonical-evidence-bytes) instead of by what Python's serializer wrote ([ADR 0080](adr/0080-canonical-evidence-bytes.md), [#95](https://github.com/yoichiozaki/perturb/issues/95)). No field, value, verdict or validation rule changes, and `v1alpha1`, `v1` and `v2` documents keep their bytes.
 
-- **What moves.** The `design` of a `v3alpha1` `run.json`, the `design` of its `explore.json` and each `v3alpha1` `finding-N.json` write their fields in one order, `apiVersion` first and `faults`, `checks` and `facts` before `trials`. A run's `metrics` are in ordinal order instead of the order the scenario returned them. `manifest` stays last, with its keys in ordinal order.
-- **Layout.** `finding-N.json`, `changes.json`, `stats.json`, `pool.json` and `comparison.json` of `v3alpha1` input are written without whitespace, where they were indented. The JSON inside its HTML reports has the same form.
-- **Readers.** They accept any field order and whitespace, so earlier `v3alpha1` records that are otherwise valid still read, and an earlier reader accepts the new bytes.
-- **Hashes and byte comparisons.** A digest or golden copy of a `v3alpha1` file made before this change no longer matches. Parse and write the old record again with this version, then compare. Never edit a record by hand to match.
+- **What moves.** The `design` of a `v3` `run.json`, the `design` of its `explore.json` and each `v3` `finding-N.json` write their fields in one order, `apiVersion` first and `faults`, `checks` and `facts` before `trials`. A run's `metrics` are in ordinal order instead of the order the scenario returned them. `manifest` stays last, with its keys in ordinal order.
+- **Layout.** `finding-N.json`, `changes.json`, `stats.json`, `pool.json` and `comparison.json` of `v3` input are written without whitespace, where they were indented. The JSON inside its HTML reports has the same form.
+- **Readers.** They accept any field order and whitespace.
+- **Hashes and byte comparisons.** A digest or golden copy made from `v3alpha1` evidence matches no `v3` file. Run the [migrated definition](#migrating-from-1x-to-20) and keep the new one. Never edit a record by hand to match.
 - **Comparing runtimes.** Compare the bytes before the top-level `,"manifest":` and, separately, the manifest entries that do not start with `perturb.`. Do not strip the manifest whole: a different `model` or `prompt` is a different system. Find the field by structure, because a metric may also be named `manifest`.
 - **Schemas.** The order of `properties` in `spec/experiment.schema.json` and `spec/run.schema.json` changed to state the field order. JSON Schema gives that order no meaning, so what they accept is the same.
-- **Numbers.** Rates and intervals in the derived `v3alpha1` files use ECMAScript's form (`1`, `1e-7`), where they used Python's (`1.0`, `1e-07`); every number in a run or an exploration is an integer. Printed lines and files derived from `v1` records keep Python's form.
+- **Numbers.** Rates and intervals in the derived `v3` files use ECMAScript's form (`1`, `1e-7`), where they used Python's (`1.0`, `1e-07`); every number in a run or an exploration is an integer. Printed lines and files derived from `v1` records keep Python's form.
 
-### SARIF logs (1.21.0)
+### SARIF logs (2.0.0)
 
 `run`, `report`, `compare`, `explore` and `compare-search` take `--sarif`, and the writers an optional SARIF path ([ADR 0082](adr/0082-sarif.md), [#96](https://github.com/yoichiozaki/perturb/issues/96)). Definitions, records and readers keep their shape, and a command without the flag writes the files it wrote before.
 
@@ -652,27 +654,44 @@ A `perturb.dev/v3alpha1` run record and exploration now have one byte representa
 - **API.** Python `report`, `report_exploration` and `report_search_comparison` gain the keyword `sarif`; C# `Reports.Write`, `WriteExploration` and `WriteSearchComparison` gain overloads that take `string? sarif`; TypeScript `report`, `reportExploration` and `reportSearchComparison` gain an optional `SarifOptions`. Existing calls compile and behave as before.
 - **Usage.** The usage text lists `[--sarif]` and a paragraph on it, in the three command lines.
 
-### perturb migrate (1.21.0)
+### perturb migrate (2.0.0)
 
-The three command lines gain `perturb migrate PATH [--check] [--out PATH]` ([ADR 0083](adr/0083-migrate.md), [#96](https://github.com/yoichiozaki/perturb/issues/96)). It writes a `v1alpha1`, `v1` or `v3alpha1` definition, or a `perturb.dev/v2` plan of one case, in `perturb.dev/v3alpha1`, and prints each change that can alter its verdict. Definitions, records, readers and the public API keep their shape.
+The three command lines gain `perturb migrate PATH [--check] [--out PATH]` ([ADR 0083](adr/0083-migrate.md), [#96](https://github.com/yoichiozaki/perturb/issues/96)). It writes a `v1alpha1`, `v1` or `v3alpha1` definition, a `v3` one that states no `sampling`, or a `perturb.dev/v2` plan of one case, in `perturb.dev/v3`, and prints each change that can alter its verdict. Definitions, records, readers and the public API keep their shape.
 
 - **What to do.** Run `perturb migrate experiments --check` to see what would change, then `perturb migrate experiments` to rewrite the files that change, or `--out` to write them elsewhere. Run each migrated definition broken and fixed and compare the exit codes with the old ones before committing: the lines name what may change, and a run shows whether it did. The shipped `v1alpha1` and `v1` definitions and `v2` plans of one case all keep their exit codes.
 - **Records.** Migrate refuses a record. Keep old records as they are; `replay`, `report` and `compare` read them under their own contract.
 - **Usage.** The usage text and the choice list of an unknown command name `migrate`, in the three command lines.
 
-### Schemas for the derived files (1.21.0)
+### Schemas for the derived files (2.0.0)
 
-[`spec/stats.schema.json`](../spec/stats.schema.json), [`spec/pool.schema.json`](../spec/pool.schema.json) and [`spec/comparison.schema.json`](../spec/comparison.schema.json) state the shapes of `stats.json`, `pool.json` and `comparison.json` ([#95](https://github.com/yoichiozaki/perturb/issues/95)). No writer, reader, file or exit code changes: the schemas describe what every 1.x version writes, for `v1` and `v3alpha1` records alike.
+[`spec/stats.schema.json`](../spec/stats.schema.json), [`spec/pool.schema.json`](../spec/pool.schema.json) and [`spec/comparison.schema.json`](../spec/comparison.schema.json) state the shapes of `stats.json`, `pool.json` and `comparison.json` ([#95](https://github.com/yoichiozaki/perturb/issues/95)). No writer, reader, file or exit code changes: the schemas describe what every 1.x version writes, for `v1` and `v3` records alike.
 
 - **References.** `pool.schema.json` and `comparison.schema.json` refer to `stats.schema.json` by that name, as `explore.schema.json` refers to `run.schema.json`, so a validator needs the three in one registry or folder.
 - **Conditions.** Beyond types and ranges the schemas relate fields that depend on each other, for example that nothing evaluated has no rate, that an `exact` comparison has no interval, and that `improved` has a negative difference. The [contract](../spec/contract.md) lists the relations no schema can state.
 
-### Reproducible NuGet packages (1.21.0)
+### Reproducible NuGet packages (2.0.0)
 
 One commit packs to the same `.nupkg` bytes in any git checkout with the same .NET SDK ([#41](https://github.com/yoichiozaki/perturb/issues/41)). The packages hold the same files and APIs as before.
 
 - **Times.** Every file in a package carries 2000-01-01T00:00:00Z instead of its file's time. Set `DeterministicTimestamp` (seconds since 1970) or `SOURCE_DATE_EPOCH` to choose another, or `DeterministicTimestamp=false` for the files' own.
 - **Paths.** A Release build in a git checkout sets `ContinuousIntegrationBuild`, so the assemblies and their symbols name source files under `/_/` instead of the checkout's path, as do stack traces of a Release build of the repository. A Debug build, and a copy without `.git`, keep the real paths.
+
+## Migrating from 1.x to 2.0
+
+2.0.0-rc.1 freezes `perturb.dev/v3`: the last `v3alpha1` under its own name, with `sampling` required ([ADR 0092](adr/0092-the-v3-freeze.md), [#96](https://github.com/yoichiozaki/perturb/issues/96)).
+
+1. **`v1` and `v1alpha1` definitions and records** run and read as before, in every 2.x release. Nothing needs to change. To use what `v3` adds, run [`perturb migrate`](guide/ci.md#migrate-definitions) and read the lines it prints: each names a change that can alter the verdict.
+2. **`v3alpha1` definitions** need `perturb migrate <file or folder>` once. It changes the `apiVersion`, keeps every other field and adds `"sampling": "scripted"` where a definition stated none. Every other command, the parsers and the harness refuse such a definition with one line that names `perturb migrate`. Findings that a search or a harness wrote are definitions too.
+3. **`v3alpha1` records and searches** are not read any more, a harness baseline and a search to resume included. Keep Perturb 1.20, the last version that reads them, beside old evidence, or run the migrated definitions again and accept new baselines. Never relabel a record.
+4. **A `v3` definition states its `sampling`.** Python `Experiment(..., api_version=V3)` takes `sampling="scripted"` or `"independent"`, C# `Experiment.Create(..., apiVersion: Experiment.V3)` takes `sampling:`, and TypeScript's constructor and `parse` the same field. Use `independent` only when trials are independent samples of one system, as with a live model.
+5. **Declared sampling changes the statistics**, never an arm. A definition that stated none and now says `scripted` has no Wilson interval, `compare` judges it by the exact method and calls an improvement with attrition insufficient, and `pool` refuses `--bound`. The harness states `scripted`, so this holds for its runs of several trials.
+6. **Campaigns.** A plan holds the digest of its definition, which the new version name changes. Plan a campaign of a migrated definition again.
+7. **Constants.** The value of `V3` is `perturb.dev/v3`. It is a C# `const`, which the compiler copies, so rebuild what uses it.
+8. **Packages.** The release candidate is `2.0.0rc1` for Python and `2.0.0-rc.1` for NuGet and npm; the TypeScript version no longer ends in `-preview`.
+
+`replay` also reads a `v2` run and `verify-search` a `v2` search, as `semantic verify` and `semantic verify-search` do. `report`, `compare`, `pool` and `compare-search` still refuse `v2`, which holds no statistics.
+
+`perturb migrate` now keeps the `script` of a distilled definition, which it used to drop without a word, in all three runtimes. A C# refusal is one line even when the file names a field with a line break.
 
 ## Migrating from 0.1.0
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.
@@ -690,9 +709,13 @@ Records that 0.1.0 wrote with unnamed evaluators remain readable: their evaluato
 
 ## Compatibility corpus
 
-[`conformance/corpus/v1alpha1/`](../conformance/corpus/v1alpha1) freezes the six 0.1.0 definitions and the records both languages wrote from them. Both test suites read every record, check that writing it back reproduces the same JSON document, and check that each definition migrates to v1. Each future contract version adds its own frozen directory before release.
+[`conformance/corpus/v1alpha1/`](../conformance/corpus/v1alpha1) freezes the six 0.1.0 definitions and the records both languages wrote from them. The test suites read every record, check that writing it back reproduces the same JSON document, and check that each definition migrates to v1. Each future contract version adds its own frozen directory before release.
 
-[`conformance/corpus/v1/`](../conformance/corpus/v1) freezes records that the 1.0.0 CLIs and reference agents wrote, before the verdict field existed: the four scripted simulations in both variants, four edge cases (a call budget, a missed injection, a missing metric and a call window), the scripted model-outage agent with a custom fault kind, and a live record with `provider_error` notes. Both test suites read every one, check that writing it back reproduces the original document plus only the derived `verdict`, and check that verdict.
+[`conformance/corpus/v1/`](../conformance/corpus/v1) freezes records that the 1.0.0 CLIs and reference agents wrote, before the verdict field existed: the four scripted simulations in both variants, four edge cases (a call budget, a missed injection, a missing metric and a call window), the scripted model-outage agent with a custom fault kind, and a live record with `provider_error` notes. The test suites read every one, check that writing it back reproduces the original document plus only the derived `verdict`, and check that verdict.
+
+[`conformance/corpus/v3/`](../conformance/corpus/v3) freezes what the three command lines of 2.0.0-rc.1 wrote: 15 definitions run in both variants by each runtime (90 records), and 6 of them searched in both variants by each (36 searches). They cover facts, committed attempts, late and redelivered requests, outages and waits in virtual time, a parallel gather, call budgets, goals, an independently sampled run with its assurance, the three profiles that the command lines simulate, a rule that never fires and one that changes nothing. Its definitions also hold a search's finding and a distilled script. The three test suites read every file and write it again byte for byte, and `conformance/compare.py` gives each runtime's files to another's command line.
+
+`conformance/corpus/SHA256SUMS` lists the digest of every corpus file, and `conformance/fitness.py` fails when one changed, went or is not listed. Every later reader must accept them, so change a reader, never a file.
 
 ## Upgrade procedure
 

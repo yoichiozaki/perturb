@@ -1,4 +1,4 @@
-/** What a perturb.dev/v3alpha1 record registered (ADR 0052, #71). */
+/** What a perturb.dev/v3 record registered (ADR 0052, #71). */
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -248,6 +248,7 @@ test("a v3 run registers at most 256 operations", async () => {
   // v1 records list no registrations, so the bound does not apply there.
   const v1 = definition("inflight", (raw) => {
     raw["apiVersion"] = "perturb.dev/v1";
+    delete raw["sampling"];
     raw["checks"] = (raw["checks"] as Json[]).filter((check) => check["kind"] !== "committed");
   });
   assert.ok(await run(v1, scenario, { target: plan.target, operations: many }));
@@ -258,6 +259,7 @@ test("only a v3 search records a manifest", async () => {
   const [scenario, operations] = builtin(plan.target, "fixed");
   const v1 = definition("inflight", (raw) => {
     raw["apiVersion"] = "perturb.dev/v1";
+    delete raw["sampling"];
     raw["checks"] = (raw["checks"] as Json[]).filter((check) => check["kind"] !== "committed");
   });
   await assert.rejects(

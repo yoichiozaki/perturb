@@ -52,7 +52,8 @@ public sealed class A2AWireTests
         string version)
     {
         var plan = Experiment.Create("adapters", "adapters", "Adapters surface faults natively.", faults,
-            [new Check("min", "done", 1)], customFaults: A2AWireHandler.Faults.Keys.ToHashSet(), apiVersion: version);
+            [new Check("min", "done", 1)], customFaults: A2AWireHandler.Faults.Keys.ToHashSet(), apiVersion: version,
+            sampling: Contracts.Sampling(version));
         var registry = new ScenarioRegistry();
         registry.Register("adapters", operations, _ => new Lambda(body));
         return new Runner(registry, A2AWireHandler.Faults).RunAsync(plan);

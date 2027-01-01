@@ -25,6 +25,7 @@ def execute(kind, work, **fault):
         (Fault("model", kind, **fault),),
         (Check("min", "done", 1),),
         api_version=V3,
+        sampling="scripted",
     )
     return asyncio.run(
         run(

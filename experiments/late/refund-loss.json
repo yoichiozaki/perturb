@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "late-refund-loss",
   "target": "late-refund",
   "hypothesis": "A refund whose reply is lost after it posted, which the agent reconciles by reading the status, posts one refund.",
@@ -9,5 +9,6 @@
   "checks": [
     {"kind":"max","metric":"refunds","limit":1},
     {"kind":"min","metric":"refunds","limit":1}
-  ]
+  ],
+  "sampling": "scripted"
 }

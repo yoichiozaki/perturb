@@ -1,5 +1,5 @@
 {
-  "description": "Outages of failure domains in virtual time (perturb.dev/v3alpha1, ADR 0030). Every case starts from base and applies changes (a null value removes the field); runs execute the built-in reconcile target. definitions: canonical holds the canonical faults and domains, the domains in the ordinal order of their names whatever order the definition gives them, and domains closes the canonical definition. invalid: both parsers refuse the definition. unrunnable: both SDKs refuse to run the definition against the target. runs: the verdict and, for every treatment row, its outcome, issues and metrics, the outage transitions it records as [seq, kind, rule, time] and how many calls an outage failed. designs: two definitions that compare, pool and compare-search accept as one executable design when same is true and refuse otherwise; the order of the domains does not matter, their members and the order of the faults do (#56). forgeries: edits to a run's record; both readers refuse it. clock: runs of a script on the arm's clock, which each SDK's test interprets against target clock with the operations given: sleep advances the clock, call and write make the call (a write commits), an injected signal is caught, and the metric calls counts the calls and writes. A run states its verdict and results; its forgeries are edits to its record that every reader refuses.",
+  "description": "Outages of failure domains in virtual time (perturb.dev/v3, ADR 0030). Every case starts from base and applies changes (a null value removes the field); runs execute the built-in reconcile target. definitions: canonical holds the canonical faults and domains, the domains in the ordinal order of their names whatever order the definition gives them, and domains closes the canonical definition. invalid: both parsers refuse the definition. unrunnable: both SDKs refuse to run the definition against the target. runs: the verdict and, for every treatment row, its outcome, issues and metrics, the outage transitions it records as [seq, kind, rule, time] and how many calls an outage failed. designs: two definitions that compare, pool and compare-search accept as one executable design when same is true and refuse otherwise; the order of the domains does not matter, their members and the order of the faults do (#56). forgeries: edits to a run's record; both readers refuse it. clock: runs of a script on the arm's clock, which each SDK's test interprets against target clock with the operations given: sleep advances the clock, call and write make the call (a write commits), an injected signal is caught, and the metric calls counts the calls and writes. A run states its verdict and results; its forgeries are edits to its record that every reader refuses.",
   "base": "experiments/domains/reconcile.json",
   "definitions": [
     {"name": "minimal", "changes": {"faults": [{"kind": "response_loss", "operation": "issue_refund", "invocation": 1}, {"kind": "outage", "domain": "payments"}]},
@@ -14,9 +14,9 @@
      "canonical": {"faults": [{"operation": "issue_refund", "kind": "response_loss", "invocation": 1, "chance": 10000, "start": 1, "end": 256, "limit": 1}], "domains": {"payments": ["issue_refund", "refund_status"]}}}
   ],
   "invalid": [
-    {"name": "outage-in-v1", "changes": {"apiVersion": "perturb.dev/v1"}},
-    {"name": "domains-in-v1", "changes": {"apiVersion": "perturb.dev/v1", "faults": [{"kind": "response_loss", "operation": "issue_refund", "invocation": 1}]}},
-    {"name": "outage-in-v1alpha1", "changes": {"apiVersion": "perturb.dev/v1alpha1", "domains": null}},
+    {"name": "outage-in-v1", "changes": {"apiVersion": "perturb.dev/v1", "sampling": null}},
+    {"name": "domains-in-v1", "changes": {"apiVersion": "perturb.dev/v1", "faults": [{"kind": "response_loss", "operation": "issue_refund", "invocation": 1}], "sampling": null}},
+    {"name": "outage-in-v1alpha1", "changes": {"apiVersion": "perturb.dev/v1alpha1", "domains": null, "sampling": null}},
     {"name": "undeclared-domains", "changes": {"domains": null}},
     {"name": "unknown-domain", "changes": {"faults": [{"kind": "outage", "domain": "billing"}]}},
     {"name": "outage-without-domain", "changes": {"faults": [{"kind": "outage", "start": 2}]}},
@@ -58,7 +58,7 @@
     {"name": "untimed", "changes": {"faults": [{"kind": "response_loss", "operation": "issue_refund", "invocation": 1}], "domains": null}, "variant": "broken", "verdict": "passed",
      "treatment": {"outcome": "Passed", "issues": [], "metrics": {"refunds": 1}},
      "transitions": [], "struck": 0},
-    {"name": "v1-broken", "changes": {"apiVersion": "perturb.dev/v1", "domains": null, "faults": [{"kind": "response_loss", "operation": "issue_refund", "invocation": 1}, {"kind": "fail", "operation": "refund_status", "limit": 1}]}, "variant": "broken", "verdict": "passed",
+    {"name": "v1-broken", "changes": {"apiVersion": "perturb.dev/v1", "domains": null, "faults": [{"kind": "response_loss", "operation": "issue_refund", "invocation": 1}, {"kind": "fail", "operation": "refund_status", "limit": 1}], "sampling": null}, "variant": "broken", "verdict": "passed",
      "treatment": {"outcome": "Passed", "issues": [], "metrics": {"refunds": 1}},
      "transitions": [], "struck": 0},
     {"name": "until-notified", "changes": {"faults": [{"kind": "response_loss", "operation": "issue_refund", "invocation": 1}, {"kind": "outage", "domain": "payments", "after": "uncertain", "until": "notified"}]}, "variant": "broken", "verdict": "incomplete",
@@ -145,7 +145,7 @@
     {"name": "trailing-outage-dropped", "run": "after-last-mark", "edits": [{"path": ["results", 1, "events", 5], "remove": true}]}
   ],
   "clock": {
-    "definition": {"apiVersion": "perturb.dev/v3alpha1", "name": "clock", "target": "clock", "hypothesis": "The arm's clock stops at its limit.", "trials": 1, "seed": 0, "faults": [{"operation": "lookup", "kind": "delay", "ms": 50}], "checks": [{"kind": "max", "metric": "calls", "limit": 2}], "domains": {"service": ["lookup"]}},
+    "definition": {"apiVersion": "perturb.dev/v3", "name": "clock", "target": "clock", "hypothesis": "The arm's clock stops at its limit.", "trials": 1, "seed": 0, "faults": [{"operation": "lookup", "kind": "delay", "ms": 50}], "checks": [{"kind": "max", "metric": "calls", "limit": 2}], "domains": {"service": ["lookup"]}, "sampling": "scripted"},
     "operations": {"lookup": "call", "other": "call", "post": "write"},
     "runs": [
       {"name": "delay-to-the-limit", "changes": {}, "script": [["sleep", 86399950], ["call", "lookup"]], "verdict": "passed", "results": [{"trial": 1, "arm": "control", "outcome": "Passed", "issues": [], "metrics": {"calls": 1}, "events": [{"seq": 1, "kind": "call", "name": "lookup", "agent": "agent", "rule": 0, "time": 86399950}]}, {"trial": 1, "arm": "treatment", "outcome": "Passed", "issues": [], "metrics": {"calls": 1}, "events": [{"seq": 1, "kind": "call", "name": "lookup", "agent": "agent", "rule": 0, "time": 86399950}, {"seq": 2, "kind": "inject", "name": "delay", "agent": "agent", "rule": 1, "call": 1, "stop": false, "exposure": "applied", "time": 86399950}]}]},

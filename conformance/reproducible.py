@@ -11,11 +11,13 @@ import sys
 import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
-
-from perturb.model import SDK_VERSION
+from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
+VERSION = ET.parse(ROOT / "dotnet/Directory.Build.props").findtext(
+    "PropertyGroup/Version"
+)
 PROJECTS = ("Perturb", "Perturb.Cli", "Perturb.Extensions.AI")
 TEXT = (".nuspec", ".json", ".xml", ".rels", ".psmdcp", ".md", ".txt")
 
@@ -131,14 +133,14 @@ def main() -> None:
             )
         finally:
             git("worktree", "remove", "--force", str(checkout))
-        control = out / "control" / f"Perturb.{SDK_VERSION}.nupkg"
+        control = out / "control" / f"Perturb.{VERSION}.nupkg"
         assert control.read_bytes() != (DIST / control.name).read_bytes(), (
             "The comparison cannot fail: a pack without fixed times and paths "
             "gave the same bytes"
         )
         differ = []
         for project in PROJECTS:
-            name = f"{project}.{SDK_VERSION}.nupkg"
+            name = f"{project}.{VERSION}.nupkg"
             first, second = DIST / name, out / name
             digests = [
                 hashlib.sha256(p.read_bytes()).hexdigest() for p in (first, second)

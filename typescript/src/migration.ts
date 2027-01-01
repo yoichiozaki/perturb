@@ -11,6 +11,7 @@ import {
   BUILT_INS,
   Experiment,
   LEGACY,
+  PREVIEW,
   V3,
   VERSION,
   ValidationError,
@@ -52,6 +53,7 @@ const ORDER = [
   "tolerance",
   "confidence",
   "domains",
+  "script",
 ];
 
 function refuse(message: string): never {
@@ -80,6 +82,9 @@ export class Migration {
    */
   text(): string {
     const written = this.plan.definition();
+    // A field missing from the order fails here rather than in the migrated file.
+    const unplaced = Object.keys(written).find((key) => !ORDER.includes(key));
+    if (unplaced !== undefined) refuse(`The migrated definition has no place for ${unplaced}`);
     const definition: JsonObject = {};
     for (const key of ORDER) if (Object.hasOwn(written, key)) definition[key] = written[key];
     const indented = pythonJson(definition, "indented");
@@ -93,9 +98,9 @@ export class Migration {
 }
 
 /**
- * Read a definition of perturb.dev/v1alpha1, v1, v3alpha1 or a perturb.dev/v2
- * plan, which becomes a profile definition, and write it in {@link TARGET}.
- * A record is refused.
+ * Read a definition of perturb.dev/v1alpha1, v1, the preview v3alpha1 or v3,
+ * or a perturb.dev/v2 plan, which becomes a profile definition, and write it in
+ * {@link TARGET}. A record is refused.
  */
 export function migrate(data: Uint8Array): Migration {
   if (data.length > 65536) refuse("Definition exceeds 64 KiB");
@@ -105,17 +110,22 @@ export function migrate(data: Uint8Array): Migration {
   }
   const version = value["apiVersion"];
   if (version === SEMANTIC) return fromPlan(value);
-  if (version !== LEGACY && version !== VERSION && version !== V3) {
-    refuse(`Migrate a definition of ${LEGACY}, ${VERSION} or ${V3}, or a ${SEMANTIC} plan`);
+  if (version !== LEGACY && version !== VERSION && version !== PREVIEW && version !== V3) {
+    refuse(`Migrate a definition of ${LEGACY}, ${VERSION}, ${PREVIEW} or ${V3}, or a ${SEMANTIC} plan`);
   }
   const custom = new Set<string>();
   const faults = value["faults"];
   for (const f of Array.isArray(faults) ? faults : []) {
     if (isObject(f) && typeof f["kind"] === "string" && !BUILT_INS.has(f["kind"])) custom.add(f["kind"]);
   }
+  const changes = Object.hasOwn(value, "sampling") ? [] : [SAMPLING];
+  // The preview has V3's fields under another name, and could leave its
+  // sampling unstated, as a V3 definition cannot.
+  if (version === PREVIEW || version === V3) {
+    const definition = { sampling: "scripted", ...value, apiVersion: TARGET };
+    return new Migration(version, Experiment.parse(definition, { custom }), changes);
+  }
   const plan = Experiment.parse(value, { custom });
-  const changes = plan.sampling === null ? [SAMPLING] : [];
-  if (version !== V3) changes.push(...earlier(plan));
   const migrated = new Experiment(
     plan.name,
     plan.target,
@@ -127,14 +137,9 @@ export function migrate(data: Uint8Array): Migration {
     plan.maxCalls,
     plan.deadlineMs,
     TARGET,
-    plan.sampling ?? "scripted",
-    plan.tolerance,
-    plan.confidence,
-    plan.facts,
-    plan.domains,
-    plan.profile,
+    "scripted",
   );
-  return new Migration(version, Experiment.parse(migrated.definition(), { custom }), changes);
+  return new Migration(version, Experiment.parse(migrated.definition(), { custom }), [...changes, ...earlier(plan)]);
 }
 
 /**

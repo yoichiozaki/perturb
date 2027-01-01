@@ -5,11 +5,11 @@ Usage: python conformance/limits.py
 Each SDK writes that record and its report (benchmarks/large.py, dotnet/Bench
 large and typescript/bench/large.ts): 100 trials, every label at 64 characters,
 256 metrics per arm and traces within one event of the 2,048-event cap. It then
-writes the densest perturb.dev/v3alpha1 record, whose treatment arms inject on
+writes the densest perturb.dev/v3 record, whose treatment arms inject on
 almost every event and whose arms report 64 facts each for 31 fact checks.
 Each SDK then reads the next one's records, and the three SDKs' records must
 match apart from their provenance manifest. Each record must stay within 90% of
-its version's limit (96 MiB for v1, 128 MiB for v3alpha1), so that a field
+its version's limit (96 MiB for v1, 128 MiB for v3), so that a field
 added to every event shows here before a run writes a record no reader takes
 (#74). Needs the Release build of dotnet/Bench and the TypeScript build.
 """
@@ -170,7 +170,7 @@ def limits(mode, out, events):
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     semantic_limits()
-    # v3alpha1 injections carry call and stop, so its densest record has more
+    # v3 injections carry call and stop, so its densest record has more
     # values per event than any v1 record.
     passed = [
         limits("write", OUT, EVENTS),

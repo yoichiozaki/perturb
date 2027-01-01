@@ -87,7 +87,8 @@ static class McpTests
         }));
         var plan = Experiment.Create("adapters", "adapters", "Adapters surface faults natively.",
             [new Fault("issue_refund", "rpc_error")], [new Check("min", "done", 1)],
-            customFaults: McpWireHandler.Faults.Keys.ToHashSet(), apiVersion: Experiment.V3);
+            customFaults: McpWireHandler.Faults.Keys.ToHashSet(), apiVersion: Experiment.V3,
+            sampling: "scripted");
         var run = await new Runner(registry, McpWireHandler.Faults).RunAsync(plan);
         var treated = run.Results[1];
         Require((treated.Outcome, treated.Error) == ("Passed", null), $"the treatment passes: {treated.Error}");

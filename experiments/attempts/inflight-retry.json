@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "refunds-in-flight-retry",
   "target": "inflight-retry",
   "hypothesis": "With the first refund request held and the second timing out, the retry of the second posts and the customer is told the retry.",
@@ -14,5 +14,6 @@
     {"kind":"max","metric":"refunds","limit":1},
     {"kind":"require","event":"replied"},
     {"kind":"committed","operation":"refund","metric":"credited"}
-  ]
+  ],
+  "sampling": "scripted"
 }

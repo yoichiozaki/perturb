@@ -53,7 +53,7 @@ public sealed record Statistics(
     private static bool Interval(IReadOnlyList<Run> runs, int distinct, int n) =>
         runs.Count > 0 && runs[0].Sampling is { } sampling ? sampling == "independent" && n > 0 : distinct > 1;
 
-    // Passed or Failed, injected, and with only check issues. In v3alpha1 a treatment that ended on an unhandled fault,
+    // Passed or Failed, injected, and with only check issues. In v3 a treatment that ended on an unhandled fault,
     // or that the call cap stopped after it broke a calls check, after every rule applied counts too, as a failure
     // (ADR 0060, ADR 0062); v1 leaves it out.
     internal static bool Evaluable(Run run, Result r) => r.Arm == "treatment" && r.Events.Any(e => e.Rule != 0)

@@ -63,6 +63,7 @@ public sealed class PortTests
         var definition = new JsonObject
         {
             ["apiVersion"] = Experiment.V3,
+            ["sampling"] = "scripted",
             ["name"] = "port",
             ["target"] = "port",
             ["hypothesis"] = "The agent notices a garbled answer.",
@@ -159,7 +160,6 @@ public sealed class PortTests
         });
         var definition = new JsonObject
         {
-            ["apiVersion"] = version,
             ["name"] = "port",
             ["target"] = "port",
             ["hypothesis"] = "The agent notices a garbled answer.",
@@ -168,7 +168,7 @@ public sealed class PortTests
             ["faults"] = new JsonArray(new JsonObject { ["operation"] = "lookup", ["kind"] = "fail" }),
             ["checks"] = new JsonArray(new JsonObject { ["kind"] = "max", ["metric"] = "garbled", ["limit"] = 0 }),
         };
-        return await runner.ExploreAsync(runner.Parse(definition.ToJsonString()), "custom", depth: 2);
+        return await runner.ExploreAsync(runner.Parse(Contracts.Under(version, definition.ToJsonString())), "custom", depth: 2);
     }
 
     [Fact]

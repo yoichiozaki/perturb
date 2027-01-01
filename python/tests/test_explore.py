@@ -4,6 +4,7 @@ from dataclasses import astuple, replace
 from pathlib import Path
 
 import pytest
+from contract import contract
 from perturb import (
     Check,
     Experiment,
@@ -124,7 +125,7 @@ def test_parallel_search_halt(tmp_path, monkeypatch):
             with pytest.raises(ValueError) as error:
                 search(plan, "fixed", work=invalid)
             assert str(error.value) == HALT["rangeError"]
-    with pytest.raises(ValueError, match="Only a perturb.dev/v3alpha1 exploration"):
+    with pytest.raises(ValueError, match="Only a perturb.dev/v3 exploration"):
         search(SAFETY, "fixed", work=1)
 
 
@@ -1052,7 +1053,7 @@ def test_parallel_discards_a_prefetched_superset_at_commit_time(
         "The second write is not duplicated after a lost reply.",
         (Fault("post", "fail"),),
         (Check("max", "posts", 2),),
-        api_version="perturb.dev/v3alpha1",
+        **contract("perturb.dev/v3"),
     )
 
     def run_search(workers, **kwargs):
@@ -1228,7 +1229,7 @@ V3_READS = Experiment(
     "Failed reads are handled.",
     (Fault("get", "fail"),),
     (Check("max", "count", 0),),
-    api_version="perturb.dev/v3alpha1",
+    **contract("perturb.dev/v3"),
 )
 
 

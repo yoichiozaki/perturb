@@ -1,5 +1,5 @@
 /**
- * Semantic profiles as attested evaluators (v3alpha1, ADR 0028). Each profile
+ * Semantic profiles as attested evaluators (v3, ADR 0028). Each profile
  * is code: its cases, the facts its host reports, the checks it decides and,
  * for the built-in targets, a simulation. The registry is filled when the
  * package loads; a host can neither add nor replace a profile.
@@ -133,7 +133,7 @@ export function decide(
   const delivery = first === undefined ? null : first + Number(control !== null);
   if (delivery !== null && control !== null) {
     // The case's one rule acts on the first call of the operation, so its
-    // injection is the next event, and in v3alpha1 it names that call. A
+    // injection is the next event, and in v3 it names that call. A
     // custom kind's injection is recorded before the call's action runs, so
     // this holds for the proposal's swap even if the call then fails.
     const hit = delivery <= events.length ? events[delivery - 1] : undefined;

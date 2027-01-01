@@ -14,18 +14,33 @@ from ._encoding import canonical_object
 
 VERSION = "perturb.dev/v1"
 LEGACY = "perturb.dev/v1alpha1"
-# Opt-in evidence contract for 2.0: every injection and commit names the call
-# it belongs to. The fields of a definition are the same as in v1.
-V3 = "perturb.dev/v3alpha1"
-SDK_VERSION = "1.20.0"
+# The evidence contract of 2.0 (ADR 0092): every injection and commit names the
+# call it belongs to, and every definition states its sampling.
+V3 = "perturb.dev/v3"
+# The preview of V3. perturb migrate reads its definitions; nothing else reads
+# them, and nothing reads its records and searches.
+PREVIEW = "perturb.dev/v3alpha1"
+PREVIEW_DEFINITION = (
+    f"{PREVIEW} was a preview of {V3}: run perturb migrate on this definition to "
+    f"write it in {V3}"
+)
+PREVIEW_EVIDENCE = (
+    f"{PREVIEW} evidence was a preview, and Perturb 1.20 was the last version to "
+    "read it: run its definition again after perturb migrate"
+)
+UNSAMPLED = (
+    f"A {V3} definition states its sampling, scripted or independent: add it, or "
+    "run perturb migrate, which adds scripted"
+)
+SDK_VERSION = "2.0.0rc1"
 DEADLINE_MS = 300000
 # The most virtual milliseconds an arm's clock can reach (ADR 0030).
 CLOCK_LIMIT = 86_400_000
 LEGACY_BUILT_INS = frozenset({"fail", "timeout", "delay", "response_loss", "replace"})
-# outage (v3alpha1 with domains, ADR 0030) takes down a declared domain rather
-# than acting on the calls of one operation. late (v3alpha1, ADR 0064) times a
+# outage (v3 with domains, ADR 0030) takes down a declared domain rather
+# than acting on the calls of one operation. late (v3, ADR 0064) times a
 # write out and completes its request after the agent moved on. redeliver
-# (v3alpha1, ADR 0066) delivers a write twice in a row.
+# (v3, ADR 0066) delivers a write twice in a row.
 BUILT_INS = LEGACY_BUILT_INS | {"defer", "outage", "late", "redeliver"}
 Capability = Literal["read", "write", "call"]
 # Where an effect acts on a call. Any number of admit effects run in order before
@@ -51,11 +66,11 @@ def phase_of_kind(kind: str, declared: Mapping[str, Phase]) -> Phase:
     return declared.get(kind, "admit")
 
 
-# The most operations and custom kinds a perturb.dev/v3alpha1 record registers
+# The most operations and custom kinds a perturb.dev/v3 record registers
 # (ADR 0052).
 MAX_OPERATIONS = 256
 MAX_KINDS = 64
-# How the trials of a v3alpha1 definition relate (ADR 0027): replays of one
+# How the trials of a v3 definition relate (ADR 0027): replays of one
 # script, or independent samples of the system under test.
 Sampling = Literal["scripted", "independent"]
 Outcome = Literal[
@@ -86,7 +101,7 @@ def text(value: object, maximum: int) -> str:
 
 @dataclass(frozen=True)
 class Registered:
-    """What the host registered for a perturb.dev/v3alpha1 run or search
+    """What the host registered for a perturb.dev/v3 run or search
     (ADR 0052): the capability of each operation and the phase of each custom
     kind. A record lists them in ordinal order; they are declarations, which
     readers hold the design and the evidence to."""
@@ -224,7 +239,7 @@ class Fault:
     # that releases it. An outage has no operation; ``operation`` is empty.
     domain: str | None = None
     until: str | None = None
-    # late only (v3alpha1, ADR 0064): how many later calls of the arm the
+    # late only (v3, ADR 0064): how many later calls of the arm the
     # request waits for before it completes, unless ``ms`` times it instead.
     calls: int | None = None
 
@@ -363,12 +378,12 @@ class Check:
     steps: int | None = None
     name: str | None = None
     reference: str | None = None
-    # A committed check (v3alpha1): the write whose commits the metric names. A
-    # calls check (v3alpha1, #77): the operation whose calls it bounds by max.
-    # A reconciled check (v3alpha1, #78): the write whose commits the facts of
+    # A committed check (v3): the write whose commits the metric names. A
+    # calls check (v3, #77): the operation whose calls it bounds by max.
+    # A reconciled check (v3, #78): the write whose commits the facts of
     # ``role`` must match.
     operation: str | None = None
-    # Fact checks (v3alpha1, ADR 0026). count: how many facts of ``role`` an
+    # Fact checks (v3, ADR 0026). count: how many facts of ``role`` an
     # arm has, from ``min`` to ``max`` in total, or at most ``max`` for each
     # value of the ``per`` slots.
     role: str | None = None
@@ -384,11 +399,11 @@ class Check:
     # A seal role: until the arm reports it complete, a decision that more
     # facts could change is unknown.
     closed: str | None = None
-    # A min or max check that judges only controls (v3alpha1, ADR 0053): a
+    # A min or max check that judges only controls (v3, ADR 0053): a
     # goal that the agent must reach without faults, which a treatment that
     # stops safely does not break.
     arm: str | None = None
-    # A calls check (v3alpha1, #77) counts only this agent's calls of its
+    # A calls check (v3, #77) counts only this agent's calls of its
     # operation; None counts every agent's.
     agent: str | None = None
 
@@ -538,7 +553,7 @@ def _roles(value: object) -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class Domain:
-    """A failure domain of a v3alpha1 definition (ADR 0030): operations that
+    """A failure domain of a v3 definition (ADR 0030): operations that
     an ``outage`` takes down together, such as a payment service and its
     status check."""
 
@@ -563,7 +578,7 @@ def _domains(value: object) -> tuple[Domain, ...]:
 
 @dataclass(frozen=True)
 class Declaration:
-    """A fact role a v3alpha1 definition allows (ADR 0026). A slot without a
+    """A fact role a v3 definition allows (ADR 0026). A slot without a
     range is 0. A seal has no slots: the system of record reports it, complete
     or not, when the history of the roles it closes ends."""
 
@@ -638,9 +653,10 @@ def _bind_facts(facts: tuple[Declaration, ...], checks: tuple[Check, ...]) -> No
 def _sampling(
     obj: dict[str, object],
 ) -> tuple[Sampling | None, int | None, int | None]:
-    """The declared sampling, tolerance and confidence (ADR 0027). A tolerance
-    needs independent trials and a confidence needs a tolerance; with one, the
-    confidence defaults to 9500 basis points."""
+    """The declared sampling, tolerance and confidence (ADR 0027), which V3
+    requires and earlier contracts refuse. A tolerance needs independent trials
+    and a confidence needs a tolerance; with one, the confidence defaults to
+    9500 basis points."""
     if obj["apiVersion"] != V3:
         if obj.keys() & {"sampling", "tolerance", "confidence"}:
             raise ValueError(
@@ -648,8 +664,10 @@ def _sampling(
                 "state no assurance"
             )
         return None, None, None
-    sampling = obj.get("sampling")
-    if sampling not in (None, "scripted", "independent"):
+    if "sampling" not in obj:
+        raise ValueError(UNSAMPLED)
+    sampling = obj["sampling"]
+    if sampling not in ("scripted", "independent"):
         raise ValueError("Use sampling scripted or independent")
     if "tolerance" in obj and sampling != "independent":
         raise ValueError(
@@ -775,7 +793,7 @@ class RecordedScript:
 
 @dataclass(frozen=True, slots=True)
 class ProfileCase:
-    """A semantic profile and one of its cases (perturb.dev/v3alpha1, ADR
+    """A semantic profile and one of its cases (perturb.dev/v3, ADR
     0028). The SDK's evaluator for the profile decides the definition's attested
     checks over the facts its host reports."""
 
@@ -875,18 +893,18 @@ class Experiment:
     # The evidence contract that runs of this definition record: VERSION
     # (also for a legacy definition) or V3.
     api_version: str = VERSION
-    # v3alpha1 only: the fact roles its host reports (ADR 0026).
+    # v3 only: the fact roles its host reports (ADR 0026).
     facts: tuple[Declaration, ...] = ()
-    # v3alpha1 only (ADR 0027): whether trials replay one script or sample the
-    # system independently, and for independent trials the failure rate a pass
-    # must rule out and the confidence, both in basis points.
+    # v3 only, which requires it (ADR 0027): whether trials replay one script or
+    # sample the system independently, and for independent trials the failure
+    # rate a pass must rule out and the confidence, both in basis points.
     sampling: Sampling | None = None
     tolerance: int | None = None
     confidence: int | None = None
-    # v3alpha1 only (ADR 0028): the semantic profile whose SDK evaluator
+    # v3 only (ADR 0028): the semantic profile whose SDK evaluator
     # decides the attested checks, and the case its one fault delivers.
     profile: ProfileCase | None = None
-    # v3alpha1 only (ADR 0030): the failure domains its outages take down. A
+    # v3 only (ADR 0030): the failure domains its outages take down. A
     # definition that declares domains runs on a virtual clock and its records
     # state the time of every event.
     domains: tuple[Domain, ...] = ()
@@ -898,7 +916,10 @@ class Experiment:
 
     @classmethod
     def parse(cls, value: object, *, custom: frozenset[str] = frozenset()) -> Self:
-        legacy = isinstance(value, dict) and value.get("apiVersion") == LEGACY
+        version = value.get("apiVersion") if isinstance(value, dict) else None
+        if version == PREVIEW:
+            raise ValueError(PREVIEW_DEFINITION)
+        legacy = version == LEGACY
         obj = _fields(
             value,
             "apiVersion name target hypothesis trials seed faults checks",
@@ -908,7 +929,7 @@ class Experiment:
             "domains script",
         )
         if obj["apiVersion"] not in (VERSION, LEGACY, V3):
-            raise ValueError(f"Use apiVersion {VERSION}")
+            raise ValueError(f"Use apiVersion {V3} or {VERSION}")
         hypothesis = obj["hypothesis"]
         if (
             not isinstance(hypothesis, str)
@@ -1030,7 +1051,7 @@ class Experiment:
 
         It refuses a design it cannot express: a non-default deadline, a custom
         fault kind, a delay over 1,000 ms, metric relations or an evaluator check
-        in the legacy form, and any change into or out of v3alpha1, whose runs
+        in the legacy form, and any change into or out of v3, whose runs
         record different evidence.
         """
         version = self.api_version if version is None else version
@@ -1124,7 +1145,7 @@ class Experiment:
     ) -> None:
         """Bind the definition to a target, its operations and the host's
         registrations. ``phases`` maps custom kinds to the phase their effect
-        acts in (``admit`` when absent); a v3alpha1 definition whose rules could
+        acts in (``admit`` when absent); a v3 definition whose rules could
         put two effects in one later phase of one call is refused."""
         if custom & BUILT_INS:
             raise ValueError("Custom interventions cannot override built-in effects")

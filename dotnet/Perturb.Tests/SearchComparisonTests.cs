@@ -299,8 +299,7 @@ public sealed class SearchComparisonTests
     {
         // The v1 checks judge the end state, which the broken in-flight agent keeps without its status read; its
         // findings on that read are unresolved.
-        string definition = Read("experiments", "attempts", "inflight-v1.json")
-            .Replace("perturb.dev/v1", "perturb.dev/v3alpha1", StringComparison.Ordinal);
+        string definition = Contracts.Under(Experiment.V3, Read("experiments", "attempts", "inflight-v1.json"));
         var change = SearchComparison.Compute(await Search("fixed", definition: definition, depth: 1),
             await Search("broken", definition: definition, depth: 1));
         Assert.Equal(("passed", 0, 0), (change.Verdict, change.Lost.Count, change.New.Count));
@@ -851,7 +850,7 @@ public sealed class SearchComparisonTests
             }));
         var runner = new Runner(registry);
         return runner.ExploreAsync(runner.Parse("""
-            {"apiVersion":"perturb.dev/v3alpha1","name":"told","target":"probe","trials":1,"seed":0,
+            {"apiVersion":"perturb.dev/v3","sampling":"scripted","name":"told","target":"probe","trials":1,"seed":0,
              "hypothesis":"A failed tell is told again.",
              "faults":[{"operation":"look","kind":"fail"},{"operation":"tell","kind":"fail","limit":2}],"checks":[{"kind":"min","metric":"told","limit":1}]}
             """));

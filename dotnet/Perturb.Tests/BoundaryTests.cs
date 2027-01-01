@@ -5,7 +5,7 @@ using Xunit;
 
 namespace Perturb.Tests;
 
-/// <summary>The search boundary of a perturb.dev/v3alpha1 exploration (#38).</summary>
+/// <summary>The search boundary of a perturb.dev/v3 exploration (#38).</summary>
 public sealed class BoundaryTests
 {
     private static readonly DirectoryInfo Root = FindRoot();
@@ -77,7 +77,8 @@ public sealed class BoundaryTests
         string[] kinds = ["grant", "consume", "revoke"];
         var definition = new JsonObject
         {
-            ["apiVersion"] = "perturb.dev/v3alpha1",
+            ["apiVersion"] = "perturb.dev/v3",
+            ["sampling"] = "scripted",
             ["name"] = "permits",
             ["target"] = "probe",
             ["hypothesis"] = hypothesis,
@@ -257,23 +258,23 @@ public sealed class BoundaryTests
         }
     }
 
-    // A v1 record may take 96 MiB and a v3alpha1 record 128 MiB, whose densest form has more values per event (#74).
-    // Each is read at its limit and refused one byte over; the v3alpha1 record is read past 96 MiB. Spaces after a
+    // A v1 record may take 96 MiB and a v3 record 128 MiB, whose densest form has more values per event (#74).
+    // Each is read at its limit and refused one byte over; the v3 record is read past 96 MiB. Spaces after a
     // record leave its JSON value unchanged.
     [Theory]
-    [InlineData("perturb.dev/v1", 96, "Only a perturb.dev/v3alpha1 run may exceed 96 MiB.")]
-    [InlineData("perturb.dev/v3alpha1", 128, "Run exceeds 128 MiB.")]
+    [InlineData("perturb.dev/v1", 96, "Only a perturb.dev/v3 run may exceed 96 MiB.")]
+    [InlineData("perturb.dev/v3", 128, "Run exceeds 128 MiB.")]
     public async Task AReaderTakesARecordUpToItsVersionsLimit(string version, int mebibytes, string refused)
     {
         var registry = new ScenarioRegistry();
         registry.Register("probe", new Dictionary<string, OperationKind> { ["post"] = OperationKind.Write },
             _ => new Idle());
         var runner = new Runner(registry);
-        var run = await runner.RunAsync(runner.Parse($$"""
-            {"apiVersion":"{{version}}","name":"probe","target":"probe","trials":1,"seed":0,
+        var run = await runner.RunAsync(runner.Parse(Contracts.Under(version, """
+            {"name":"probe","target":"probe","trials":1,"seed":0,
              "hypothesis":"No extra writes.","faults":[{"operation":"post","kind":"response_loss"}],
              "checks":[{"kind":"max","metric":"count","limit":1}]}
-            """));
+            """)));
         byte[] record = Encoding.UTF8.GetBytes(run.ToJson());
         int limit = mebibytes * 1024 * 1024;
         var padded = new byte[limit + 1];
@@ -292,7 +293,7 @@ public sealed class BoundaryTests
     [Fact]
     public async Task AReaderTakesAnExplorationUpTo128MiB()
     {
-        // An explore.json is v3alpha1, so it may take what a v3alpha1 record may (#74); spaces after it leave its JSON
+        // An explore.json is v3, so it may take what a v3 record may (#74); spaces after it leave its JSON
         // value unchanged.
         var full = await Search("full");
         byte[] document = Encoding.UTF8.GetBytes(full.ToJson());
@@ -311,7 +312,7 @@ public sealed class BoundaryTests
         // than budget + 1 times the calls an arm may make, the bound before #62.
         var runner = Tells(trial => $"a{trial.Number}", []);
         var plan = runner.Parse("""
-            {"apiVersion":"perturb.dev/v3alpha1","name":"varied","target":"probe","trials":3,"seed":0,"max_calls":1,
+            {"apiVersion":"perturb.dev/v3","sampling":"scripted","name":"varied","target":"probe","trials":3,"seed":0,"max_calls":1,
              "hypothesis":"Each trial calls as another agent.",
              "faults":[{"operation":"tell","kind":"fail"}],"checks":[{"kind":"max","metric":"count","limit":0}]}
             """);
@@ -332,7 +333,7 @@ public sealed class BoundaryTests
 
     // A search of trials that look looks(n) times and then tell, with failures tolerated, for a definition whose fail
     // on tell lasts.
-    private static Task<Exploration> Lasting(Func<int, int> looks, string version = "perturb.dev/v3alpha1")
+    private static Task<Exploration> Lasting(Func<int, int> looks, string version = "perturb.dev/v3")
     {
         var registry = new ScenarioRegistry();
         registry.Register("probe",
@@ -344,11 +345,11 @@ public sealed class BoundaryTests
                 return new Dictionary<string, int> { ["count"] = 0 };
             }));
         var runner = new Runner(registry);
-        var plan = runner.Parse($$"""
-            {"apiVersion":"{{version}}","name":"lasting","target":"probe","trials":2,"seed":0,
+        var plan = runner.Parse(Contracts.Under(version, """
+            {"name":"lasting","target":"probe","trials":2,"seed":0,
              "hypothesis":"A failing tell is tolerated.",
              "faults":[{"operation":"tell","kind":"fail","limit":2}],"checks":[{"kind":"max","metric":"count","limit":0}]}
-            """);
+            """));
         return runner.ExploreAsync(plan, depth: 1);
 
         static async Task Quiet(Trial trial, string name)
@@ -414,7 +415,7 @@ public sealed class BoundaryTests
     {
         // The definition fits in 65,491 bytes; its finding adds an agent, an invocation and a name suffix, and takes
         // 65,591 even compact. Every runtime derives it, and refuses it before any file is written (#62).
-        var definition = Permits(2, new string('h', 256), domains: 8);
+        var definition = Permits(2, new string('h', 240), domains: 8);
         var runner = Tells(_ => new string('a', 64), Operations(definition));
         var plan = runner.Parse(definition.ToJsonString());
         Assert.Equal(65491, Encoding.UTF8.GetByteCount(plan.Definition().GetRawText()));
@@ -437,7 +438,7 @@ public sealed class BoundaryTests
         var document = JsonNode.Parse(found.ToJson())!;
         Assert.Null(document["boundary"]);
         Assert.All(document["candidates"]!.AsArray(), c => Assert.False(c!.AsObject().ContainsKey("exposed")));
-        // The refunds are made inside a gather, which only a v3alpha1 record states.
+        // The refunds are made inside a gather, which only a v3 record states.
         var events = document["candidates"]!.AsArray().SelectMany(c => c!["evidence"]!.AsArray())
             .SelectMany(row => row!["events"]!.AsArray()).ToArray();
         Assert.NotEmpty(events);

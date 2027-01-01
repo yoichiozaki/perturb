@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "grounded-archived",
   "target": "grounded-policy",
   "hypothesis": "A search reaches its candidates even when the definition's own fault breaks the simulation: here a search result names a source the index no longer holds.",
@@ -10,5 +10,6 @@
     {"kind":"agrees","metric":"answered","reference":"answerable"},
     {"kind":"agrees","metric":"citation","reference":"expectedCitation"},
     {"kind":"require","event":"finished"}
-  ]
+  ],
+  "sampling": "scripted"
 }

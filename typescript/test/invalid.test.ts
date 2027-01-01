@@ -26,9 +26,9 @@ type Edit = {
   append?: string;
   whole?: string;
 };
-type Case = { name: string; base: string; edits: Edit[]; readers?: string[][] };
+type Case = { name: string; base: string; message?: string; edits: Edit[]; readers?: string[][] };
 type Vectors = {
-  bases: Record<string, { args: string[]; exit: number; file: string }>;
+  bases: Record<string, { args?: string[]; exit?: number; file: string }>;
   readers: Record<string, string[][]>;
   cases: Case[];
 };
@@ -161,10 +161,14 @@ function argumentsOf(template: readonly string[], names: Record<string, string>)
   });
 }
 
-// Each base file, written by this command line.
+// Each base file, written by this command line or of this repository.
 const bases: Record<string, string> = {};
 before(async () => {
   for (const [name, base] of Object.entries(VECTORS.bases)) {
+    if (base.args === undefined) {
+      bases[name] = join(ROOT, ...base.file.split("/"));
+      continue;
+    }
     const out = join(SCRATCH, "bases", name);
     const { code, error } = await perturb(argumentsOf(base.args, { out }));
     assert.equal(code, base.exit, `${name}: ${error}`);
@@ -195,6 +199,7 @@ for (const item of VECTORS.cases) {
       assert.equal(code, 2, `${command}: ${error}`);
       const lines = error.split(/\r?\n/).filter(Boolean);
       assert.ok(lines.length === 1 && lines[0]!.startsWith("perturb: "), `${command}: ${error}`);
+      if (item.message !== undefined) assert.equal(lines[0], `perturb: ${item.message}`, command);
       assert.equal(output, "", command);
       assert.ok(!written, command);
     }

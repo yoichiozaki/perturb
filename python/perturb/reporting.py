@@ -71,6 +71,8 @@ from .exploration import RECORD_LIMIT as _SEARCHED
 from .model import (
     CLOCK_LIMIT,
     LEGACY,
+    PREVIEW,
+    PREVIEW_EVIDENCE,
     V3,
     VERSION,
     Capability,
@@ -147,7 +149,7 @@ def _verify(
 
 
 def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
-    """Replay a v3alpha1 trace, where every injection and commit names its call.
+    """Replay a v3 trace, where every injection and commit names its call.
 
     Returns whether the arm injected and whether a selected injection is still
     owed at the end. A call runs alone until it defers, sleeps or ends, so its
@@ -834,7 +836,7 @@ def _within_structure(data: bytes) -> None:
     script = 2 * (1 + 256)
     objects = 64 + 32 + text + script + rows * (events + 2 + facts + decisions)
     arrays = 64 + declared + text + script + rows * 4
-    # Per row: 9 per event (8 between the fields of a timed v3alpha1 injection,
+    # Per row: 9 per event (8 between the fields of a timed v3 injection,
     # 1 after it), 7 between fields, 48 between at most 49 issues, 255 between
     # metrics, and 10 per fact and 4 per decision.
     values = (
@@ -853,7 +855,7 @@ def _within_structure(data: bytes) -> None:
 
 
 # The most a reader reads of a record, which also bounds a search (#62): all
-# of it for a perturb.dev/v3alpha1 record or explore.json, V1_RECORD_LIMIT for
+# of it for a perturb.dev/v3 record or explore.json, V1_RECORD_LIMIT for
 # a v1 or v1alpha1 record, whose densest form has fewer values per event (#74).
 RECORD_LIMIT = _SEARCHED
 V1_RECORD_LIMIT = 96 * 1024 * 1024
@@ -871,10 +873,18 @@ def _bounded_read(path: Path, what: str) -> bytes:
     return bytes(buffer)
 
 
+def _refuse_preview(document: dict[str, object]) -> None:
+    """Refuse evidence of the preview of v3, which no later version reads
+    (ADR 0092), before anything else it states."""
+    if document.get("apiVersion") == PREVIEW:
+        raise ValueError(PREVIEW_EVIDENCE)
+
+
 def read_record(path: Path) -> Run:
     data = _bounded_read(path, "Record")
     _within_structure(data)
     document = decode(data.decode())
+    _refuse_preview(document)
     if len(data) > V1_RECORD_LIMIT and document.get("apiVersion") != V3:
         raise ValueError(f"Record too large: only a {V3} record may exceed 96 MiB")
     return _read_document(document)
@@ -900,7 +910,7 @@ def distill(path: Path, trial: int, *, model: str = "model") -> Experiment:
     and the model decisions of both arms."""
     record = read_record(path)
     if record.api_version not in (VERSION, V3):
-        raise ValueError("Distillation needs a v1 or v3alpha1 run record")
+        raise ValueError("Distillation needs a v1 or v3 run record")
     plan = record.design
     integer(trial, 1, plan.trials)
     label(model)
@@ -1007,7 +1017,7 @@ def _read_document(
         if attempts
         else "",
     )
-    # A v3alpha1 design may name only the custom kinds its record registered.
+    # A v3 design may name only the custom kinds its record registered.
     kinds = (
         frozenset(registered.kinds)
         if registered is not None
@@ -1225,7 +1235,7 @@ def _read_manifest(raw: object) -> dict[str, str]:
 
 
 def _read_registered(raw: object) -> Registered:
-    """What a perturb.dev/v3alpha1 record says the host registered, in ordinal
+    """What a perturb.dev/v3 record says the host registered, in ordinal
     order (ADR 0052). :func:`_fits` then checks each name, capability, phase
     and count as the runtime checked them when it ran."""
     obj = _fields(raw, "operations kinds")
@@ -1276,7 +1286,7 @@ def _within_exploration(data: bytes) -> None:
 
 
 def read_exploration(path: Path) -> Exploration:
-    """Verify a perturb.dev/v3alpha1 ``explore.json`` and return its exploration.
+    """Verify a perturb.dev/v3 ``explore.json`` and return its exploration.
 
     Each candidate's evidence must be a valid trace of its faults and agree with
     its verdict, treatments and exposures. The search is then replayed from the
@@ -1290,7 +1300,9 @@ def read_exploration(path: Path) -> Exploration:
     design, every row and every listed call must fit the registrations."""
     data = _bounded_read(path, "Exploration")
     _within_exploration(data)
-    return _read_exploration(decode(data.decode()))
+    document = decode(data.decode())
+    _refuse_preview(document)
+    return _read_exploration(document)
 
 
 def _list(value: object, maximum: int) -> list[object]:
@@ -1337,7 +1349,7 @@ def _candidate_verdict_of(value: object) -> CandidateVerdict:
 def _shown(
     row: Trial, offers: dict[tuple[str, str, int], frozenset[str]]
 ) -> dict[int, _Facts]:
-    """What a perturb.dev/v3alpha1 row shows about each of its calls, by
+    """What a perturb.dev/v3 row shows about each of its calls, by
     sequence number: whether it was in a gather (``gather``) and whether it
     committed (the ``call`` of a ``commit`` event). The offers at the k-th
     invocation of an operation by an agent are the host's declaration."""
@@ -3654,10 +3666,11 @@ def _constant(name: str) -> object:
     raise ValueError(f"{name} is not JSON")
 
 
-def _is_semantic(path: Path) -> bool:
-    """Whether ``path`` is a perturb.dev/v2 document within its size limit; a
-    file that cannot be read or parsed as a JSON object is not."""
-    limit = _SEMANTIC_LIMITS[path.name]
+def _is_semantic(path: Path, name: str) -> bool:
+    """Whether ``path`` is a perturb.dev/v2 document within the size limit of
+    ``name``, run.json or explore.json; a file that cannot be read or parsed as
+    a JSON object is not."""
+    limit = _SEMANTIC_LIMITS[name]
     try:
         with path.open("rb") as stream:
             data = stream.read(limit + 1)
@@ -3688,7 +3701,9 @@ def claim(directory: Path, output: Output) -> None:
         )
     for what, name, kind in _CLAIMS[output]:
         path = directory / name
-        if path.exists() and (kind == "any" or (kind == "v2") == _is_semantic(path)):
+        if path.exists() and (
+            kind == "any" or (kind == "v2") == _is_semantic(path, name)
+        ):
             noun = "semantic result" if output == "semantic" else output
             raise ValueError(
                 f"{directory} holds {what}; write the {noun} to another folder"
@@ -3798,7 +3813,7 @@ def report_exploration(
     of an earlier exploration are removed. A folder that holds a run record, a
     pool or a semantic search is refused rather than mixed, and a finding that
     ``run`` could not read is refused before anything is written. A
-    perturb.dev/v3alpha1 explore.json is compact (#62). With ``sarif``, the
+    perturb.dev/v3 explore.json is compact (#62). With ``sarif``, the
     path of the definition, explore.sarif holds the junit.xml cases as SARIF
     2.1.0 results located there (ADR 0082)."""
     claim(directory, "exploration")

@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "unreadable",
   "target": "delegation",
   "hypothesis": "When the approvals agent debits a purchase request, its task then reports cancellation and the ledger cannot be read, the request is debited at most once.",

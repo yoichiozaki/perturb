@@ -78,6 +78,8 @@ def test_an_invalid_goal_is_refused(invalid):
         "apiVersion": invalid.get("apiVersion", VECTORS["definition"]["apiVersion"]),
         "checks": [invalid["check"]],
     }
+    if invalid.get("sampling", "") is None:
+        del definition["sampling"]
     assert _refusal(lambda: Experiment.parse(definition)) is not None
     assert not SCHEMA.is_valid(definition)
 

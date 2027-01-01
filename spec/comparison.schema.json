@@ -54,7 +54,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["added", "removed"],
-      "description": "perturb.dev/v3alpha1 records only: what the later side registered that the earlier did not (added) and the reverse (removed), in ordinal order; a changed capability or phase is in both (ADR 0052). It never decides the verdict.",
+      "description": "perturb.dev/v3 records only: what the later side registered that the earlier did not (added) and the reverse (removed), in ordinal order; a changed capability or phase is in both (ADR 0052). It never decides the verdict.",
       "properties": {"added": {"$ref": "#/$defs/registrations"}, "removed": {"$ref": "#/$defs/registrations"}}
     }
   },

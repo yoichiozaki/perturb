@@ -187,7 +187,8 @@ def test_without_the_answer_a_search_offers_no_defer_and_passes_the_broken_ledge
 def _plan(**extra):
     return Experiment.parse(
         {
-            "apiVersion": "perturb.dev/v3alpha1",
+            "apiVersion": "perturb.dev/v3",
+            "sampling": "scripted",
             "name": "member",
             "target": "member",
             "hypothesis": "h",

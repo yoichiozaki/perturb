@@ -7,6 +7,7 @@ import threading
 
 import http_double as http
 import pytest
+from contract import contract
 from perturb import Check, Experiment, Fault, Injected, Tool, Unchanged, attach, run
 from perturb.adapters import sync
 from perturb.adapters._wire import _Bridge
@@ -282,7 +283,7 @@ def test_a_tool_that_raises_keeps_what_it_did(mode, effect):
             "A failed payment keeps its commit.",
             (Fault("pay", "response_loss"),),
             (Check("min", "done", 1),),
-            api_version=version,
+            **contract(version),
         )
         rows = asyncio.run(
             run(plan, scenario, target="tools", operations={"pay": "write"})
@@ -563,7 +564,7 @@ def test_a_def_write_is_delivered_late_or_twice(kind):
         "A request can land late or twice.",
         (Fault("pay", kind, calls=1 if kind == "late" else None),),
         (Check("min", "done", 1),),
-        api_version=V3,
+        **contract(V3),
         deadline_ms=5000,
     )
     threads, callers, ledgers = [], [], []
@@ -610,7 +611,7 @@ def test_late_def_writes_complete_while_every_pool_thread_waits():
         "A late request needs no pool thread.",
         (Fault("pay", "late", calls=1),),
         (Check("min", "done", 1),),
-        api_version=V3,
+        **contract(V3),
         deadline_ms=3000,
     )
 
@@ -1149,7 +1150,7 @@ def test_a_def_tools_failing_probe_or_fixture_is_not_hidden(seam, awaitable):
         "A failing probe or fixture does not pass.",
         (Fault("lookup", "replace", value="stale"),),
         (Check("min", "done", 1),),
-        api_version=V3,
+        **contract(V3),
         deadline_ms=5000,
     )
     row = asyncio.run(

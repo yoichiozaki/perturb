@@ -7,12 +7,18 @@ You write a **scenario** and, optionally, wrap your framework with adapters. A s
 | Capability | Meaning | Built-in faults it accepts |
 |---|---|---|
 | `read` | Returns information and changes nothing | `fail`, `timeout`, `delay`, `defer`, `replace` |
-| `write` | Changes a system of record; the host can observe whether it committed | `fail`, `timeout`, `delay`, `defer`, `response_loss`, and in `v3alpha1` `late` and `redeliver` |
+| `write` | Changes a system of record; the host can observe whether it committed | `fail`, `timeout`, `delay`, `defer`, `response_loss`, and in `v3` `late` and `redeliver` |
 | `call` | Anything else, such as a model request | `fail`, `timeout`, `delay`, `defer` |
 
 In Python, `perturb.adapters.sync.scenario` wraps a synchronous scenario, and `perturb.adapters.sync.send` a synchronous `attach` send, to run in a worker thread; without the wrapper, `attach` calls `send` on the event loop. Plain-tool adapters and `FaultTransport` accept synchronous tools and HTTP clients from a worker. See [scenarios](guide/scenarios.md#python) for their limits.
 
 Perturb rejects a fault that the operation cannot express before any trial runs. For example, `response_loss` on a `read` fails validation, because losing a reply only matters after a commit. `defer` acts only on work run at once through a gather ([concurrent calls](guide/scenarios.md#concurrent-calls)).
+
+## Which contract to write
+
+A definition names its contract in `apiVersion`. Write new ones in `perturb.dev/v3` and state in `sampling` what their trials are: `scripted` when they repeat one script, `independent` when they are samples of one system, as with a live model. Its records name the call that each effect belongs to and say whether each fault changed anything. `perturb.dev/v1` definitions keep running in every 2.x release, and [`perturb migrate`](guide/ci.md#migrate-definitions) writes one in `v3`.
+
+In code the default is still `v1`. Name both fields for the other: `Experiment(..., api_version=V3, sampling="scripted")` in Python, `Experiment.Create(..., apiVersion: Experiment.V3, sampling: "scripted")` in C#, and `apiVersion` and `sampling` in what TypeScript's `Experiment.parse` takes. Only `migrate` reads the preview of `v3` that Perturb 1.20 wrote, `perturb.dev/v3alpha1` ([migrating from 1.x](compatibility.md#migrating-from-1x-to-20)).
 
 ## Tasks
 
@@ -24,7 +30,7 @@ Perturb rejects a fault that the operation cannot express before any trial runs.
 - [Model HTTP faults](guide/model-http.md): inject the model provider's own failures into its HTTP traffic.
 - [MCP tools](guide/mcp.md): operations from an MCP server's tools, and faults on its Streamable HTTP traffic.
 - [Agents that call agents (A2A)](guide/a2a.md): faults on the messages an agent sends to other agents.
-- [Attempt evidence (v3alpha1)](guide/attempts.md): name the call each commit belongs to, report exposure, and keep one effect per phase.
+- [Attempt evidence](guide/attempts.md): name the call each commit belongs to, report exposure, and keep one effect per phase.
 - [Facts and semantic evidence](guide/facts.md): obligations over facts, semantic evidence and semantic profiles.
 - [Outages in virtual time](guide/time.md): take a failure domain down and bring it back on a virtual clock.
 - [Explore faults](guide/explore.md): search the faults at every call, verify what a search covered, and gate a pull request on new findings.
@@ -33,7 +39,7 @@ Perturb rejects a fault that the operation cannot express before any trial runs.
 - [Extend Perturb](guide/extend.md): write an adapter, add a custom fault or an evaluator, and validate an extension.
 
 Exploration accepts a worker count and a verified resume file as run settings.
-In `perturb.dev/v3alpha1`, `explore(..., work=...)`,
+In `perturb.dev/v3`, `explore(..., work=...)`,
 `Runner.ExploreAsync(..., work: ...)` and `explore(..., { work })` bound the
 proposals examined (1 to 1,000,000) separately from the candidates run. The
 harness takes the same option per case. The returned `Exploration` exposes
@@ -61,7 +67,7 @@ The TypeScript harness has the members of the Python and C# ones under camel-cas
 
 A `Wiring` has `discovering`, `faulted(operation)`, `session`, `agent`, `environment`, `offer(tools)`, `seam(operation, interventions)`, `gather()`, `probes()` and `fixtures()`, for an adapter of your own. A `HarnessError` says that the harness was used in a way that cannot give evidence, such as an agent reused across arms, a tool left unwired or a measure that returned the wrong type; the arm ends as Infrastructure Error.
 
-### Moved findings (unreleased)
+### Moved findings
 
 `compareSearches` / `perturb.reporting.compare_searches` / `SearchComparison.Compute` add a `moved` result for a later finding that corresponds to an earlier finding after control calls shift. An exact earlier finding takes priority; an earlier passed candidate alone does not prevent a move. A moved result does not change the verdict and carries the later finding plus the earlier finding and faults it claims ([ADR 0059](adr/0059-moved-findings.md), [#87](https://github.com/yoichiozaki/perturb/issues/87)).
 
@@ -75,7 +81,7 @@ This measurement does not claim that a Python trace replays identically on
 .NET, which stops at the settlement turn.
 
 `perturb distill run.json --trial 3 --out distilled.json` verifies the record
-and writes a single-trial `v3alpha1` definition with the treatment's applied
+and writes a single-trial `v3` definition with the treatment's applied
 faults and both arms' model operation names from that trial. Use `--model NAME`
 when the model operation is not `model`. The definition contains no
 conversation or tool arguments; the host supplies synthetic arguments to its
@@ -155,6 +161,6 @@ The definition can declare narrower ranges. The engine checks them when the ledg
 
 ## Comparing record bytes
 
-The Python, C# and TypeScript writers give a `perturb.dev/v3alpha1` run record or exploration the same bytes for the same evidence ([canonical evidence bytes](../spec/contract.md#canonical-evidence-bytes)). To compare two files, compare the bytes before the top-level `manifest`, which is always the last field, and then the manifest entries that do not start with `perturb.`. Those four entries name the SDK and the system and differ between runtimes; every other entry is yours and describes the system under test.
+The Python, C# and TypeScript writers give a `perturb.dev/v3` run record or exploration the same bytes for the same evidence ([canonical evidence bytes](../spec/contract.md#canonical-evidence-bytes)). To compare two files, compare the bytes before the top-level `manifest`, which is always the last field, and then the manifest entries that do not start with `perturb.`. Those four entries name the SDK and the system and differ between runtimes; every other entry is yours and describes the system under test.
 
-Write records with `report` or `report_exploration` (C# `Reports`, TypeScript `report`), not with a JSON library of your own: another serializer may order fields, escape text or write numbers differently. Readers accept such a file, but its bytes are not canonical. `v1` records keep their earlier form ([compatibility](compatibility.md#canonical-evidence-bytes-1210)).
+Write records with `report` or `report_exploration` (C# `Reports`, TypeScript `report`), not with a JSON library of your own: another serializer may order fields, escape text or write numbers differently. Readers accept such a file, but its bytes are not canonical. `v1` records keep their earlier form ([compatibility](compatibility.md#canonical-evidence-bytes-200)).

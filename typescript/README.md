@@ -21,8 +21,8 @@ published to npm.
 ```powershell
 npm ci --prefix typescript --ignore-scripts
 npm run --prefix typescript build
-npm pack ./typescript --ignore-scripts                          # writes perturb-agents-1.0.0-preview.tgz
-npm install --offline <path>/perturb-agents-1.0.0-preview.tgz   # from your own project
+npm pack ./typescript --ignore-scripts                       # writes perturb-agents-2.0.0-rc.1.tgz
+npm install --offline <path>/perturb-agents-2.0.0-rc.1.tgz   # from your own project
 npx perturb init
 ```
 
@@ -309,7 +309,7 @@ engine works with both:
 
 ## Facts
 
-A `perturb.dev/v3alpha1` definition can declare the facts its system of
+A `perturb.dev/v3` definition can declare the facts its system of
 record reports and judge them with the closed checks `count`, `permits` and
 `reconciled` ([ADR 0026](../docs/adr/0026-facts-and-obligations.md),
 [ADR 0063](../docs/adr/0063-reconciled-facts.md)). The host reports each fact
@@ -337,7 +337,7 @@ its `v1` definitions too.
 
 ## Outages and virtual time
 
-A `perturb.dev/v3alpha1` definition can declare failure domains, operations
+A `perturb.dev/v3` definition can declare failure domains, operations
 that fail together, and `outage` faults that take one down
 ([ADR 0030](../docs/adr/0030-outages-and-virtual-time.md)):
 
@@ -374,7 +374,7 @@ wait. The arm's deadline stays on the real clock.
 
 ## Semantic profiles
 
-A `perturb.dev/v3alpha1` definition can name a semantic profile and one of
+A `perturb.dev/v3` definition can name a semantic profile and one of
 its cases ([ADR 0028](../docs/adr/0028-semantic-profiles.md)). The profile
 fixes the target, the one fault that delivers the case and its `attested`
 checks, which the profile's evaluator in this package decides over the facts
@@ -415,7 +415,7 @@ node typescript/dist/src/cli.js run experiments/profiles/refund-stale.json --var
 each call the control made, then each of those with one more effect at a
 call that came after it, up to `depth` faults and `budget` candidates. It
 reports each violation once, as a minimal definition that reproduces it, and
-skips its supersets. A `perturb.dev/v3alpha1` search records its boundary
+skips its supersets. A `perturb.dev/v3` search records its boundary
 ([ADR 0025](../docs/adr/0025-search-boundary.md)), so any of the three
 readers can replay it and refuse a document whose counts, order or findings
 it does not show:
@@ -938,7 +938,7 @@ node typescript/dist/src/cli.js distill integrations/agents/results/dotnet/gpt-6
 
 `distill(path, trial, operation = "model")` verifies the record and returns
 an `Experiment`; the command writes a new file. Use `--model OP` for another
-model operation. The one-trial `v3alpha1` definition keeps the redacted
+model operation. The one-trial `v3` definition keeps the redacted
 design, exact fault sites and tool names, not the conversation or manifest.
 The selected treatment must be Failed or Inconclusive, with a decision, an
 answered model request and every fault exercised.
@@ -1003,7 +1003,7 @@ byte for byte as the Python and .NET command lines write them.
 
 ## What it covers
 
-Supported: `perturb.dev/v1alpha1`, `perturb.dev/v1` and `perturb.dev/v3alpha1`
+Supported: `perturb.dev/v1alpha1`, `perturb.dev/v1` and `perturb.dev/v3`
 definitions and records; every built-in fault; custom fault
 kinds with handlers and phases; declared facts; failure domains and the
 virtual clock; semantic profiles; the `committed`, `agrees`, `changed`, `max`, `min`,

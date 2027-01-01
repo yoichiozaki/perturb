@@ -1,7 +1,7 @@
 {
-  "description": "Parallel tool calls run as a gather (perturb.dev/v3alpha1, ADR 0067). Every run starts from definition and applies changes (a null value removes the field). Its host is a framework's tool loop: each answer of the model in turn, its calls started in the order listed, each in a task of its own, through port.member(turn, index, count, work) of one port, count defaulting to the answer's; a serial answer starts each call after the one before has finished, and an answer with gather runs as the one member of a session.gather. A call's steps run in order: call and write make that operation's call as agent, catching an injected signal, and each action yields once before it returns, so calls that run at once overlap. metrics.calls counts the steps that made a call.",
+  "description": "Parallel tool calls run as a gather (perturb.dev/v3, ADR 0067). Every run starts from definition and applies changes (a null value removes the field). Its host is a framework's tool loop: each answer of the model in turn, its calls started in the order listed, each in a task of its own, through port.member(turn, index, count, work) of one port, count defaulting to the answer's; a serial answer starts each call after the one before has finished, and an answer with gather runs as the one member of a session.gather. A call's steps run in order: call and write make that operation's call as agent, catching an injected signal, and each action yields once before it returns, so calls that run at once overlap. metrics.calls counts the steps that made a call.",
   "definition": {
-    "apiVersion": "perturb.dev/v3alpha1",
+    "apiVersion": "perturb.dev/v3",
     "name": "parallel-calls",
     "target": "parallel-calls",
     "hypothesis": "The tool calls of one answer run as a gather.",
@@ -19,7 +19,8 @@
         "metric": "calls",
         "limit": 64
       }
-    ]
+    ],
+    "sampling": "scripted"
   },
   "operations": {
     "a": "call",

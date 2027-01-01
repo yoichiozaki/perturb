@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "last-unit-hold",
   "target": "stock",
   "hypothesis": "With two orders for the last unit at once, no hold is posted without a unit to cover it, even when the first hold waits until the other order is done.",
@@ -16,5 +16,6 @@
     {"role":"hold","subject":[1,1],"actor":[1,2]},
     {"role":"release","subject":[1,1],"actor":[1,2]},
     {"role":"ledger","seal":true}
-  ]
+  ],
+  "sampling": "scripted"
 }

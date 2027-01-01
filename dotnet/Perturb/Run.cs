@@ -222,17 +222,39 @@ public sealed partial record Run(string ApiVersion, string Name, string Target, 
         const int declared = 32 * 6 + 32 * 4, facts = 64, decisions = 32;
         const int maxObjects = 64 + 32 + text + rows * (events + 2 + facts + decisions);
         const int maxArrays = 64 + declared + text + rows * 4;
-        // Per row: 9 per event (8 between the fields of a timed v3alpha1 injection, 1 after it), then fields, issues
+        // Per row: 9 per event (8 between the fields of a timed v3 injection, 1 after it), then fields, issues
         // and metrics, and 10 per fact and 4 per decision.
         const int maxValues = 8192 + 32 * 64 + text + rows * (events * 9 + 322 + facts * 10 + decisions * 4);
         if (utf8.Count((byte)'{') > maxObjects || utf8.Count((byte)'[') > maxArrays || utf8.Count((byte)',') > maxValues)
             throw new FormatException("Record has more entries than a valid record can have.");
     }
 
+    // Refuse evidence of the preview of V3, which no later version reads (ADR 0092), before anything else it states. A
+    // file this cannot read states no version; the reader that follows says why.
+    private static void RefusePreview(ReadOnlySpan<byte> utf8)
+    {
+        var reader = new Utf8JsonReader(utf8, new JsonReaderOptions { MaxDepth = 16 });
+        try
+        {
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return;
+            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                bool version = reader.ValueTextEquals("apiVersion"u8);
+                reader.Read();
+                if (version && reader.TokenType == JsonTokenType.String && reader.ValueTextEquals(Experiment.Preview))
+                    throw new FormatException(Experiment.PreviewEvidence);
+                if (version) return;
+                reader.Skip();
+            }
+        }
+        catch (JsonException) { }
+    }
+
     public static Run Parse(ReadOnlySpan<byte> utf8)
     {
         if (utf8.Length > ByteLimit) throw new FormatException("Run exceeds 128 MiB.");
         WithinStructure(utf8);
+        RefusePreview(utf8);
         var run = JsonSerializer.Deserialize(utf8, Json.Contract<Record>()) ?? throw new FormatException("Expected a run.");
         if (utf8.Length > V1ByteLimit && run.ApiVersion != Experiment.V3)
             throw new FormatException($"Only a {Experiment.V3} run may exceed 96 MiB.");
@@ -257,7 +279,7 @@ public sealed partial record Run(string ApiVersion, string Name, string Target, 
         Experiment.ValidateLabel(run.Variant);
         if (run.Design.ValueKind != JsonValueKind.Object || !run.Design.TryGetProperty("faults", out var rules)
             || rules.ValueKind != JsonValueKind.Array) throw new FormatException("Missing design.");
-        // A v3alpha1 design may name only the custom kinds its record registered.
+        // A v3 design may name only the custom kinds its record registered.
         var kinds = new HashSet<string>(registered?.Kinds.Keys ?? [], StringComparer.Ordinal);
         foreach (var rule in rules.EnumerateArray())
         {
@@ -427,7 +449,7 @@ public sealed partial record Run(string ApiVersion, string Name, string Target, 
     private static readonly string[] Custom = ["applied", "ineffective", "unknown"];
 
     /// <summary>
-    /// Replays a v3alpha1 trace, where every injection and commit names its call. Returns whether the arm injected and
+    /// Replays a v3 trace, where every injection and commit names its call. Returns whether the arm injected and
     /// whether a selected injection is still owed at the end. A call runs alone until it defers, sleeps or ends, so its
     /// injections follow it before any other call or commit; a deferred call can commit later, after calls it let pass,
     /// and so can a call that a delay put to sleep in a gather, once the clock reached its wake-up (ADR 0065).

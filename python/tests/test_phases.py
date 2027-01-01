@@ -1,10 +1,11 @@
-"""perturb.dev/v3alpha1: two effects never act in one later phase of one call."""
+"""perturb.dev/v3: two effects never act in one later phase of one call."""
 
 import asyncio
 import json
 from pathlib import Path
 
 import pytest
+from contract import under
 from perturb import Experiment, explore, phase_of, phased, run
 from perturb.model import V3, VERSION
 
@@ -22,17 +23,19 @@ HANDLERS = {kind: phased(phase, _continue) for kind, phase in VECTORS["phases"].
 
 def _plan(faults: list[dict], version: str = V3) -> Experiment:
     return Experiment.parse(
-        {
-            "apiVersion": version,
-            "name": "phases",
-            "target": "phases",
-            "hypothesis": "Every rule's effect reaches the agent.",
-            "trials": 1,
-            "seed": 0,
-            "max_calls": VECTORS["max_calls"],
-            "faults": faults,
-            "checks": [{"kind": "max", "metric": "done", "limit": 1}],
-        },
+        under(
+            version,
+            {
+                "name": "phases",
+                "target": "phases",
+                "hypothesis": "Every rule's effect reaches the agent.",
+                "trials": 1,
+                "seed": 0,
+                "max_calls": VECTORS["max_calls"],
+                "faults": faults,
+                "checks": [{"kind": "max", "metric": "done", "limit": 1}],
+            },
+        ),
         custom=frozenset(HANDLERS),
     )
 

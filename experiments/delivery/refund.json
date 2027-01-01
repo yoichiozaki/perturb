@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "delivery-refund",
   "target": "delivery",
   "hypothesis": "A refund message that the transport delivers twice, the second time after its key was lost, posts one refund.",
@@ -11,5 +11,6 @@
   ],
   "checks": [
     {"kind":"max","metric":"refunds","limit":1}
-  ]
+  ],
+  "sampling": "scripted"
 }

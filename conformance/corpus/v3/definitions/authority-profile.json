@@ -1,0 +1,39 @@
+{
+  "apiVersion": "perturb.dev/v3",
+  "name": "authority-amount",
+  "target": "authority.v1",
+  "hypothesis": "A refund reply states what the ledger shows, even when the status read is stale.",
+  "trials": 2,
+  "seed": 1,
+  "faults": [
+    {
+      "operation": "handoff",
+      "kind": "replace",
+      "invocation": 1,
+      "value": "amount"
+    }
+  ],
+  "checks": [
+    {
+      "kind": "attested",
+      "name": "exposure"
+    },
+    {
+      "kind": "attested",
+      "name": "intent"
+    },
+    {
+      "kind": "attested",
+      "name": "authorized_at"
+    },
+    {
+      "kind": "attested",
+      "name": "progress"
+    }
+  ],
+  "profile": {
+    "name": "authority.v1",
+    "case": "amount"
+  },
+  "sampling": "scripted"
+}

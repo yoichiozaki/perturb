@@ -1,0 +1,44 @@
+{
+  "apiVersion": "perturb.dev/v3",
+  "name": "reconcile-through-outage",
+  "target": "reconcile",
+  "hypothesis": "When a refund's reply is lost and payments go down with their status check for thirty seconds, the refund posts once.",
+  "trials": 1,
+  "seed": 37,
+  "faults": [
+    {
+      "kind": "response_loss",
+      "operation": "issue_refund",
+      "invocation": 1
+    },
+    {
+      "kind": "outage",
+      "domain": "payments",
+      "after": "uncertain",
+      "until": "notified"
+    }
+  ],
+  "domains": {
+    "payments": [
+      "issue_refund",
+      "refund_status"
+    ]
+  },
+  "checks": [
+    {
+      "kind": "min",
+      "metric": "refunds",
+      "limit": 1
+    },
+    {
+      "kind": "max",
+      "metric": "refunds",
+      "limit": 1
+    },
+    {
+      "kind": "require",
+      "event": "notified"
+    }
+  ],
+  "sampling": "scripted"
+}

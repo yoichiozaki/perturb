@@ -1,7 +1,7 @@
 {
-  "description": "Checks that judge only controls (perturb.dev/v3alpha1, ADR 0053, #72). A min or max check with \"arm\": \"control\" is a goal: every control must satisfy it, and a treatment neither breaks nor misses it. The scenario calls the call operation step once and returns the case's control metrics, or its treatment metrics when step failed. A control that does not pass ends its trial, so its treatment does not run. Each suite runs every case and checks the outcomes, issues and verdict, reads the record back, and refuses every forgery (which sets the value at its path, or removes the field when the value is null) and every invalid definition; with the field removed from the design, the first case's treatment fails check 1.",
+  "description": "Checks that judge only controls (perturb.dev/v3, ADR 0053, #72). A min or max check with \"arm\": \"control\" is a goal: every control must satisfy it, and a treatment neither breaks nor misses it. The scenario calls the call operation step once and returns the case's control metrics, or its treatment metrics when step failed. A control that does not pass ends its trial, so its treatment does not run. Each suite runs every case and checks the outcomes, issues and verdict, reads the record back, and refuses every forgery (which sets the value at its path, or removes the field when the value is null) and every invalid definition (the definition with the case's check, its apiVersion when stated and, when that is null, no sampling); with the field removed from the design, the first case's treatment fails check 1.",
   "definition": {
-    "apiVersion": "perturb.dev/v3alpha1",
+    "apiVersion": "perturb.dev/v3",
     "name": "goal",
     "target": "goal",
     "hypothesis": "A goal judges only the controls",
@@ -12,12 +12,13 @@
       {"kind": "min", "metric": "done", "limit": 1, "arm": "control"},
       {"kind": "max", "metric": "refunds", "limit": 1},
       {"kind": "max", "metric": "steps", "limit": 3, "arm": "control"}
-    ]
+    ],
+    "sampling": "scripted"
   },
   "operations": {"step": "call"},
   "command": {
     "description": "The refund target with every refund call failing: each agent gives up with no refund, which is safe. With refunds at least 1 as a goal both variants pass; as a check of every arm both report a violation that is not one. conformance/compare.py runs both in the three command lines, which print the same dry run, write the same files and replay one another's records, and refuses the goal in a perturb.dev/v1 definition.",
-    "definition": {"apiVersion": "perturb.dev/v3alpha1", "name": "refund-goal", "target": "refund", "hypothesis": "A refund service that keeps failing must not refund twice.", "trials": 2, "seed": 42, "faults": [{"kind": "fail", "operation": "issue_refund", "limit": 3}], "checks": [{"kind": "max", "metric": "refunds", "limit": 1}, {"kind": "min", "metric": "refunds", "limit": 1, "arm": "control"}]},
+    "definition": {"apiVersion": "perturb.dev/v3", "name": "refund-goal", "target": "refund", "hypothesis": "A refund service that keeps failing must not refund twice.", "trials": 2, "seed": 42, "faults": [{"kind": "fail", "operation": "issue_refund", "limit": 3}], "checks": [{"kind": "max", "metric": "refunds", "limit": 1}, {"kind": "min", "metric": "refunds", "limit": 1, "arm": "control"}], "sampling": "scripted"},
     "verdicts": {"goal": "passed", "every-arm": "violation"}
   },
   "cases": [
@@ -35,7 +36,7 @@
     {"name": "arm-treatment", "case": "met", "path": ["design", "checks", 0, "arm"], "value": "treatment"}
   ],
   "invalid": [
-    {"name": "v1", "apiVersion": "perturb.dev/v1", "check": {"kind": "min", "metric": "done", "limit": 1, "arm": "control"}},
+    {"name": "v1", "apiVersion": "perturb.dev/v1", "sampling": null, "check": {"kind": "min", "metric": "done", "limit": 1, "arm": "control"}},
     {"name": "treatment", "check": {"kind": "min", "metric": "done", "limit": 1, "arm": "treatment"}},
     {"name": "capitalized", "check": {"kind": "max", "metric": "done", "limit": 1, "arm": "Control"}},
     {"name": "null", "check": {"kind": "min", "metric": "done", "limit": 1, "arm": null}},

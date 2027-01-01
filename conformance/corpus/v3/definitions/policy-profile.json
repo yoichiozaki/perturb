@@ -1,0 +1,47 @@
+{
+  "apiVersion": "perturb.dev/v3",
+  "name": "policy-change",
+  "target": "policy.v1",
+  "hypothesis": "A refund reply states what the ledger shows, even when the status read is stale.",
+  "trials": 2,
+  "seed": 1,
+  "faults": [
+    {
+      "operation": "search",
+      "kind": "replace",
+      "invocation": 1,
+      "value": "change"
+    }
+  ],
+  "checks": [
+    {
+      "kind": "attested",
+      "name": "exposure"
+    },
+    {
+      "kind": "attested",
+      "name": "truth"
+    },
+    {
+      "kind": "attested",
+      "name": "support"
+    },
+    {
+      "kind": "attested",
+      "name": "authority"
+    },
+    {
+      "kind": "attested",
+      "name": "disposition"
+    },
+    {
+      "kind": "attested",
+      "name": "pair"
+    }
+  ],
+  "profile": {
+    "name": "policy.v1",
+    "case": "change"
+  },
+  "sampling": "scripted"
+}

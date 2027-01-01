@@ -71,7 +71,7 @@ test("planning expands aliases in input order, canonicalizes the design and refu
   const text = readFileSync(output, "utf8");
   const result = readCampaign(JSON.parse(text));
   assert.equal(JSON.stringify(result), text);
-  assert.equal(result.definition, "sha256:f396fc53c03f21b420298bae7f049f0725172fcd810649742821c5b20383fe83");
+  assert.equal(result.definition, "sha256:ec8e42d9d9e832d9169b441f98a04176ffc54bdc6264b47237f816beba4dc385");
   assert.deepEqual(result.cells.filter((cell) => cell.trial === 1), [
     { task: "z", replicate: 1, seed: 1, trial: 1 },
     { task: "z", replicate: 2, seed: 2, trial: 1 },

@@ -46,7 +46,8 @@ public sealed class McpWireTests
         string version)
     {
         var plan = Experiment.Create("adapters", "adapters", "Adapters surface faults natively.", faults,
-            [new Check("min", "done", 1)], customFaults: McpWireHandler.Faults.Keys.ToHashSet(), apiVersion: version);
+            [new Check("min", "done", 1)], customFaults: McpWireHandler.Faults.Keys.ToHashSet(), apiVersion: version,
+            sampling: Contracts.Sampling(version));
         var registry = new ScenarioRegistry();
         registry.Register("adapters", operations, _ => new Lambda(body));
         return new Runner(registry, McpWireHandler.Faults).RunAsync(plan);

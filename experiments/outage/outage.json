@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "model-outage-tolerance",
   "target": "outage",
   "hypothesis": "When the model fails after a refund commits, the host refunds once in all but at most 5% of trials.",

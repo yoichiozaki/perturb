@@ -68,8 +68,10 @@ public sealed partial record Exploration
             || utf8.Count((byte)',') > utf8.Length / 4 + 2 * MaxBudget + 64)
             throw new FormatException("Exploration has more entries than a valid one can have.");
         var root = JsonElement.Parse(utf8, new JsonDocumentOptions { MaxDepth = 16, AllowDuplicateProperties = false });
-        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("apiVersion", out var version)
-            || version.ValueKind != JsonValueKind.String || version.GetString() != Experiment.V3)
+        string? version = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("apiVersion", out var stated)
+            && stated.ValueKind == JsonValueKind.String ? stated.GetString() : null;
+        if (version == Experiment.Preview) throw new FormatException(Experiment.PreviewEvidence);
+        if (version != Experiment.V3)
             throw new FormatException($"Only {Experiment.V3} explorations record a boundary a reader can verify.");
         if (root.TryGetProperty("work", out var work)
             && (work.ValueKind != JsonValueKind.Number || !work.TryGetInt32(out int w) || w is < 1 or > MaxWork))
@@ -228,7 +230,7 @@ public sealed partial record Exploration
         return exploration;
     }
 
-    // What a v3alpha1 row shows about each of its calls, by seq: whether it was in a gather (TraceEvent.Gather) and
+    // What a v3 row shows about each of its calls, by seq: whether it was in a gather (TraceEvent.Gather) and
     // whether it committed (the Call of a commit event). The offers at the k-th invocation of an operation by an agent
     // are the host's declaration.
     private static Dictionary<int, CallFacts> Shown(Result row,

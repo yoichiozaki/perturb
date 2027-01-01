@@ -66,7 +66,7 @@ namespace Perturb.Cli
                   [--stop-file PATH] [--manifest KEY=VALUE] that violate it
                   [--alone OP]       try faults on OP only by themselves
                   [--sarif]
-              verify-search PATH     verify a perturb.dev/v3alpha1 explore.json and print
+              verify-search PATH     verify a perturb.dev/v3 or v2 explore.json and print
                                      the space it searched
               compare-search BEFORE PATH [--out DIR] [--sarif]
                                      compare the findings of two explorations of one
@@ -80,7 +80,7 @@ namespace Perturb.Cli
                                      write an offline definition from a failed treatment in a run record
               migrate PATH [--check] [--out PATH]
                                      write definitions in a file or directory as
-                                     perturb.dev/v3alpha1 and print each change that can
+                                     perturb.dev/v3 and print each change that can
                                      alter a verdict; --check writes nothing and exits 1
                                      when one would change
 
@@ -160,12 +160,14 @@ namespace Perturb.Cli
                                 new Runner(ScenarioRegistry.BuiltIns(), hosted).Validate(experiment);
                                 using var document = JsonDocument.Parse(bytes);
                                 bool legacy = document.RootElement.GetProperty("apiVersion").GetString() == Experiment.LegacyVersion;
-                                Console.WriteLine($"Valid: {file}{(legacy ? $" (legacy {Experiment.LegacyVersion}; runs use the current contract)" : "")}");
+                                Console.WriteLine($"Valid: {file}{(legacy ? $" (legacy {Experiment.LegacyVersion}; runs record {Experiment.Version})" : "")}");
                             }
                             return 0;
                         }
                     case "replay":
-                        return Replay(LoadRun(options.Path));
+                        return Reports.IsSemantic(options.Path, "run.json")
+                            ? Semantics([SemanticRun.Parse(Read(options.Path, SemanticRun.ByteLimit))])
+                            : Replay(LoadRun(options.Path));
                     case "distill":
                         {
                             var text = Run.Distill(Read(options.Path, Run.ByteLimit), options.Integer("--trial")!.Value,
@@ -178,6 +180,11 @@ namespace Perturb.Cli
                         }
                     case "verify-search":
                         {
+                            if (Reports.IsSemantic(options.Path, "explore.json"))
+                            {
+                                var search = SemanticSearch.Parse(Read(options.Path, SemanticSearch.ByteLimit));
+                                return Semantics(search.Runs, search);
+                            }
                             var found = Exploration.Parse(Read(options.Path, Exploration.ByteLimit));
                             foreach (var line in Findings(found)) Console.WriteLine(line);
                             return found.ExitCode;
@@ -212,22 +219,28 @@ namespace Perturb.Cli
             }
             catch (ArgumentException ex)
             {
-                Console.Error.WriteLine($"perturb: {Describe(ex)}");
-                return 2;
+                return Refuse(Describe(ex));
             }
             catch (FormatException ex)
             {
-                string hint = ex.Message is Exploration.WorkError or Exploration.HaltError
+                string hint = ex.Message is Exploration.WorkError or Exploration.HaltError or Experiment.PreviewEvidence
+                    or Experiment.PreviewDefinition or Experiment.Unsampled
                     ? "" : " Check the experiment schema and target capabilities.";
-                Console.Error.WriteLine($"perturb: {ex.Message}{hint}");
-                return 2;
+                return Refuse(ex.Message + hint);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
                 or JsonException or InvalidOperationException or NotSupportedException)
             {
-                Console.Error.WriteLine($"perturb: {ex.Message}");
-                return 2;
+                return Refuse(ex.Message);
             }
+        }
+
+        // A refusal is one line: a JSON error quotes the member it did not expect, whose name can hold a line break.
+        private static int Refuse(string message)
+        {
+            Console.Error.WriteLine("perturb: "
+                + string.Concat(message.Select(c => char.IsControl(c) || c is '\u2028' or '\u2029' ? ' ' : c)));
+            return 2;
         }
 
         private static int Replay(Run run)
@@ -277,21 +290,14 @@ namespace Perturb.Cli
                 _ => Experiment.ByteLimit
             });
             List<(string Name, string Content)> outputs = [];
-            List<string> lines = [];
+            SemanticSearch? search = null;
             IReadOnlyList<SemanticRun> runs;
-            string verdict;
             if (action is "explore" or "verify-search")
             {
-                var search = writing ? await SemanticSearch.ExploreAsync(data, variant, budget, Stop, token)
+                search = writing ? await SemanticSearch.ExploreAsync(data, variant, budget, Stop, token)
                     : SemanticSearch.Parse(data);
-                var json = search.ToJson();
-                var doc = JsonElement.Parse(json);
                 runs = search.Runs;
-                verdict = search.Verdict;
-                lines.Add($"semantic {doc.GetProperty("variant")} {verdict}");
-                string[] counts = ["eligible", "attempted", "observed", "passed", "violated", "unknown"];
-                lines.Add(string.Join(' ', counts.Select(k => $"{k}={doc.GetProperty(k)}")));
-                outputs.Add(("explore.json", json));
+                outputs.Add(("explore.json", search.ToJson()));
                 for (int i = 0; i < search.Findings.Count; i++)
                     outputs.Add(($"finding-{i + 1}.json", search.Findings[i].ToJson()));
             }
@@ -300,9 +306,44 @@ namespace Perturb.Cli
                 var run = writing ? await Semantic.RunAsync(SemanticPlan.Parse(data), variant, stop: Stop, cancellationToken: token)
                     : SemanticRun.Parse(data);
                 runs = [run];
-                verdict = run.Verdict;
-                lines.Add($"semantic {run.Variant} {verdict}");
                 outputs.Add(("run.json", run.ToJson()));
+            }
+            if (writing)
+            {
+                string summary = string.Join('\n', SemanticLines(runs, search));
+                using var reader = new StreamReader(typeof(Semantic).Assembly.GetManifestResourceStream("semantic.html")!);
+                outputs.Add(("report.html", reader.ReadToEnd().Replace("__SUMMARY__", System.Net.WebUtility.HtmlEncode(summary)).ReplaceLineEndings()));
+                Reports.Claim(directory, "semantic");
+                List<string> obsolete = ["run.json", "explore.json", "stats.json", "junit.xml"];
+                if (Directory.Exists(directory))
+                    foreach (var stale in Directory.GetFiles(directory, "finding-*.json"))
+                    {
+                        string name = Path.GetFileName(stale);
+                        if (name.Length > 13 && name[8..^5].All(char.IsAsciiDigit)) obsolete.Add(name);
+                    }
+                Reports.Publish(directory, outputs, obsolete.Except(outputs.Select(o => o.Name))
+                    .Select(n => Path.Combine(directory, n)).ToArray());
+            }
+            return Semantics(runs, search);
+        }
+
+        // Print what each row of a verified perturb.dev/v2 run, or of a search's runs, decided.
+        private static int Semantics(IReadOnlyList<SemanticRun> runs, SemanticSearch? search = null)
+        {
+            Console.WriteLine(string.Join('\n', SemanticLines(runs, search)));
+            return (search?.Verdict ?? runs[0].Verdict) switch { "passed" => 0, "violation" => 1, _ => 3 };
+        }
+
+        private static List<string> SemanticLines(IReadOnlyList<SemanticRun> runs, SemanticSearch? search)
+        {
+            List<string> lines = [];
+            if (search is null) lines.Add($"semantic {runs[0].Variant} {runs[0].Verdict}");
+            else
+            {
+                var doc = JsonElement.Parse(search.ToJson());
+                lines.Add($"semantic {doc.GetProperty("variant")} {search.Verdict}");
+                string[] counts = ["eligible", "attempted", "observed", "passed", "violated", "unknown"];
+                lines.Add(string.Join(' ', counts.Select(k => $"{k}={doc.GetProperty(k)}")));
             }
             foreach (var run in runs)
             {
@@ -326,24 +367,7 @@ namespace Perturb.Cli
                     }
                 }
             }
-            string summary = string.Join('\n', lines);
-            if (writing)
-            {
-                using var reader = new StreamReader(typeof(Semantic).Assembly.GetManifestResourceStream("semantic.html")!);
-                outputs.Add(("report.html", reader.ReadToEnd().Replace("__SUMMARY__", System.Net.WebUtility.HtmlEncode(summary)).ReplaceLineEndings()));
-                Reports.Claim(directory, "semantic");
-                List<string> obsolete = ["run.json", "explore.json", "stats.json", "junit.xml"];
-                if (Directory.Exists(directory))
-                    foreach (var stale in Directory.GetFiles(directory, "finding-*.json"))
-                    {
-                        string name = Path.GetFileName(stale);
-                        if (name.Length > 13 && name[8..^5].All(char.IsAsciiDigit)) obsolete.Add(name);
-                    }
-                Reports.Publish(directory, outputs, obsolete.Except(outputs.Select(o => o.Name))
-                    .Select(n => Path.Combine(directory, n)).ToArray());
-            }
-            Console.WriteLine(summary);
-            return verdict switch { "passed" => 0, "violation" => 1, _ => 3 };
+            return lines;
         }
 
         private static async Task<int> GenerateAsync(string command, Options options, CancellationToken token,

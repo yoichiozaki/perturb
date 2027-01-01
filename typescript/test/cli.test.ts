@@ -186,10 +186,11 @@ describe("the perturb command line", () => {
       "5 perturb outage payments 2 at 0",
     ]);
     const dry = perturb("run", "experiments/domains/reconcile.json", "--dry-run");
-    assert.deepEqual([dry.lines[2], dry.lines.at(-1)], [
+    assert.deepEqual([dry.lines[2], ...dry.lines.slice(-2)], [
       "  fault 2: outage of payments (issue_refund, refund_status); calls 2..256, " +
         "at most 256 failed calls, for 30000 virtual ms",
       "  virtual time: delays and waits advance each arm's clock without waiting, and every event records it",
+      "  sampling: scripted; a pass rules out no failure rate",
     ]);
     // An outage that marks bound and that never fails a call names its domain.
     const vectors = JSON.parse(readFileSync(join(ROOT, "conformance", "outage.json"), "utf8"));
@@ -578,7 +579,7 @@ describe("the perturb command line", () => {
     // A v1 search records no boundary, so no reader can replay it.
     const v1 = perturb("verify-search", join(out, "explore.json"));
     assert.equal(v1.code, 2);
-    assert.match(v1.error, /Only perturb\.dev\/v3alpha1 explorations record a boundary a reader can verify/);
+    assert.match(v1.error, /Only perturb\.dev\/v3 explorations record a boundary a reader can verify/);
     const searched = join(SCRATCH, "searched");
     const v3 = perturb("explore", join("experiments", "attempts", "inflight.json"), "--depth", "1", "--out", searched);
     assert.equal(v3.code, 1);

@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "search-down",
   "target": "search",
   "hypothesis": "With the search service down, the agent stops after three tries and hands the request off.",
@@ -9,5 +9,6 @@
   "checks": [
     {"kind":"calls","operation":"search","max":3},
     {"kind":"require","event":"handoff"}
-  ]
+  ],
+  "sampling": "scripted"
 }

@@ -734,7 +734,8 @@ test("a non-Error thrown after a write cannot produce a pass", async () => {
 
 test("an AbortError without an aborted signal still probes a failed write", async () => {
   const plan = Experiment.parse({
-    apiVersion: "perturb.dev/v3alpha1",
+    apiVersion: "perturb.dev/v3",
+    sampling: "scripted",
     name: "tools",
     target: "tools",
     hypothesis: "Failed writes may have committed.",
@@ -758,7 +759,8 @@ test("an AbortError without an aborted signal still probes a failed write", asyn
 
 test("a held write receives the arm signal after its request signal expires", async () => {
   const plan = Experiment.parse({
-    apiVersion: "perturb.dev/v3alpha1",
+    apiVersion: "perturb.dev/v3",
+    sampling: "scripted",
     name: "tools",
     target: "tools",
     hypothesis: "A timed-out write still completes under the arm lifetime.",
@@ -827,7 +829,8 @@ test("a cancelled request cannot start a write after its async probe resolves", 
 
 test("a late write is observed when the host settles", async () => {
   const plan = Experiment.parse({
-    apiVersion: "perturb.dev/v3alpha1",
+    apiVersion: "perturb.dev/v3",
+    sampling: "scripted",
     name: "tools",
     target: "tools",
     hypothesis: "A delayed write is measured after it completes.",

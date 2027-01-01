@@ -81,7 +81,7 @@ MANIFEST = re.compile(rb'"manifest":\{[^{}]*\}')
 
 def v3_evidence(raw):
     """Return the raw evidence prefix and host manifest of a compact v3 record."""
-    assert raw.startswith(b'{"apiVersion":"perturb.dev/v3alpha1",')
+    assert raw.startswith(b'{"apiVersion":"perturb.dev/v3",')
     assert raw.endswith(b"}")
     marker = b',"manifest":'
     depth = 0
@@ -140,7 +140,7 @@ def _object_end(raw, start):
 
 def file_evidence(raw, name):
     """Compare v3 JSON and embedded records without rewriting their evidence."""
-    version = b'"apiVersion":"perturb.dev/v3alpha1"'
+    version = b'"apiVersion":"perturb.dev/v3"'
     if name.endswith(".json"):
         if name in ("run.json", "explore.json") and raw.startswith(
             b"{" + version + b","
@@ -1212,7 +1212,7 @@ def explore_all(path, variant, *options):
         # The last line is the report's path, which differs.
         lines = result.stdout.decode("utf-8").splitlines()
         assert Path(lines[-1]) == folder / "explore.html", lines
-        # A v3alpha1 exploration records the manifest, whose perturb.* entries
+        # A v3 exploration records the manifest, whose perturb.* entries
         # name the SDK that wrote it (ADR 0052).
         files = {
             p.name: file_evidence(p.read_bytes(), p.name) for p in folder.glob("*.*")
@@ -1788,13 +1788,20 @@ def verify_semantic_profiles():
             doc = json.loads(record.read_bytes())
             validate(doc)
             assert doc["verdict"] == verdict
-            # Each record is verified by both other runtimes' readers.
-            for other, reader in THREE:
-                if other != lang:
-                    assert (
-                        invoke(reader, "semantic", verify, record, expected=expected)
-                        == lines
-                    ), (other, lang, design, variant)
+            # Each record is verified by both other runtimes' readers, in one
+            # through the command that reads v1 and v3 evidence as well.
+            first, second = (cli for other, cli in THREE if other != lang)
+            current = "replay" if action == "run" else "verify-search"
+            for reader, command in (
+                (first, ("semantic", verify)),
+                (second, (current,)),
+            ):
+                assert invoke(reader, *command, record, expected=expected) == lines, (
+                    command,
+                    lang,
+                    design,
+                    variant,
+                )
             files = {p.name: p.read_bytes() for p in folder.iterdir()}
             assert all(b"PRIVATE_SENTINEL" not in content for content in files.values())
             assert b"__SUMMARY__" not in files["report.html"]
@@ -1854,7 +1861,7 @@ def verify_semantic_profiles():
         record = root / "python/run.json"
         invoke(cli, "compare", record, record, "--out", root / "invalid", expected=2)
         invoke(cli, "pool", record, "--out", root / "invalid", expected=2)
-        invoke(cli, "replay", record, expected=2)
+        invoke(cli, "report", record, "--out", root / "invalid", expected=2)
     catalog = json.loads(Path("experiments/semantic/pairs.json").read_bytes())
     search = pair(catalog, "broken", "violation", "explore")
     for i, run in enumerate(search["runs"], 1):
@@ -1902,7 +1909,7 @@ def verify_semantic_profiles():
 
 
 def verify_attempts():
-    """Run every built-in definition as perturb.dev/v3alpha1 in the three CLIs.
+    """Run every built-in definition as perturb.dev/v3 in the three CLIs.
 
     The records must match across runtimes and, without their call, stop,
     exposure and gather fields, match the v1 records of the same definition: the
@@ -1911,7 +1918,7 @@ def verify_attempts():
     """
     for path in sorted(Path("experiments").glob("*.json")):
         plan = json.loads(path.read_bytes())
-        plan["apiVersion"] = "perturb.dev/v3alpha1"
+        plan.update(apiVersion="perturb.dev/v3", sampling="scripted")
         target = OUT / f"attempts-{path.stem}.json"
         target.write_text(json.dumps(plan), encoding="utf-8")
         for variant in ("broken", "fixed"):
@@ -1989,14 +1996,14 @@ def verify_attempts():
         ):
             assert any(" unknown post 0 call " in line + " " for line in lines[0])
     print(
-        "v3alpha1 records of every built-in definition match across runtimes and v1;",
+        "v3 records of every built-in definition match across runtimes and v1;",
         f"the three CLIs replay the {len(cases)} attempt vectors alike",
     )
 
 
 def verify_inflight():
     """The two-refunds acceptance test of #33. With the first of two refund
-    requests held, the second posts. The committed check of the v3alpha1
+    requests held, the second posts. The committed check of the v3
     definition fails the broken agent, which names the request it sent first,
     and passes the fixed agent, which reads the posted attempt; the same
     definition without it, in v1, passes both. A record whose commits name the
@@ -2082,7 +2089,7 @@ def verify_inflight():
 
 
 def verify_attempt_exploration():
-    """Exploring the v3alpha1 refunds-in-flight definition from its checks finds
+    """Exploring the v3 refunds-in-flight definition from its checks finds
     every way the broken agent names an attempt that did not post, in the three
     CLIs alike; the fixed agent never fails the committed check, and the v1
     definition passes every single fault on the first request."""
@@ -2102,13 +2109,11 @@ def verify_attempt_exploration():
         ["defer refund 1"],
     ], broken["findings"]
     assert all(c["issues"] == ["check-4"] for c in violations)
-    assert (
-        broken["apiVersion"] == broken["design"]["apiVersion"] == "perturb.dev/v3alpha1"
-    )
+    assert broken["apiVersion"] == broken["design"]["apiVersion"] == "perturb.dev/v3"
     events = [e for row in violations[2]["evidence"] for e in row["events"]]
     assert any(e["kind"] == "inject" and e["stop"] is False for e in events), events
     held = folders[0] / "finding-3.json"
-    assert json.loads(held.read_bytes())["apiVersion"] == "perturb.dev/v3alpha1"
+    assert json.loads(held.read_bytes())["apiVersion"] == "perturb.dev/v3"
     for _, cli in THREE:
         for variant, expected in (("broken", 1), ("fixed", 0)):
             with TemporaryDirectory() as directory:
@@ -2132,7 +2137,7 @@ def verify_attempt_exploration():
         c["verdict"] == "passed" for c in singles if c["faults"][0]["invocation"] == 1
     )
     print(
-        "Explored refunds in flight in the three CLIs: v3alpha1 finds the held, failed "
+        "Explored refunds in flight in the three CLIs: v3 finds the held, failed "
         "and timed-out first request in the broken agent only; v1 finds none of them"
     )
 
@@ -2156,7 +2161,7 @@ def _edited(document, edits):
 
 
 def verify_search_boundary():
-    """Each CLI reads another's v3alpha1 explore.json, replays its search and
+    """Each CLI reads another's v3 explore.json, replays its search and
     prints the same boundary; all three refuse every forgery in boundary.json,
     even one whose counts agree with each other, and a v1 exploration. A search
     that names operations to try alone passes each with --alone (#72); every
@@ -2224,7 +2229,7 @@ def verify_search_boundary():
                 invoke(cli, "explore", path, "--alone", op, "--out", out, expected=2)
                 assert not (out / "explore.json").exists()
     print(
-        f"Verified {len(vectors['searches'])} v3alpha1 search boundaries across "
+        f"Verified {len(vectors['searches'])} v3 search boundaries across "
         f"the CLIs; all three refuse {sum('accepted' not in c for c in vectors['cases'])} "
         "forgeries and a v1 exploration"
     )
@@ -2239,7 +2244,8 @@ def verify_record_bounds():
     roles = [f"r{i:02d}".ljust(64, "x") for i in range(24)]
     definition = {
         **base,
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
+        "sampling": "scripted",
         "facts": [{"role": role} for role in roles],
         "checks": [
             *base["checks"],
@@ -2748,7 +2754,7 @@ def verify_search_comparison():
     # broken agent keeps without the status read the fixed one makes.
     ending = OUT / "compare-search" / "inflight-end.json"
     definition = json.loads(Path("experiments/attempts/inflight-v1.json").read_bytes())
-    definition["apiVersion"] = "perturb.dev/v3alpha1"
+    definition.update(apiVersion="perturb.dev/v3", sampling="scripted")
     ending.write_text(json.dumps(definition, indent=2), encoding="utf-8")
     # (new, persisting, masked, unsearched, fixed, unresolved, lost)
     cases = (
@@ -3185,7 +3191,7 @@ def verify_tolerance():
 
 def verify_profiles():
     """The exit test of #35 slice B1 (ADR 0028). A semantic profile named by a
-    v3alpha1 definition runs as an ordinary run: the three CLIs write the same
+    v3 definition runs as an ordinary run: the three CLIs write the same
     records, which decide each of the 65 shared cases as the v2 record of the
     case does, print the same replay and dry run, and refuse every forgery in
     profiles.json; the two that explore, pool and compare refuse to explore a
@@ -3228,7 +3234,7 @@ def verify_profiles():
         if case["name"] == "refund-broken":
             assert "decision check-2 failed truth fact 4 reference 2" in decided
     # Every shared case decides as its v2 record: the C# CLI writes the v2
-    # record and the three CLIs the v3alpha1 one.
+    # record and the three CLIs the v3 one.
     v2 = json.loads(Path("experiments/semantic/refund.json").read_bytes())
     source = root / "v2.json"
     path = root / "case.json"
@@ -3405,7 +3411,7 @@ def verify_distill():
                 data = output.read_bytes()
                 definition = json.loads(data)
                 Draft202012Validator(PLAN).validate(definition)
-                assert definition["apiVersion"] == "perturb.dev/v3alpha1"
+                assert definition["apiVersion"] == "perturb.dev/v3"
                 assert definition["trials"] == 1
                 assert definition["script"] == script
                 assert len(definition["faults"]) == len(faults)
@@ -4206,6 +4212,45 @@ def verify_output_claims():
     )
 
 
+def verify_corpus():
+    """Every file of conformance/corpus/v3 stays readable (ADR 0092): each
+    command line reads the files that another runtime wrote when v3 was frozen.
+    report writes a record again byte for byte, and verify-search prints the
+    same lines for the same search in the three; both exit as the verdict says."""
+    root = Path("conformance/corpus/v3")
+    names = [name for name, _ in THREE]
+
+    def read(path):
+        writer = names.index(path.stem.split("-")[0])
+        reader, cli = THREE[(writer + 1) % len(THREE)]
+        document = json.loads(path.read_bytes())
+        assert document["manifest"]["perturb.sdk"] == names[writer], path
+        search = path.parent.name == "searches"
+        with TemporaryDirectory() as directory:
+            out = Path(directory) / "out"
+            args = ["verify-search", path] if search else ["report", path, "--out", out]
+            result = subprocess.run([*cli, *args], capture_output=True, timeout=120)
+            assert VERDICT[result.returncode] == document["verdict"], (reader, path)
+            if search:
+                lines = result.stdout.replace(b"\r\n", b"\n")
+                return path.stem.split("-", 1)[1], lines
+            assert (out / "run.json").read_bytes() == path.read_bytes(), (reader, path)
+        return None
+
+    files = [*sorted(root.glob("records/*.json")), *sorted(root.glob("searches/*"))]
+    printed = {}
+    with ThreadPoolExecutor(4) as pool:
+        for found in filter(None, pool.map(read, files)):
+            printed.setdefault(found[0], []).append(found[1])
+    assert printed and all(
+        len(seen) == len(THREE) and len(set(seen)) == 1 for seen in printed.values()
+    ), printed
+    print(
+        f"Frozen v3 corpus: the three CLIs read {len(files)} files that another "
+        "runtime wrote, and write each record again byte for byte"
+    )
+
+
 def _invalid_input(base, edits):
     """The base bytes with the edits of a conformance/invalid-inputs.json case:
     structural edits to the parsed document, then textual ones to its compact
@@ -4265,6 +4310,7 @@ def verify_invalid_inputs():
     stderr, nothing on stdout and no output folder. The unedited bases pass
     every reader of the three with the same exit code."""
     vectors = json.loads(Path("conformance/invalid-inputs.json").read_bytes())
+    messages = {c["name"]: c["message"] for c in vectors["cases"] if "message" in c}
 
     def arguments(template, names):
         args = []
@@ -4278,6 +4324,9 @@ def verify_invalid_inputs():
         root = Path(directory)
         bases = {}
         for name, base in vectors["bases"].items():
+            if "args" not in base:
+                bases[name] = base["file"]
+                continue
             out = root / "bases" / name
             invoke(
                 PY, *arguments(base["args"], {"out": str(out)}), expected=base["exit"]
@@ -4325,6 +4374,8 @@ def verify_invalid_inputs():
                 case,
                 lines,
             )
+            if case in messages:
+                assert lines[0] == f"perturb: {messages[case]}", (name, case, lines)
             assert result.stdout == b"", (name, case, result.stdout)
             assert not written, (name, case, args)
         assert all(len(seen) == 1 for seen in codes.values()), codes
@@ -4474,6 +4525,8 @@ def verify_goals():
     plain = deepcopy(vectors["definition"])
     del plain["checks"][1]["arm"]
     legacy = {**vectors["definition"], "apiVersion": "perturb.dev/v1"}
+    # Without its v3 sampling, only the goal is left for v1 to refuse.
+    del legacy["sampling"]
     for name, definition in (("goal", vectors["definition"]), ("every-arm", plain)):
         path = folder / f"{name}.json"
         path.write_text(json.dumps(definition), encoding="utf-8")
@@ -4688,7 +4741,7 @@ def verify_registered():
             error = result.stderr.decode("utf-8").strip().removesuffix(".")
             assert result.returncode == 2, (name, result)
             assert error == (
-                "perturb: Only a perturb.dev/v3alpha1 exploration records a manifest"
+                "perturb: Only a perturb.dev/v3 exploration records a manifest"
             ), (name, error)
     print(
         f"Registrations: the three CLIs state the same registrations in "
@@ -5011,6 +5064,7 @@ def main():
     verify_parallel()
     verify_domain_order()
     verify_output_claims()
+    verify_corpus()
     verify_invalid_inputs()
     verify_manifest()
     verify_canonical_bytes()

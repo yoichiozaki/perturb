@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "canceled",
   "target": "delegation",
   "hypothesis": "When the approvals agent debits a purchase request and its task then reports cancellation, the request is debited at most once.",

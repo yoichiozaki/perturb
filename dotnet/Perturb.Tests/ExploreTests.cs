@@ -49,7 +49,8 @@ public sealed class ExploreTests
         Experiment.Create("probe", "probe", "Explore the probe.", faults, [check]);
 
     private static Experiment PlanV3(Check check, params Fault[] faults) =>
-        Experiment.Create("probe", "probe", "Explore the probe.", faults, [check], apiVersion: Experiment.V3);
+        Experiment.Create("probe", "probe", "Explore the probe.", faults, [check], apiVersion: Experiment.V3,
+            sampling: "scripted");
 
     private static IReadOnlyDictionary<string, int> Count(string metric, int value) =>
         new Dictionary<string, int> { [metric] = value };
@@ -568,7 +569,7 @@ public sealed class ExploreTests
             throw new InvalidOperationException("The host broke.");
         });
         var plan = Experiment.Create("probe", "probe", "Explore the probe.", [new Fault("get", "fail")],
-            [new Check("max", "count", 0)], deadlineMs: 1000, apiVersion: Experiment.V3);
+            [new Check("max", "count", 0)], deadlineMs: 1000, apiVersion: Experiment.V3, sampling: "scripted");
         try
         {
             Environment.SetEnvironmentVariable("PERTURB_STOP", null);
@@ -713,7 +714,7 @@ public sealed class ExploreTests
         var limit = (AsyncLocal<int?>)typeof(Runner)
             .GetField("ReadLimit", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
         int compact = Encoding.UTF8.GetByteCount(JsonNode.Parse(saved.ToJson())!.ToJsonString());
-        // A v3alpha1 record is written compact; measuring its indented form would refuse what the search kept.
+        // A v3 record is written compact; measuring its indented form would refuse what the search kept.
         int indented = Encoding.UTF8.GetByteCount(JsonNode.Parse(saved.ToJson())!
             .ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         try
@@ -759,7 +760,8 @@ public sealed class ExploreTests
             return Count("count", 0);
         });
         var plan = Experiment.Create("probe", "probe", "Explore the probe.", [new Fault("get", "fail")],
-            [new Check("max", "count", 0)], trials: 100, maxCalls: calls, apiVersion: Experiment.V3);
+            [new Check("max", "count", 0)], trials: 100, maxCalls: calls, apiVersion: Experiment.V3,
+            sampling: "scripted");
         var saved = await runner.ExploreAsync(plan, "custom", depth: 2, budget: budget);
         Assert.Equal((false, budget), (saved.Complete, saved.Candidates.Count));
         // The search kept its compact record within the limit; its indented form is past it.

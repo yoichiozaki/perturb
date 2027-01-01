@@ -46,8 +46,9 @@ internal static class Migration
     }
 
     /// <summary>
-    /// Read a definition of <c>perturb.dev/v1alpha1</c>, <c>v1</c>, <c>v3alpha1</c> or a <c>perturb.dev/v2</c> plan,
-    /// which becomes a profile definition, and write it in <see cref="Target"/>. A record is refused.
+    /// Read a definition of <c>perturb.dev/v1alpha1</c>, <c>v1</c>, the preview <c>v3alpha1</c> or <c>v3</c>, or a
+    /// <c>perturb.dev/v2</c> plan, which becomes a profile definition, and write it in <see cref="Target"/>. A record
+    /// is refused.
     /// </summary>
     internal static Result Migrate(ReadOnlyMemory<byte> data)
     {
@@ -61,20 +62,39 @@ internal static class Migration
         string? version = root.TryGetProperty("apiVersion", out var named) && named.ValueKind == JsonValueKind.String
             ? named.GetString() : null;
         if (version == Semantic.Version) return Plan(root, data);
-        if (version is not (Experiment.LegacyVersion or Experiment.Version or Experiment.V3))
-            throw new FormatException($"Migrate a definition of {Experiment.LegacyVersion}, {Experiment.Version} or "
-                + $"{Experiment.V3}, or a {Semantic.Version} plan.");
+        if (version is not (Experiment.LegacyVersion or Experiment.Version or Experiment.Preview or Experiment.V3))
+            throw new FormatException($"Migrate a definition of {Experiment.LegacyVersion}, {Experiment.Version}, "
+                + $"{Experiment.Preview} or {Experiment.V3}, or a {Semantic.Version} plan.");
         var custom = new HashSet<string>(StringComparer.Ordinal);
         if (root.TryGetProperty("faults", out var faults) && faults.ValueKind == JsonValueKind.Array)
             foreach (var fault in faults.EnumerateArray())
                 if (fault.ValueKind == JsonValueKind.Object && fault.TryGetProperty("kind", out var kind)
                     && kind.ValueKind == JsonValueKind.String && !Experiment.IsBuiltIn(kind.GetString()!))
                     custom.Add(kind.GetString()!);
-        var plan = Experiment.Parse(data, custom);
         var changes = new List<string>();
-        if (plan.Sampling is null) changes.Add(Sampling);
-        if (version != Experiment.V3) changes.AddRange(Earlier(plan));
+        if (!root.TryGetProperty("sampling", out _)) changes.Add(Sampling);
+        if (version is Experiment.Preview or Experiment.V3)
+            return new(version, Experiment.ParseElement(Renamed(root, changes.Count != 0), custom), changes.AsReadOnly());
+        var plan = Experiment.Parse(data, custom);
+        changes.AddRange(Earlier(plan));
         return new(version, plan.Migrated(custom), changes.AsReadOnly());
+    }
+
+    // The preview has the fields of Target under another name, and could leave its sampling unstated, as a definition in
+    // Target cannot.
+    private static JsonElement Renamed(JsonElement root, bool unsampled)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("apiVersion", Target);
+            foreach (var field in root.EnumerateObject())
+                if (field.Name != "apiVersion") field.WriteTo(writer);
+            if (unsampled) writer.WriteString("sampling", "scripted");
+            writer.WriteEndObject();
+        }
+        return JsonElement.Parse(buffer.ToArray());
     }
 
     // What runs of a v1 design do differently in v3: where a response_loss limit is consumed, what an effect that

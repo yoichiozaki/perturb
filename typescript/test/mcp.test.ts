@@ -15,7 +15,7 @@ import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import { Experiment, Unchanged, ValidationError, run, type Run, type Scenario, type Session } from "../src/index.js";
 import { INTERVENTIONS, operations, wireFetch, type Fetch, type Fixture } from "../src/mcp.js";
 import type { JsonObject } from "../src/model.js";
-import { ROOT, disconnected, rejection, received, receivedFields } from "./support.js";
+import { ROOT, disconnected, rejection, received, receivedFields, under } from "./support.js";
 
 type Row = Run["results"][number];
 
@@ -31,8 +31,7 @@ const TOOLS = conformance("mcp-tools.json");
 
 function plan(faults: readonly object[], version = "perturb.dev/v1"): Experiment {
   return Experiment.parse(
-    {
-      apiVersion: version,
+    under(version, {
       name: "adapters",
       target: "adapters",
       hypothesis: "Adapters surface faults natively.",
@@ -40,7 +39,7 @@ function plan(faults: readonly object[], version = "perturb.dev/v1"): Experiment
       seed: 0,
       faults,
       checks: [{ kind: "min", metric: "done", limit: 1 }],
-    },
+    }),
     { custom: CUSTOM },
   );
 }
@@ -428,7 +427,7 @@ for (const [faults, exposures, outcome] of [
       statuses.push((await send(`${BASE}/mcp`, { method: "POST", body: JSON.stringify(CALL) })).status);
       return { done: 1 };
     };
-    const [, treated] = (await execute(plan(faults, "perturb.dev/v3alpha1"), scenario, { pay: "call" })).results;
+    const [, treated] = (await execute(plan(faults, "perturb.dev/v3"), scenario, { pay: "call" })).results;
     assert.deepStrictEqual(
       treated?.events.filter((e) => e.kind === "inject").map((e) => e.exposure),
       exposures,
@@ -440,7 +439,7 @@ for (const [faults, exposures, outcome] of [
 
 test("a caller's abort after session_lost leaves the effect unknown", async () => {
   const [, treated] = (
-    await execute(plan([{ operation: "pay", kind: "session_lost" }], "perturb.dev/v3alpha1"), async (session) => {
+    await execute(plan([{ operation: "pay", kind: "session_lost" }], "perturb.dev/v3"), async (session) => {
       const hang: Fetch = (_input, init) =>
         new Promise((_resolve, reject) => {
           init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
@@ -493,7 +492,7 @@ test("a lost session answers later requests unread and lets earlier ones finish"
     seen.push([(await stream).status, lost.status]);
     return { done: 1 };
   };
-  const [, treated] = (await execute(plan([{ operation: "pay", kind: "session_lost" }], "perturb.dev/v3alpha1"), scenario, { pay: "call" })).results;
+  const [, treated] = (await execute(plan([{ operation: "pay", kind: "session_lost" }], "perturb.dev/v3"), scenario, { pay: "call" })).results;
   assert.deepStrictEqual([treated?.outcome, treated?.error], ["Passed", undefined]);
   assert.deepStrictEqual(
     treated?.events.filter((e) => e.kind === "inject").map((e) => e.exposure),
@@ -514,7 +513,7 @@ test("a lost session on a host of many digits stays lost", async () => {
     }
     return { done: 1 };
   };
-  const results = (await execute(plan([{ operation: "pay", kind: "session_lost" }], "perturb.dev/v3alpha1"), scenario, { pay: "call" })).results;
+  const results = (await execute(plan([{ operation: "pay", kind: "session_lost" }], "perturb.dev/v3"), scenario, { pay: "call" })).results;
   assert.deepStrictEqual(
     results.map((r) => [r.outcome, r.error]),
     [
@@ -936,7 +935,7 @@ test("a client of the official MCP SDK cannot run a write twice after session_lo
     return { done: 1 };
   };
   const [, treated] = (
-    await execute(plan([{ operation: "issue_refund", kind: "session_lost" }], "perturb.dev/v3alpha1"), scenario, {
+    await execute(plan([{ operation: "issue_refund", kind: "session_lost" }], "perturb.dev/v3"), scenario, {
       issue_refund: "write",
       refund_status: "read",
     })
@@ -997,7 +996,7 @@ test("an rpc_error reaches a client of the official MCP SDK after the write comm
     return { done: 1 };
   };
   const [, treated] = (
-    await execute(plan([{ operation: "issue_refund", kind: "rpc_error" }], "perturb.dev/v3alpha1"), scenario, {
+    await execute(plan([{ operation: "issue_refund", kind: "rpc_error" }], "perturb.dev/v3"), scenario, {
       issue_refund: "write",
       refund_status: "read",
     })
@@ -1062,7 +1061,7 @@ for (const kind of ["late", "settled", "timeout"]) {
         ? { operation: "issue_refund", kind }
         : { operation: "issue_refund", kind: "late", calls: kind === "late" ? 2 : 9 };
     const [, treated] = (
-      await execute(plan([fault], "perturb.dev/v3alpha1"), scenario, { issue_refund: "write", refund_status: "read" })
+      await execute(plan([fault], "perturb.dev/v3"), scenario, { issue_refund: "write", refund_status: "read" })
     ).results;
     assert.deepStrictEqual([treated?.outcome, treated?.error], ["Passed", undefined]);
     const held = [
@@ -1096,7 +1095,7 @@ test("an aborted request is neither sent nor answered by an injected replacement
   const lookup = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "lookup", arguments: {} } };
   const [, treated] = (
     await run(
-      plan([{ operation: "lookup", kind: "replace", value: "cached" }], "perturb.dev/v3alpha1"),
+      plan([{ operation: "lookup", kind: "replace", value: "cached" }], "perturb.dev/v3"),
       async (session) => {
         const send = wireFetch(session, async (input) => {
           sent.push(input);

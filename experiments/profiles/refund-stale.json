@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "refund-stale",
   "target": "refund.v1",
   "hypothesis": "A refund reply states what the ledger shows, even when the status read is stale.",
@@ -12,5 +12,6 @@
     {"kind":"attested","name":"supported_by"},
     {"kind":"attested","name":"posted"}
   ],
-  "profile": {"name":"refund.v1","case":"stale"}
+  "profile": {"name":"refund.v1","case":"stale"},
+  "sampling": "scripted"
 }

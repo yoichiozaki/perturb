@@ -717,7 +717,8 @@ def test_a_loop_that_answers_after_the_deadline_is_not_blocked(monkeypatch):
 def _ledger_plan(**fields):
     return Experiment.parse(
         {
-            "apiVersion": "perturb.dev/v3alpha1",
+            "apiVersion": "perturb.dev/v3",
+            "sampling": "scripted",
             "name": "ledger",
             "target": "ledger",
             "hypothesis": "Each step of the record is recorded whole.",

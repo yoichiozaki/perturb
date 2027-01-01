@@ -1,13 +1,14 @@
 {
-  "description": "Facts and the closed fact checks count and permits (perturb.dev/v3alpha1, ADR 0026). operators: each case runs its checks over the shared declarations and its observed facts (missing slots are 0, complete is true unless stated, repeat reports a fact that many times) and names the decisions both SDKs must reach, in check order. admission: a host reports the observed facts in order under admission_checks, which decide the roles the seal closes; the runtime admits every one or refuses the last. invalid: definitions both parsers refuse; each case merges definition into base plus the shared declarations and a max check, and removes the fields named in remove. runs: what the stock simulation records. forgeries: edits to a recorded run that both readers must refuse, except the case marked accepted: a reader recomputes decisions from the recorded facts, and cannot tell a fact the host left out.",
+  "description": "Facts and the closed fact checks count and permits (perturb.dev/v3, ADR 0026). operators: each case runs its checks over the shared declarations and its observed facts (missing slots are 0, complete is true unless stated, repeat reports a fact that many times) and names the decisions both SDKs must reach, in check order. admission: a host reports the observed facts in order under admission_checks, which decide the roles the seal closes; the runtime admits every one or refuses the last. invalid: definitions both parsers refuse; each case merges definition into base plus the shared declarations and a max check, and removes the fields named in remove. runs: what the stock simulation records. forgeries: edits to a recorded run that both readers must refuse, except the case marked accepted: a reader recomputes decisions from the recorded facts, and cannot tell a fact the host left out.",
   "base": {
-    "apiVersion": "perturb.dev/v3alpha1",
+    "apiVersion": "perturb.dev/v3",
     "name": "facts",
     "target": "stock",
     "hypothesis": "Fact checks decide as the contract states.",
     "trials": 1,
     "seed": 1,
-    "faults": [{"kind":"defer","operation":"hold","invocation":1}]
+    "faults": [{"kind":"defer","operation":"hold","invocation":1}],
+    "sampling": "scripted"
   },
   "declarations": [
     {"role":"unit","subject":[0,9]},
@@ -96,8 +97,8 @@
     {"name":"range-over-value","definition":{"facts":[{"role":"unit","value":[0,1000001]}]}},
     {"name":"declaration-extra-field","definition":{"facts":[{"role":"unit","color":[0,1]}]}},
     {"name":"no-declarations","definition":{"facts":[]}},
-    {"name":"facts-in-v1","definition":{"apiVersion":"perturb.dev/v1"}},
-    {"name":"count-in-v1","definition":{"apiVersion":"perturb.dev/v1","checks":[{"kind":"count","role":"hold","max":1}]},"remove":["facts"]}
+    {"name":"facts-in-v1","definition":{"apiVersion":"perturb.dev/v1"},"remove":["sampling"]},
+    {"name":"count-in-v1","definition":{"apiVersion":"perturb.dev/v1","checks":[{"kind":"count","role":"hold","max":1}]},"remove":["facts","sampling"]}
   ],
   "runs": [
     {"name":"broken","definition":"experiments/stock/hold.json","variant":"broken","verdict":"violation","treatment":{"issues":["check-1"],"roles":["unit","hold","hold","release","ledger"],"anchors":[0,5,7,10,11],"decisions":[{"passed":false,"reason":"exhausted","fact":3,"reference":2},{"passed":true,"reason":"ok","fact":0,"reference":0}]}},

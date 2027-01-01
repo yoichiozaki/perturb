@@ -50,7 +50,7 @@ public sealed class DistillTests
     private static JsonObject Definition(string? turns = null, string? control = null)
     {
         var result = JsonNode.Parse("""
-            {"apiVersion":"perturb.dev/v3alpha1","name":"offline","target":"agent","hypothesis":"PRIVATE_PROMPT",
+            {"apiVersion":"perturb.dev/v3","sampling":"scripted","name":"offline","target":"agent","hypothesis":"PRIVATE_PROMPT",
              "trials":1,"seed":13,"faults":[{"kind":"delay","operation":"setup","ms":1}],
              "checks":[{"kind":"max","metric":"refunds","limit":1}]}
             """)!.AsObject();
@@ -86,9 +86,8 @@ public sealed class DistillTests
             Assert.Throws<FormatException>(() => Experiment.Parse(Definition(bad, "[]").ToJsonString()));
             Assert.Throws<FormatException>(() => Experiment.Parse(Definition("[]", bad).ToJsonString()));
         }
-        var v1 = Definition("[[]]");
-        v1["apiVersion"] = Experiment.Version;
-        Assert.Throws<FormatException>(() => Experiment.Parse(v1.ToJsonString()));
+        string v1 = Contracts.Under(Experiment.Version, Definition("[[]]").ToJsonString());
+        Assert.Throws<FormatException>(() => Experiment.Parse(v1));
         var runner = Hosting(_ => Task.FromResult<int?>(0));
         foreach (string unknown in new[] { "model", "a" })
             Assert.Throws<FormatException>(() => runner.Parse(Definition("[[\"a\"]]").ToJsonString()

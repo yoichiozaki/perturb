@@ -56,6 +56,8 @@ import {
   Experiment,
   JsonFloat,
   LEGACY,
+  PREVIEW,
+  PREVIEW_EVIDENCE,
   RECORD_LIMIT,
   V1_RECORD_LIMIT,
   V3,
@@ -178,7 +180,7 @@ function verify(row: Trial, plan: Experiment, legacy: boolean, control: readonly
 }
 
 /**
- * Replay a v3alpha1 trace, where every injection and commit names its call.
+ * Replay a v3 trace, where every injection and commit names its call.
  * Returns whether the arm injected and whether a selected injection is still
  * owed at the end. A call runs alone until it defers, sleeps or ends, so its
  * injections follow it before any other call or commit; a deferred call can
@@ -852,15 +854,24 @@ export function withinStructure(data: Uint8Array): void {
   }
 }
 
+/**
+ * Refuse evidence of the preview of v3, which no later version reads
+ * (ADR 0092), before anything else it states.
+ */
+function refusePreview(document: unknown): void {
+  if (isObject(document) && get(document, "apiVersion") === PREVIEW) refuse(PREVIEW_EVIDENCE);
+}
+
 /** Read and verify a run.json record. */
 export function readRecord(path: string): Run {
   const data = boundedRead(path, RECORD_LIMIT, "Record");
   withinStructure(data);
   const document = decode(utf8(data));
+  refusePreview(document);
   if (data.length > V1_RECORD_LIMIT && get(document, "apiVersion") !== V3) {
     refuse(`Record too large: only a ${V3} record may exceed 96 MiB`);
   }
-  return readDocument(document);
+  return readRun(document, false, null);
 }
 
 function decisionsOf(row: Trial, operation: string, stopped?: ReadonlySet<number>): RecordedTurn[] {
@@ -874,7 +885,7 @@ function decisionsOf(row: Trial, operation: string, stopped?: ReadonlySet<number
 /** Verify a run and project one pair onto its exact fault sites and payload-free model turns. */
 export function distill(path: string, trial: number, operation = "model"): Experiment {
   const record = readRecord(path);
-  if (record.apiVersion === LEGACY) refuse("Distillation needs a v1 or v3alpha1 run record");
+  if (record.apiVersion === LEGACY) refuse("Distillation needs a v1 or v3 run record");
   integer(trial, 1, record.design.trials);
   label(operation);
   const row = record.results.find((r) => r.trial === trial && r.arm === "treatment");
@@ -1289,6 +1300,7 @@ export function verifyCampaign(path: string, records: readonly string[]) {
 
 /** Verify a decoded record and return its run. */
 export function readDocument(document: unknown): Run {
+  refusePreview(document);
   return readRun(document, false, null);
 }
 
@@ -1319,7 +1331,7 @@ function readRun(document: unknown, controls: boolean, given: Registered | null)
       (legacy ? "" : " deadline_ms"),
     withAttempts ? "facts profile sampling tolerance confidence domains script" : "",
   );
-  // A v3alpha1 design may name only the custom kinds its record registered.
+  // A v3 design may name only the custom kinds its record registered.
   const kinds =
     registered !== null
       ? new Set(registered.kinds.keys())
@@ -1545,7 +1557,7 @@ function byName(a: string, b: string): number {
 }
 
 /**
- * What a perturb.dev/v3alpha1 record says the host registered, in ordinal
+ * What a perturb.dev/v3 record says the host registered, in ordinal
  * order (ADR 0052). fits then checks each name, capability, phase and count
  * as the runtime checked them when it ran.
  */
@@ -1606,7 +1618,7 @@ function withinExploration(data: Uint8Array): void {
 }
 
 /**
- * Verify a perturb.dev/v3alpha1 explore.json and return its exploration.
+ * Verify a perturb.dev/v3 explore.json and return its exploration.
  *
  * Each candidate's evidence must be a valid trace of its faults and agree with
  * its verdict, treatments and exposures. The search is then replayed from the
@@ -1670,7 +1682,7 @@ function siteKey(operation: string, agent: string, invocation: number): string {
 }
 
 /**
- * What a perturb.dev/v3alpha1 row shows about each of its calls, by sequence
+ * What a perturb.dev/v3 row shows about each of its calls, by sequence
  * number: whether it was in a gather and whether it committed. The offers at
  * the k-th invocation of an operation by an agent are the host's declaration.
  */
@@ -1926,8 +1938,9 @@ function readCall(raw: unknown, registered: Registered, plan: Experiment): Searc
 /** The phases after which a call can take another effect (ADR 0066). */
 const CALL_PHASES: readonly CustomPhase[] = ["admit", "dispatch", "response"];
 
-/** Verify a decoded perturb.dev/v3alpha1 exploration and return it. */
+/** Verify a decoded perturb.dev/v3 exploration and return it. */
 export function readExplorationDocument(document: JsonObject): Exploration {
+  refusePreview(document);
   if (get(document, "apiVersion") !== V3) {
     refuse(`Only ${V3} explorations record a boundary a reader can verify`);
   }

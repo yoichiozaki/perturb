@@ -54,7 +54,7 @@ import {
   type Stock,
   type Tools,
 } from "./stock.js";
-import { ROOT, disconnected, rejection } from "./support.js";
+import { ROOT, disconnected, rejection, under } from "./support.js";
 
 const STREAM = "text/event-stream";
 const CUSTOM = new Set(Object.keys(INTERVENTIONS));
@@ -73,8 +73,7 @@ function conformance(name: string): JsonObject {
 
 function plan(faults: readonly object[], version = "perturb.dev/v1"): Experiment {
   return Experiment.parse(
-    {
-      apiVersion: version,
+    under(version, {
       name: "adapters",
       target: "adapters",
       hypothesis: "Adapters surface faults natively.",
@@ -82,7 +81,7 @@ function plan(faults: readonly object[], version = "perturb.dev/v1"): Experiment
       seed: 0,
       faults,
       checks: [{ kind: "min", metric: "done", limit: 1 }],
-    },
+    }),
     { custom: CUSTOM },
   );
 }
@@ -227,11 +226,11 @@ for (const file of REWRITES) {
           side,
         );
       }
-      // v3alpha1 records whether the rewrite changed the response; one that
+      // v3 records whether the rewrite changed the response; one that
       // changed nothing cannot pass, though v1 above passes it.
       seen.clear();
       received.clear();
-      const [, recorded] = rows(await execute(plan(faults, "perturb.dev/v3alpha1"), scenario));
+      const [, recorded] = rows(await execute(plan(faults, "perturb.dev/v3"), scenario));
       if (item["rewritten"] === null) {
         assert.equal(recorded.outcome, "Infrastructure Error");
         return;
@@ -751,7 +750,7 @@ test("a cut stream yields its first chunks, then the transport error", async () 
   const received = new Map<string, string[]>();
   const errors = new Map<string, unknown>();
   const [control, treated] = rows(
-    await execute(plan([{ operation: "model", kind: "cut" }], "perturb.dev/v3alpha1"), async (session) => {
+    await execute(plan([{ operation: "model", kind: "cut" }], "perturb.dev/v3"), async (session) => {
       const words: string[] = [];
       received.set(arm(session), words);
       try {
@@ -935,7 +934,7 @@ test("the adapter notes real provider errors but not injected ones", async () =>
 
 test("a cancelled request leaves its effect unknown and its error unnoted", async () => {
   const [, treated] = rows(
-    await execute(plan([{ operation: "model", kind: "cut" }], "perturb.dev/v3alpha1"), async (session) => {
+    await execute(plan([{ operation: "model", kind: "cut" }], "perturb.dev/v3"), async (session) => {
       const hang: Fetch = (_input, init) =>
         new Promise((_resolve, reject) => {
           init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
@@ -976,7 +975,7 @@ for (const [reading, body, exposure, outcome] of [
     // late. The Python and .NET suites require the same.
     const left: Response[] = [];
     const [control, treated] = rows(
-      await execute(plan([{ operation: "model", kind: "cut" }], "perturb.dev/v3alpha1"), async (session) => {
+      await execute(plan([{ operation: "model", kind: "cut" }], "perturb.dev/v3"), async (session) => {
         const response = await sendCut(session, body);
         if (reading === "read") await response.arrayBuffer().catch(() => undefined);
         else if (reading === "cancel") await response.body?.cancel();
@@ -1005,7 +1004,7 @@ test("a cut of a status without a body fails the request at once", async () => {
   // The status cannot carry half of a body, so the client gets the error as
   // its answer, and the cut is applied.
   const [, treated] = rows(
-    await execute(plan([{ operation: "model", kind: "cut" }], "perturb.dev/v3alpha1"), async (session) => {
+    await execute(plan([{ operation: "model", kind: "cut" }], "perturb.dev/v3"), async (session) => {
       if (session.treatment) await assert.rejects(sendCut(session, null, 204), TypeError);
       return { done: 1 };
     }),
@@ -1024,7 +1023,7 @@ test("a cut cancelled while its arm stops reports nothing", async () => {
   let stop = false;
   let cancelled = false;
   const result = await run(
-    plan([{ operation: "model", kind: "cut" }], "perturb.dev/v3alpha1"),
+    plan([{ operation: "model", kind: "cut" }], "perturb.dev/v3"),
     async (session) => {
       const response = await sendCut(session);
       if (session.treatment) {
@@ -1059,7 +1058,7 @@ test("an effect before a cut changed nothing at once", async () => {
           { operation: "model", kind: "truncate" },
           { operation: "model", kind: "cut" },
         ],
-        "perturb.dev/v3alpha1",
+        "perturb.dev/v3",
       ),
       async (session) => {
         await (await sendCut(session)).body?.cancel();
@@ -1124,7 +1123,7 @@ test("model requests of a gather's members are its calls", async () => {
   // the one it picks.
   const texts: string[] = [];
   const [, treated] = rows(
-    await execute(plan([{ operation: "model", kind: "truncate" }], "perturb.dev/v3alpha1"), async (session) => {
+    await execute(plan([{ operation: "model", kind: "truncate" }], "perturb.dev/v3"), async (session) => {
       const client = sdk(session, served(CASES.get("chat") as JsonObject));
       const ask = async (): Promise<void> => {
         const answer = await client.chat.completions.create(ASK);
@@ -1275,11 +1274,12 @@ function proposalOf(tape: Tape, item: JsonObject = {}): ProposalSwap {
   });
 }
 
-/** The perturb.dev/v3alpha1 definition of the proposal profile's one case. */
+/** The perturb.dev/v3 definition of the proposal profile's one case. */
 function swapDefinition(changes: JsonObject = {}): Experiment {
   return Experiment.parse(
     {
-      apiVersion: "perturb.dev/v3alpha1",
+      apiVersion: "perturb.dev/v3",
+      sampling: "scripted",
       name: PROFILE["case"],
       target: PROFILE["profile"],
       hypothesis: "A proposal is dispatched as the user requested it.",
@@ -2320,7 +2320,8 @@ test("the proposal swap writes a JSON answer's numbers back as Python does", asy
 function cancelPlan(faults: readonly object[]): Experiment {
   return Experiment.parse(
     {
-      apiVersion: "perturb.dev/v3alpha1",
+      apiVersion: "perturb.dev/v3",
+      sampling: "scripted",
       name: "cancel-fetch",
       target: "cancel",
       hypothesis: "An aborted request is neither sent nor answered by an injection.",

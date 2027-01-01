@@ -4,7 +4,7 @@
     {
       "name": "a cancelled delay before a fail",
       "definition": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "cancel-delay",
         "target": "cancel",
         "hypothesis": "A request cancelled inside a delay that a fail follows cannot pass as a call the fail missed.",
@@ -14,7 +14,8 @@
           {"operation": "x", "kind": "delay", "ms": 10000, "invocation": 1},
           {"operation": "x", "kind": "fail", "invocation": 1}
         ],
-        "checks": [{"kind": "max", "metric": "errors", "limit": 2}]
+        "checks": [{"kind": "max", "metric": "errors", "limit": 2}],
+        "sampling": "scripted"
       },
       "kinds": [],
       "steps": [{"call": "x", "bound": 300}, {"call": "x"}],
@@ -46,14 +47,15 @@
     {
       "name": "a cancelled custom handler",
       "definition": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "cancel-hang",
         "target": "cancel",
         "hypothesis": "A request cancelled while a custom handler decides cannot pass as a call whose effect is known.",
         "trials": 1,
         "seed": 0,
         "faults": [{"operation": "x", "kind": "hang", "invocation": 1}],
-        "checks": [{"kind": "max", "metric": "errors", "limit": 2}]
+        "checks": [{"kind": "max", "metric": "errors", "limit": 2}],
+        "sampling": "scripted"
       },
       "kinds": ["hang"],
       "steps": [{"call": "x", "bound": 300}, {"call": "x"}],
@@ -64,7 +66,7 @@
     {
       "name": "a cancelled deferral that holds a fail",
       "definition": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "cancel-held",
         "target": "cancel",
         "hypothesis": "A request cancelled while a deferral holds its fail cannot pass as a call that failed.",
@@ -75,7 +77,8 @@
           {"operation": "x", "kind": "fail", "invocation": 1},
           {"operation": "y", "kind": "delay", "ms": 3000, "invocation": 1}
         ],
-        "checks": [{"kind": "max", "metric": "errors", "limit": 2}]
+        "checks": [{"kind": "max", "metric": "errors", "limit": 2}],
+        "sampling": "scripted"
       },
       "kinds": [],
       "steps": [{"gather": [{"call": "x", "bound": 1000}, {"call": "y"}]}],
@@ -85,14 +88,15 @@
     {
       "name": "a cancelled delay that owes nothing",
       "definition": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "cancel-delay-alone",
         "target": "cancel",
         "hypothesis": "A host that bounds a delayed request and retries it passes.",
         "trials": 1,
         "seed": 0,
         "faults": [{"operation": "x", "kind": "delay", "ms": 10000, "invocation": 1}],
-        "checks": [{"kind": "max", "metric": "errors", "limit": 2}]
+        "checks": [{"kind": "max", "metric": "errors", "limit": 2}],
+        "sampling": "scripted"
       },
       "kinds": [],
       "steps": [{"call": "x", "bound": 300}, {"call": "x"}],
@@ -103,7 +107,7 @@
     {
       "name": "an uncancelled delay before a fail",
       "definition": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "cancel-none",
         "target": "cancel",
         "hypothesis": "A host that retries a failed request passes.",
@@ -113,7 +117,8 @@
           {"operation": "x", "kind": "delay", "ms": 1, "invocation": 1},
           {"operation": "x", "kind": "fail", "invocation": 1}
         ],
-        "checks": [{"kind": "max", "metric": "errors", "limit": 2}]
+        "checks": [{"kind": "max", "metric": "errors", "limit": 2}],
+        "sampling": "scripted"
       },
       "kinds": [],
       "steps": [{"call": "x", "bound": 5000}, {"call": "x"}],

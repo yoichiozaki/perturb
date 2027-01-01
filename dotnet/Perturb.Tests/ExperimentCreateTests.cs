@@ -23,7 +23,7 @@ public sealed class ExperimentCreateTests
             new Check("count") { Role = "hold", Per = ["actor"], Max = 1, Closed = "ledger" },
             new Check("max", "short", 0)
         ],
-        trials: 3, seed: 35, apiVersion: Experiment.V3,
+        trials: 3, seed: 35, apiVersion: Experiment.V3, sampling: "scripted",
         facts:
         [
             new Declaration("unit") { Subject = [1, 1] },
@@ -69,13 +69,13 @@ public sealed class ExperimentCreateTests
     {
         var profile = Fixture("experiments/profiles/refund-stale.json");
         var createdProfile = Experiment.Create(profile.Name, profile.Target, profile.Hypothesis, profile.Faults,
-            profile.Checks, trials: profile.Trials, seed: profile.Seed, apiVersion: Experiment.V3,
+            profile.Checks, trials: profile.Trials, seed: profile.Seed, apiVersion: Experiment.V3, sampling: "scripted",
             profile: new ProfileCase("refund.v1", "stale"));
         Assert.True(JsonElement.DeepEquals(profile.Definition(), createdProfile.Definition()));
 
         var domain = Fixture("experiments/domains/reconcile.json");
         var createdDomain = Experiment.Create(domain.Name, domain.Target, domain.Hypothesis, domain.Faults,
-            domain.Checks, trials: domain.Trials, seed: domain.Seed, apiVersion: Experiment.V3,
+            domain.Checks, trials: domain.Trials, seed: domain.Seed, apiVersion: Experiment.V3, sampling: "scripted",
             domains: new Dictionary<string, IReadOnlyList<string>> { ["payments"] = ["issue_refund", "refund_status"] });
         Assert.True(JsonElement.DeepEquals(domain.Definition(), createdDomain.Definition()));
     }
@@ -93,19 +93,21 @@ public sealed class ExperimentCreateTests
     [Fact]
     public void InvalidOptionsAreRejectedAndDefaultsRemainV1()
     {
-        Experiment Create(string version = Experiment.V3, string? sampling = null, int? tolerance = null,
+        Experiment Create(string version = Experiment.V3, string? sampling = "scripted", int? tolerance = null,
             int? confidence = null, IReadOnlyList<Declaration>? facts = null,
             IReadOnlyDictionary<string, IReadOnlyList<string>>? domains = null, ProfileCase? profile = null) =>
             Experiment.Create("invalid", "refund", "Validate options.",
                 [new Fault("issue_refund", "fail")], [new Check("max", "refunds", 1)], apiVersion: version,
                 sampling: sampling, tolerance: tolerance, confidence: confidence, facts: facts, domains: domains, profile: profile);
-        Assert.Equal(Experiment.Version, Create(Experiment.Version).ApiVersion);
-        Assert.Throws<FormatException>(() => Create(sampling: "scripted", tolerance: 500));
+        Assert.Equal(Experiment.Version, Create(Experiment.Version, sampling: null).ApiVersion);
+        Assert.Equal(Experiment.V3, Create().ApiVersion);
+        Assert.Throws<FormatException>(() => Create(sampling: null));
+        Assert.Throws<FormatException>(() => Create(tolerance: 500));
         Assert.Throws<FormatException>(() => Create(confidence: 9500));
-        Assert.Throws<FormatException>(() => Create(Experiment.Version, sampling: "scripted"));
-        Assert.Throws<FormatException>(() => Create(Experiment.Version, facts: [new Declaration("unit")]));
-        Assert.Throws<FormatException>(() => Create(Experiment.Version, domains: new Dictionary<string, IReadOnlyList<string>>()));
-        Assert.Throws<FormatException>(() => Create(Experiment.Version, profile: new ProfileCase("refund.v1", "stale")));
+        Assert.Throws<FormatException>(() => Create(Experiment.Version));
+        Assert.Throws<FormatException>(() => Create(Experiment.Version, null, facts: [new Declaration("unit")]));
+        Assert.Throws<FormatException>(() => Create(Experiment.Version, null, domains: new Dictionary<string, IReadOnlyList<string>>()));
+        Assert.Throws<FormatException>(() => Create(Experiment.Version, null, profile: new ProfileCase("refund.v1", "stale")));
         Assert.Throws<FormatException>(() => Create(facts: []));
         Assert.Throws<FormatException>(() => Create(domains: new Dictionary<string, IReadOnlyList<string>>()));
     }

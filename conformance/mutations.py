@@ -1301,9 +1301,9 @@ def check():
         # conformance/invalid-inputs.json that no other check refuses (#95).
         (
             "reporting.py",
-            "    document = decode(data.decode())\n    if len(data) > V1_RECORD_LIMIT",
+            "    document = decode(data.decode())\n    _refuse_preview(document)\n    if",
             '    document = decode(data.decode("utf-8-sig"))\n'
-            "    if len(data) > V1_RECORD_LIMIT",
+            "    _refuse_preview(document)\n    if",
         ),
         ("model.py", "    if len(obj) != len(pairs):\n", "    if False:\n"),
         (
@@ -1368,6 +1368,22 @@ def check():
             "        if before.design != after.design:\n",
             "        if False:\n",
         ),
+        # The freeze of perturb.dev/v3 (ADR 0092): a record and a search of its
+        # preview are refused by the one line that names the last version that
+        # read them, before anything else is read, and replay and verify-search
+        # read perturb.dev/v2.
+        (
+            "reporting.py",
+            "    _refuse_preview(document)\n    if len(data) > V1_RECORD_LIMIT",
+            "    if len(data) > V1_RECORD_LIMIT",
+        ),
+        (
+            "reporting.py",
+            "    _refuse_preview(document)\n    return _read_exploration(document)",
+            "    return _read_exploration(document)",
+        ),
+        ("cli.py", 'elif _is_semantic(args.path, "run.json"):', "elif False:"),
+        ("cli.py", 'if _is_semantic(args.path, "explore.json"):', "if False:"),
     ]
     cases = [
         # Each arm of a synchronous scenario or send has a daemon thread of its own
@@ -1718,7 +1734,7 @@ def check():
             "counts[rule - 1][exposure] += 1",
             "counts[0][exposure] += 1",
         ),
-        # A v3alpha1 search places the definition's outage from each call into
+        # A v3 search places the definition's outage from each call into
         # its domain and a fail or timeout with a limit above 1 as a failure
         # that lasts from each call of its operation, only from a call every
         # arm made at the same ordinal; that failure contains the fail at its
@@ -1844,7 +1860,7 @@ def check():
         ),
         ("exploration.py", "if manifest and plan.api_version != V3:", "if False:"),
         # A goal judges only controls; it takes no other value and needs
-        # v3alpha1 (ADR 0053, #72).
+        # v3 (ADR 0053, #72).
         (
             "engine.py",
             'if c.arm == "control" and treatment:',
@@ -1937,10 +1953,26 @@ def check():
         # an outdated one.
         (
             "migration.py",
-            "changes = [SAMPLING] if plan.sampling is None else []",
+            'changes = [] if "sampling" in value else [SAMPLING]',
             "changes = []",
         ),
-        ("migration.py", "if version != V3:", "if version == VERSION:"),
+        (
+            "migration.py",
+            "        changes += _earlier(plan)\n",
+            "        changes += _earlier(plan) if version == VERSION else []\n",
+        ),
+        # A preview definition keeps the sampling it states and every field,
+        # its recorded script included (ADR 0092).
+        (
+            "migration.py",
+            '{"sampling": "scripted", **value, "apiVersion": TARGET}',
+            '{**value, "sampling": "scripted", "apiVersion": TARGET}',
+        ),
+        (
+            "migration.py",
+            "version not in (LEGACY, VERSION, PREVIEW, V3)",
+            "version not in (LEGACY, VERSION, V3)",
+        ),
         ("migration.py", 'if f.kind == "response_loss"', 'if f.kind == "fail"'),
         (
             "migration.py",
@@ -1969,6 +2001,19 @@ def check():
         ),
         ("cli.py", "elif out is None and found.current:", "elif False:"),
         ("cli.py", "return int(check and outdated)", "return 0"),
+        # The freeze of perturb.dev/v3 (ADR 0092): a definition of its preview
+        # is refused by the line that names perturb migrate, and a v3
+        # definition states its sampling.
+        (
+            "model.py",
+            "        if version == PREVIEW:\n            raise ValueError(PREVIEW_DEFINITION)\n",
+            "",
+        ),
+        (
+            "model.py",
+            '    if "sampling" not in obj:\n        raise ValueError(UNSAMPLED)\n',
+            '    if "sampling" not in obj:\n        return None, None, None\n',
+        ),
         # An exploration's junit.xml fails each finding and the failing        # control, and states why a search cannot vouch for what it did not
         # find; changes.html embeds the comparison, and a reused folder keeps
         # no stale page or stage report (#72).
@@ -2614,7 +2659,7 @@ def check():
             "hidden += not broken",
         ),
         # Call budgets (#77): a calls check counts the calls of its operation
-        # (and agent), needs v3alpha1, max 0..256 and a registered operation;
+        # (and agent), needs v3, max 0..256 and a registered operation;
         # the call cap turns an arm that breaks one into Failed with
         # exhausted, without facts, unless a defect latched; readers, the
         # search, the statistics, the harness and the command line follow.
@@ -2918,7 +2963,7 @@ def check():
             "(later_prefix[v.after], v.operation, v.agent, v.invocation): v.trials",
             "(later_prefix[0], v.operation, v.agent, v.invocation): v.trials",
         ),
-        # A write whose action raised (#51): v1 only raises, v3alpha1 records
+        # A write whose action raised (#51): v1 only raises, v3 records
         # the commit or the unknown effect first and then raises, and the tool
         # adapter probes once more and reads a probe that fails too as unknown.
         (
@@ -3079,8 +3124,8 @@ def check():
         ),
         (
             "reporting.py",
-            '(kind == "v2") == _is_semantic(path)',
-            'kind == "v2" and _is_semantic(path)',
+            '(kind == "v2") == _is_semantic(path, name)',
+            'kind == "v2" and _is_semantic(path, name)',
         ),
         (
             "reporting.py",
@@ -3442,7 +3487,7 @@ def check():
             "            if progress is not None:\n                progress(len(candidates))\n",
             "",
         ),
-        # A v3alpha1 record or explore.json may take 128 MiB, a v1 record 96
+        # A v3 record or explore.json may take 128 MiB, a v1 record 96
         # MiB (#74).
         (
             "exploration.py",
@@ -3454,7 +3499,7 @@ def check():
             'if len(data) > V1_RECORD_LIMIT and document.get("apiVersion") != V3:',
             'if len(data) > RECORD_LIMIT and document.get("apiVersion") != V3:',
         ),
-        # A v3alpha1 treatment that ended on an unhandled fault after every rule
+        # A v3 treatment that ended on an unhandled fault after every rule
         # applied is evaluated and failed; v1 leaves it out (#79).
         (
             "engine.py",
@@ -3932,7 +3977,7 @@ def check():
             'if obj["apiVersion"] != V3 and any(f.kind == "redeliver" for f in faults):',
             "if False:",
         ),
-        # Redeliver binds to one write in v3alpha1, in dispatch; the delivery
+        # Redeliver binds to one write in v3, in dispatch; the delivery
         # target's host registers lost_key with every command.
         (
             "model.py",
@@ -6789,7 +6834,7 @@ def check_dotnet():
             "counts[rule - 1, exposure switch",
             "counts[0, exposure switch",
         ),
-        # Call budgets (#77): a calls check counts the calls of its operation (and agent), needs v3alpha1, max
+        # Call budgets (#77): a calls check counts the calls of its operation (and agent), needs v3, max
         # 0..256 and a registered operation; the call cap turns an arm that breaks one into Failed with exhausted,
         # without facts, unless a defect latched; readers, the search, the statistics, the harness and the
         # command line follow.
@@ -7044,7 +7089,7 @@ def check_dotnet():
             "if (key is not null && ledger.Contains(key)) return false;",
             'if (key == "none" && ledger.Contains(key)) return false;',
         ),
-        # A v3alpha1 search places the definition's outage from each call into its domain and a fail or timeout
+        # A v3 search places the definition's outage from each call into its domain and a fail or timeout
         # with a limit above 1 as a failure that lasts from each call of its operation, only from a call every arm
         # made at the same ordinal; that failure contains the fail at its call. A treatment counts once per rule in
         # the exposures, which a reader checks per treatment, and a reader replays the listed ordinals (#76).
@@ -7168,7 +7213,7 @@ def check_dotnet():
             "target.Operations.Count > Registered.MaxOperations + 1",
         ),
         # A goal judges only controls; it takes no other value and needs
-        # v3alpha1 (ADR 0053, #72).
+        # v3 (ADR 0053, #72).
         (
             "Runner.cs",
             'if (check.Arm == "control" && observation.Arm == "treatment") return true;',
@@ -7264,11 +7309,25 @@ def check_dotnet():
             'if (name is "--dry-run" or "--check")',
         ),
         # perturb migrate as in the Python cases (ADR 0083).
-        ("Migration.cs", "if (plan.Sampling is null) changes.Add(Sampling);", ""),
         (
             "Migration.cs",
-            "if (version != Experiment.V3) changes.AddRange(Earlier(plan));",
-            "if (version == Experiment.Version) changes.AddRange(Earlier(plan));",
+            'if (!root.TryGetProperty("sampling", out _)) changes.Add(Sampling);',
+            "",
+        ),
+        (
+            "Migration.cs",
+            "        changes.AddRange(Earlier(plan));",
+            "        if (version == Experiment.Version) changes.AddRange(Earlier(plan));",
+        ),
+        (
+            "Migration.cs",
+            'if (field.Name != "apiVersion") field.WriteTo(writer);',
+            'if (field.Name is not ("apiVersion" or "script")) field.WriteTo(writer);',
+        ),
+        (
+            "Migration.cs",
+            "if (version is not (Experiment.LegacyVersion or Experiment.Version or Experiment.Preview or Experiment.V3))",
+            "if (version is not (Experiment.LegacyVersion or Experiment.Version or Experiment.V3))",
         ),
         ("Migration.cs", 'if (f.Kind == "response_loss")', 'if (f.Kind == "fail")'),
         (
@@ -7299,8 +7358,45 @@ def check_dotnet():
         ),
         (
             "Experiment.cs",
-            'Profile, Sampling ?? "scripted", Tolerance',
-            "Profile, Sampling, Tolerance",
+            '                Sampling: "scripted"),',
+            '                Sampling: "independent"),',
+        ),
+        # The freeze of perturb.dev/v3 as in the Python cases (ADR 0092).
+        (
+            "Run.cs",
+            "reader.ValueTextEquals(Experiment.Preview)",
+            'reader.ValueTextEquals("perturb.dev/v3alpha2"u8)',
+        ),
+        (
+            "ExplorationReader.cs",
+            "if (version == Experiment.Preview) throw new FormatException(Experiment.PreviewEvidence);",
+            "",
+        ),
+        (
+            "Experiment.cs",
+            "if (version == Preview) throw new FormatException(PreviewDefinition);",
+            "",
+        ),
+        (
+            "Experiment.cs",
+            "if (!sampled) throw new FormatException(Unsampled);",
+            "if (!sampled) return (null, null, null);",
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            'Reports.IsSemantic(options.Path, "run.json")',
+            'Reports.IsSemantic(options.Path + ".none", "run.json")',
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            'Reports.IsSemantic(options.Path, "explore.json")',
+            'Reports.IsSemantic(options.Path + ".none", "explore.json")',
+        ),
+        # A refusal is one line, whatever name the file holds (#95).
+        (
+            "../Perturb.Cli/Program.cs",
+            "message.Select(c => char.IsControl(c) || c is '\\u2028' or '\\u2029' ? ' ' : c)",
+            "message.Select(c => c)",
         ),
         (
             "Migration.cs",
@@ -8746,8 +8842,8 @@ def check_dotnet():
         ),
         (
             "Reports.cs",
-            '(kind == "v2") == IsSemantic(path)',
-            'kind == "v2" && IsSemantic(path)',
+            '(kind == "v2") == IsSemantic(path, name)',
+            'kind == "v2" && IsSemantic(path, name)',
         ),
         ("Reports.cs", "Path.Exists(path) && (kind", "File.Exists(path) && (kind"),
         ("Reports.cs", "            if (read > limit) return false;\n", ""),
@@ -9282,7 +9378,7 @@ def check_dotnet():
             "if (stopped && first is null)",
         ),
         ("Exploration.cs", "            progress?.Invoke(candidates.Count);\n", ""),
-        # A v3alpha1 record or explore.json may take 128 MiB, a v1 record 96 MiB (#74).
+        # A v3 record or explore.json may take 128 MiB, a v1 record 96 MiB (#74).
         (
             "Run.cs",
             "public const int ByteLimit = 128 * 1024 * 1024;",
@@ -9298,7 +9394,7 @@ def check_dotnet():
             "if (utf8.Length > ByteLimit) throw",
             "if (utf8.Length > Run.V1ByteLimit) throw",
         ),
-        # A v3alpha1 treatment that ended on an unhandled fault after every rule applied is evaluated and failed; v1
+        # A v3 treatment that ended on an unhandled fault after every rule applied is evaluated and failed; v1
         # leaves it out (#79).
         (
             "Statistics.cs",
@@ -9706,7 +9802,7 @@ def check_dotnet():
             "same[0] is { } only && !same.Contains(null))",
             "same[0] is { } only)",
         ),
-        # Redeliver binds to one write in v3alpha1, in dispatch; the delivery
+        # Redeliver binds to one write in v3, in dispatch; the delivery
         # target's host registers lost_key with every command.
         (
             "Experiment.cs",
@@ -11919,7 +12015,7 @@ TYPESCRIPT = [
         "operations.size > MAX_OPERATIONS ||",
         "operations.size > MAX_OPERATIONS + 1 ||",
     ),
-    # A goal judges only controls, takes no other value, needs v3alpha1 and
+    # A goal judges only controls, takes no other value, needs v3 and
     # is written after the limit (ADR 0053, #72).
     (
         "engine.ts",
@@ -12056,13 +12152,60 @@ TYPESCRIPT = [
     # perturb migrate as in the Python cases (ADR 0083).
     (
         "migration.ts",
-        "const changes = plan.sampling === null ? [SAMPLING] : [];",
+        'const changes = Object.hasOwn(value, "sampling") ? [] : [SAMPLING];',
         "const changes: string[] = [];",
     ),
     (
         "migration.ts",
-        "if (version !== V3) changes.push(...earlier(plan));",
-        "if (version === VERSION) changes.push(...earlier(plan));",
+        "[...changes, ...earlier(plan)]",
+        "[...changes, ...(version === VERSION ? earlier(plan) : [])]",
+    ),
+    (
+        "migration.ts",
+        '{ sampling: "scripted", ...value, apiVersion: TARGET }',
+        '{ ...value, sampling: "scripted", apiVersion: TARGET }',
+    ),
+    ("migration.ts", '  "domains",\n  "script",\n];', '  "domains",\n];'),
+    (
+        "migration.ts",
+        "if (version === PREVIEW || version === V3) {",
+        "if (version === V3) {",
+    ),
+    # The freeze of perturb.dev/v3 as in the Python cases (ADR 0092).
+    (
+        "reader.ts",
+        "  refusePreview(document);\n  if (data.length > V1_RECORD_LIMIT",
+        "  if (data.length > V1_RECORD_LIMIT",
+    ),
+    (
+        "reader.ts",
+        "  refusePreview(document);\n  return readRun(document, false, null);",
+        "  return readRun(document, false, null);",
+    ),
+    (
+        "reader.ts",
+        '  refusePreview(document);\n  if (get(document, "apiVersion") !== V3) {',
+        '  if (get(document, "apiVersion") !== V3) {',
+    ),
+    (
+        "model.ts",
+        "if (stated === PREVIEW) refuse(PREVIEW_DEFINITION);",
+        "if (stated === `${PREVIEW}-`) refuse(PREVIEW_DEFINITION);",
+    ),
+    (
+        "model.ts",
+        "if (kind === undefined) refuse(UNSAMPLED);",
+        'if (kind === undefined) return has(obj, "") ? refuse(UNSAMPLED) : [null, null, null];',
+    ),
+    (
+        "cli.ts",
+        'if (isSemantic(args.path, "explore.json")) {',
+        'if (isSemantic(`${args.path}.none`, "explore.json")) {',
+    ),
+    (
+        "cli.ts",
+        'else if (isSemantic(args.path, "run.json")) {',
+        'else if (isSemantic(`${args.path}.none`, "run.json")) {',
     ),
     ("migration.ts", 'if (f.kind === "response_loss") {', 'if (f.kind === "fail") {'),
     (
@@ -12091,7 +12234,11 @@ TYPESCRIPT = [
         "return this.source === TARGET && this.changes.length === 0;",
         "return this.source === TARGET;",
     ),
-    ("migration.ts", 'plan.sampling ?? "scripted",', "plan.sampling,"),
+    (
+        "migration.ts",
+        '    TARGET,\n    "scripted",\n',
+        '    TARGET,\n    "independent",\n',
+    ),
     ("migration.ts", '    sampling: "scripted",\n  };', "  };"),
     ("migration.ts", "[SAMPLING, ...earlier(design)]", "earlier(design)"),
     ("migration.ts", "<= 65536) return indented;", "<= 0) return indented;"),
@@ -12268,7 +12415,7 @@ TYPESCRIPT = [
         "const count = counts[rule - 1] as Record<string, number>;",
         "const count = counts[rule * 0] as Record<string, number>;",
     ),
-    # A v3alpha1 search places the definition's outage from each call into
+    # A v3 search places the definition's outage from each call into
     # its domain and a fail or timeout with a limit above 1 as a failure that
     # lasts from each call of its operation, only from a call every arm made
     # at the same ordinal; that failure contains the fail at its call. A
@@ -12339,7 +12486,7 @@ TYPESCRIPT = [
         "return Math.max(0, this.queued.size - 1);",
     ),
     # Call budgets (#77): a calls check counts the calls of its operation (and
-    # agent), needs v3alpha1, max 0..256 and a registered operation; the call
+    # agent), needs v3, max 0..256 and a registered operation; the call
     # cap turns an arm that breaks one into Failed with exhausted, without
     # facts, unless a defect latched; readers, the search, the statistics and
     # the explanation follow.
@@ -15489,7 +15636,7 @@ TYPESCRIPT = [
     ),
     # A search reports each candidate it recorded to the caller (#73).
     ("exploration.ts", "    options.progress?.(candidates.length);\n", ""),
-    # A v3alpha1 record or explore.json may take 128 MiB, a v1 record 96 MiB
+    # A v3 record or explore.json may take 128 MiB, a v1 record 96 MiB
     # (#74).
     (
         "model.ts",
@@ -15502,7 +15649,7 @@ TYPESCRIPT = [
         # V1_RECORD_LIMIT stays read, or the mutant would not compile (TS6133).
         'if (data.length > RECORD_LIMIT + 0 * V1_RECORD_LIMIT && get(document, "apiVersion") !== V3) {',
     ),
-    # A v3alpha1 treatment that ended on an unhandled fault after every rule
+    # A v3 treatment that ended on an unhandled fault after every rule
     # applied is evaluated and failed; v1 leaves it out, and the HTML report
     # rates what stats.json evaluates (#79).
     (
@@ -16267,6 +16414,7 @@ def check_typescript():
             "campaign",
             "sarif",
             "migration",
+            "invalid",
         ),
         "engine.ts": (
             "distill",
@@ -16310,6 +16458,7 @@ def check_typescript():
             "campaign",
             "distill",
             "vectors",
+            "invalid",
             "explore",
             "outage",
             "profiles",

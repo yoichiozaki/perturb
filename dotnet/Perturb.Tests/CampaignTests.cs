@@ -99,7 +99,7 @@ public sealed class CampaignTests : IDisposable
         Assert.Equal(0, await PlanAsync(Outage(1, 999997), 2, "z", "1"));
         string text = File.ReadAllText(Plan);
         Assert.DoesNotContain("hypothesis", text);
-        Assert.Contains("sha256:f396fc53c03f21b420298bae7f049f0725172fcd810649742821c5b20383fe83", text);
+        Assert.Contains("sha256:ec8e42d9d9e832d9169b441f98a04176ffc54bdc6264b47237f816beba4dc385", text);
         Assert.Equal([("z", 1, 999997), ("z", 2, 999998), ("1", 1, 999999), ("1", 2, 1000000)],
             JsonNode.Parse(text)!["cells"]!.AsArray().Select(c =>
                 (c!["task"]!.GetValue<string>(), c["replicate"]!.GetValue<int>(), c["seed"]!.GetValue<int>())));

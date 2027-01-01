@@ -5,7 +5,7 @@ using Xunit;
 
 namespace Perturb.Tests;
 
-/// <summary>The canonical bytes of perturb.dev/v3alpha1 evidence (ADR 0080, #95).</summary>
+/// <summary>The canonical bytes of perturb.dev/v3 evidence (ADR 0080, #95).</summary>
 public sealed class EncodingTests
 {
     private static readonly string Root = FindRoot();
@@ -119,7 +119,7 @@ public sealed class EncodingTests
     }
 
     private static readonly string[] Definitions = [.. Directory.GetFiles(Path.Combine(Root, "experiments"), "*.json", SearchOption.AllDirectories)
-        .Where(path => File.ReadAllText(path).Contains("\"perturb.dev/v3alpha1\"", StringComparison.Ordinal)).Order(StringComparer.Ordinal)];
+        .Where(path => File.ReadAllText(path).Contains("\"perturb.dev/v3\"", StringComparison.Ordinal)).Order(StringComparer.Ordinal)];
 
     private static string Names(JsonElement item) => string.Join(' ', item.EnumerateObject().Select(p => p.Name));
 
@@ -153,7 +153,7 @@ public sealed class EncodingTests
         {
             var runner = new Runner(ScenarioRegistry.BuiltIns());
             string v1 = File.ReadAllText(Path.Combine(Root, "experiments", "refund.json"));
-            var plan = runner.Parse(v1.Replace("perturb.dev/v1\"", "perturb.dev/v3alpha1\"", StringComparison.Ordinal));
+            var plan = runner.Parse(Contracts.Under(Experiment.V3, v1));
             Assert.Equal(Experiment.V3, plan.ApiVersion);
             var broken = await runner.RunAsync(plan, "broken", manifest: Manifest);
             var corrected = await runner.RunAsync(plan, "fixed", manifest: Manifest);
@@ -176,8 +176,8 @@ public sealed class EncodingTests
             Assert.Equal(change.ToJson(), Read("changes", "changes.json"));
             foreach (var json in new[] { corrected.ToJson(), before.ToJson() })
             {
-                Assert.StartsWith("{\"apiVersion\":\"perturb.dev/v3alpha1\",\"name\":", json, StringComparison.Ordinal);
-                Assert.Contains("\"design\":{\"apiVersion\":\"perturb.dev/v3alpha1\",\"name\":", json, StringComparison.Ordinal);
+                Assert.StartsWith("{\"apiVersion\":\"perturb.dev/v3\",\"name\":", json, StringComparison.Ordinal);
+                Assert.Contains("\"design\":{\"apiVersion\":\"perturb.dev/v3\",\"name\":", json, StringComparison.Ordinal);
                 Assert.True(json.LastIndexOf(",\"manifest\":{", StringComparison.Ordinal) > json.LastIndexOf("\"registered\":", StringComparison.Ordinal));
             }
             Assert.Contains("\"manifest\":{\"Agent\":\"a<\\\"\",", corrected.ToJson(), StringComparison.Ordinal);

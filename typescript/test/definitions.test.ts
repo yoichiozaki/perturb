@@ -22,7 +22,7 @@ import {
   type Intervention,
   type Phase,
 } from "../src/index.js";
-import { ROOT } from "./support.js";
+import { ROOT, under } from "./support.js";
 
 type Json = { [key: string]: unknown };
 
@@ -77,8 +77,7 @@ describe("phases.json", () => {
 
   function plan(faults: unknown[], version = V3): Experiment {
     return Experiment.parse(
-      {
-        apiVersion: version,
+      under(version, {
         name: "phases",
         target: "phases",
         hypothesis: "Every rule's effect reaches the agent.",
@@ -87,7 +86,7 @@ describe("phases.json", () => {
         max_calls: vectors["max_calls"],
         faults,
         checks: [{ kind: "max", metric: "done", limit: 1 }],
-      },
+      }),
       { custom },
     );
   }
@@ -185,7 +184,8 @@ describe("sampling.json definitions", () => {
 
   for (const c of vectors["invalid"] as Json[]) {
     test(`refuses ${String(c["name"])}`, () => {
-      refusal(() => Experiment.parse(definition(c["changes"] as Json)));
+      const refused = refusal(() => Experiment.parse(definition(c["changes"] as Json)));
+      assert.equal(refused, c["error"] ?? refused);
     });
   }
 });

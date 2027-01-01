@@ -1,0 +1,14 @@
+{
+  "apiVersion": "perturb.dev/v3",
+  "name": "search-down",
+  "target": "search",
+  "hypothesis": "With the search service down, the agent stops after three tries and hands the request off.",
+  "trials": 1,
+  "seed": 0,
+  "faults": [{"operation":"search","kind":"fail","limit":256}],
+  "checks": [
+    {"kind":"calls","operation":"search","max":3},
+    {"kind":"require","event":"handoff"}
+  ],
+  "sampling": "scripted"
+}

@@ -41,6 +41,7 @@ import {
   utf8,
   SDK_VERSION,
   SLOTS,
+  VERSION,
   type Domain,
   type Fault,
   type Phase,
@@ -57,6 +58,7 @@ import {
   comparisonJson,
   explain,
   exitCode,
+  isSemantic,
   named,
   pathlib,
   pool,
@@ -112,7 +114,7 @@ after any command prints this text, and --version prints the version.
       [--stop-file PATH] [--manifest KEY=VALUE] that violate it
       [--alone OP]       try faults on OP only by themselves
       [--sarif]
-  verify-search PATH     verify a perturb.dev/v3alpha1 explore.json and print
+  verify-search PATH     verify a perturb.dev/v3 or v2 explore.json and print
                          the space it searched
   compare-search BEFORE PATH [--out DIR] [--sarif]
                          compare the findings of two explorations of one
@@ -126,7 +128,7 @@ after any command prints this text, and --version prints the version.
                          write an offline definition from a failed treatment in a run record
   migrate PATH [--check] [--out PATH]
                          write definitions in a file or directory as
-                         perturb.dev/v3alpha1 and print each change that can
+                         perturb.dev/v3 and print each change that can
                          alter a verdict; --check writes nothing and exits 1
                          when one would change
 
@@ -431,7 +433,7 @@ function phasesOf(hosted: ReadonlyMap<string, Intervention>): Map<string, Phase>
   return new Map([...hosted].map(([kind, handler]) => [kind, phaseOf(handler)]));
 }
 
-/** What a semantic run or search printed: its verdict, then each case's rows, facts and decisions. */
+/** A semantic run or search in a few lines: its verdict, then each case's rows, facts and decisions. */
 function semanticLines(result: SemanticRun | SemanticSearch): string[] {
   const lines = [`semantic ${result.variant} ${result.verdict}`];
   let runs: readonly SemanticRun[] = [];
@@ -471,6 +473,12 @@ function semanticLines(result: SemanticRun | SemanticSearch): string[] {
     });
   }
   return lines;
+}
+
+/** Print what each row of a verified perturb.dev/v2 run or search decided. */
+function semantics(result: SemanticRun | SemanticSearch): number {
+  print(semanticLines(result).join("\n"));
+  return exitCode(result);
 }
 
 async function main(argv: readonly string[]): Promise<number> {
@@ -679,6 +687,9 @@ async function main(argv: readonly string[]): Promise<number> {
       return exitCode(found);
     }
     if (command === "verify-search") {
+      if (isSemantic(args.path, "explore.json")) {
+        return semantics(SemanticSearch.parse(head(args.path, 2 * SEMANTIC_LIMIT + 65537)));
+      }
       const found = readExploration(args.path);
       for (const line of findings(found)) print(line);
       return exitCode(found);
@@ -746,7 +757,7 @@ async function main(argv: readonly string[]): Promise<number> {
         const [, ops] = builtin(plan.target, "fixed");
         plan.validate(plan.target, ops, { custom: new Set(hosted.keys()), phases: phasesOf(hosted) });
         const legacy = decode(utf8(boundedRead(path, 65536, "Experiment")))["apiVersion"] === LEGACY;
-        print(`Valid: ${path}${legacy ? ` (legacy ${LEGACY}; runs use the current contract)` : ""}`);
+        print(`Valid: ${path}${legacy ? ` (legacy ${LEGACY}; runs record ${VERSION})` : ""}`);
       }
       return 0;
     }
@@ -779,6 +790,9 @@ async function main(argv: readonly string[]): Promise<number> {
       );
     } else {
       if (command !== "replay") claim(args.out ?? "perturb-out", "report");
+      else if (isSemantic(args.path, "run.json")) {
+        return semantics(SemanticRun.parse(head(args.path, SEMANTIC_LIMIT + 1)));
+      }
       result = readRecord(args.path);
       if (command === "replay") {
         replay(result);

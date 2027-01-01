@@ -182,7 +182,7 @@ public sealed class CliTests : IDisposable
         Console.SetOut(output);
         try { Assert.Equal(0, await Commands.ExecuteAsync(["validate", legacyDefinition])); }
         finally { Console.SetOut(console); }
-        Assert.Equal($"Valid: {legacyDefinition} (legacy perturb.dev/v1alpha1; runs use the current contract)",
+        Assert.Equal($"Valid: {legacyDefinition} (legacy perturb.dev/v1alpha1; runs record perturb.dev/v1)",
             output.ToString().Trim());
         var current = Path.Combine(root, "current");
         Assert.Equal(0, await Commands.ExecuteAsync(["run", legacyDefinition, "--out", current]));

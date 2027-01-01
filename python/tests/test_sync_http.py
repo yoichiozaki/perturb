@@ -11,6 +11,7 @@ from pathlib import Path
 
 import http_double as http
 import pytest
+from contract import contract
 from perturb import Check, Experiment, Fault, Tool, attach, run
 from perturb.adapters.scripted import ScriptedModel, ToolCall
 from perturb.adapters.sync import scenario
@@ -130,7 +131,7 @@ def plan(*faults, **options):
         "A model call finishes.",
         faults,
         (Check("min", "done", 1),),
-        api_version=options.pop("api_version", V3),
+        **contract(options.pop("api_version", V3)),
         **options,
     )
 

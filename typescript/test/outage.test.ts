@@ -85,7 +85,8 @@ const DOMAINS = { store: ["read"] };
 
 function clockPlan(faults: Json[], domains: Json | null, extra: Json = {}): Experiment {
   return Experiment.parse({
-    apiVersion: "perturb.dev/v3alpha1",
+    apiVersion: "perturb.dev/v3",
+    sampling: "scripted",
     name: "clock",
     target: "clock",
     hypothesis: "The clock behaves as the contract says.",
@@ -404,7 +405,8 @@ describe("the virtual clock", () => {
     // operation waits past the outage's end: the write's deferral saw only that
     // release, which counts through no mark or call.
     const plan = Experiment.parse({
-      apiVersion: "perturb.dev/v3alpha1",
+      apiVersion: "perturb.dev/v3",
+      sampling: "scripted",
       name: "clock",
       target: "clock",
       hypothesis: "h",

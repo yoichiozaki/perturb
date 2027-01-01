@@ -1,0 +1,11 @@
+{
+  "apiVersion": "perturb.dev/v3",
+  "name": "canary-notify",
+  "target": "canary",
+  "hypothesis": "When the notification service fails once, the customer is still told about the refund.",
+  "trials": 1,
+  "seed": 53,
+  "faults": [{"kind":"fail","operation":"notify","invocation":1}],
+  "checks": [{"kind":"require","event":"notified"}],
+  "sampling": "scripted"
+}

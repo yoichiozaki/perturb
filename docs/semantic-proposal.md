@@ -44,7 +44,7 @@ var handler = new FaultHttpHandler(trial, inner)
 };
 ```
 
-The TypeScript engine runs the profile as a `perturb.dev/v3alpha1`
+The TypeScript engine runs the profile as a `perturb.dev/v3`
 definition ([package](../typescript/README.md#the-proposal-swap)); register
 `PROPOSAL_INTERVENTIONS` from `perturb-agents/fetch` in `run`:
 
@@ -127,7 +127,7 @@ v1 `malformed_arguments` and discovery offers do not enable this profile.
 
 ## As an ordinary run
 
-The same host also runs a `perturb.dev/v3alpha1` definition that names the
+The same host also runs a `perturb.dev/v3` definition that names the
 profile, so its decisions get statistics, JUnit, pools and comparisons
 ([API](guide/facts.md#a-semantic-profile-as-an-ordinary-run),
 [ADR 0028](adr/0028-semantic-profiles.md)). Parse the definition with the
@@ -144,9 +144,9 @@ decisions.
 With the locked agent test dependencies installed, run from the repository
 root in PowerShell. Use a fresh output directory. Running Python first also
 lets the .NET tests replay its records, `<case>.json` for `v2` and
-`<case>.profile.json` for `v3alpha1`. `python conformance/adapters.py`
+`<case>.profile.json` for `v3`. `python conformance/adapters.py`
 checks both directions as part of the integration gate, and has each CLI
-replay the other SDK's `v3alpha1` records.
+replay the other SDK's `v3` records.
 
 ```powershell
 $env:PERTURB_PROPOSAL_TEST_OUT = Join-Path $PWD "artifacts\proposal-review"

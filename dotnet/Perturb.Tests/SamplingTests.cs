@@ -102,8 +102,12 @@ public sealed class SamplingTests : IDisposable
 
     [Theory]
     [MemberData(nameof(Invalid))]
-    public void InvalidDefinitions(string name) =>
-        Assert.Throws<FormatException>(() => Experiment.Parse(Definition(Case("invalid", name)["changes"])));
+    public void InvalidDefinitions(string name)
+    {
+        var c = Case("invalid", name);
+        var refused = Assert.Throws<FormatException>(() => Experiment.Parse(Definition(c["changes"])));
+        if (c["error"] is { } error) Assert.Equal(error.GetValue<string>(), refused.Message);
+    }
 
     public static TheoryData<string, string> Misreads()
     {
@@ -251,7 +255,11 @@ public sealed class SamplingTests : IDisposable
     private static Task<Run> CrashingAsync(JsonObject c, string side)
     {
         var definition = Vectors["crashes"]!["definition"]!.DeepClone().AsObject();
-        foreach (var (key, value) in c["changes"]!.AsObject()) definition[key] = value?.DeepClone();
+        foreach (var (key, value) in c["changes"]!.AsObject())
+        {
+            if (value is null) definition.Remove(key);
+            else definition[key] = value.DeepClone();
+        }
         var registry = new ScenarioRegistry();
         registry.Register("probe", new Dictionary<string, OperationKind>
         {

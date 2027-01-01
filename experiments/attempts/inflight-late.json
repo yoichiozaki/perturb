@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "refunds-in-flight-late",
   "target": "inflight",
   "hypothesis": "With the first refund request held and the second refused, the first posts last and the customer is told that attempt.",
@@ -14,5 +14,6 @@
     {"kind":"max","metric":"refunds","limit":1},
     {"kind":"require","event":"replied"},
     {"kind":"committed","operation":"refund","metric":"credited"}
-  ]
+  ],
+  "sampling": "scripted"
 }

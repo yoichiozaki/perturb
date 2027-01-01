@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "failed",
   "target": "delegation",
   "hypothesis": "When the approval of a purchase request fails before the approvals agent receives it, the request is debited at most once.",

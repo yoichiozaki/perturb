@@ -3,7 +3,7 @@
  * largest record a run can produce and prints what it cost as JSON.
  *
  *   node dist/bench/large.js write DIR     run, then write the record and its report
- *   node dist/bench/large.js write-v3 DIR  the same for the densest v3alpha1 record
+ *   node dist/bench/large.js write-v3 DIR  the same for the densest v3 record
  *   node dist/bench/large.js read RECORD   read a record back
  *
  * conformance/limits.py runs it with the other SDKs' benchmarks.
@@ -61,7 +61,7 @@ async function scenario(session: Session): Promise<Record<string, number>> {
   return { ...METRICS, reads: value === "primary" || value === "v".repeat(LONG) ? 1 : 0 };
 }
 
-// Mirrors PLAN_V3 in benchmarks/large.py: v3alpha1 adds call, stop and
+// Mirrors PLAN_V3 in benchmarks/large.py: v3 adds call, stop and
 // exposure to injections, so its densest record injects on almost every event,
 // and the workload reports every custom effect as ineffective, the longest
 // exposure. Each arm also reports the most facts an arm can hold, every slot at
@@ -78,6 +78,7 @@ function densest(trials: number): Experiment {
   return Experiment.parse(
     {
       apiVersion: V3,
+      sampling: "scripted",
       name: "l".repeat(LONG),
       target: "t".repeat(LONG),
       hypothesis: "The largest record stays readable.",
@@ -136,7 +137,7 @@ async function dense(session: Session): Promise<Record<string, number>> {
   });
 }
 
-/** Run the largest (v1) or densest (v3alpha1) definition and write its record and report to directory. */
+/** Run the largest (v1) or densest (v3) definition and write its record and report to directory. */
 export async function write(directory: string, isDense: boolean, trials = 100): Promise<Record<string, number>> {
   let start = performance.now();
   const definition = isDense ? densest(trials) : plan(trials);

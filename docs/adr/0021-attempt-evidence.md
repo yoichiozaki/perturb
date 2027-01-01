@@ -7,7 +7,7 @@ Inside an operation `session.attempt` / `trial.Attempt` return the same
 number, so a simulator can store which attempt changed its state. A
 `response_loss` rule's `limit` is consumed when the write commits, not when the
 call is admitted. A `committed` check compares a metric, the attempt that the
-agent says changed state, with the record's own commits. The [contract](../../spec/contract.md#attempt-evidence-v3alpha1)
+agent says changed state, with the record's own commits. The [contract](../../spec/contract.md#attempt-evidence)
 states the rules; this record states why.
 
 ## Context

@@ -4,7 +4,7 @@ using Xunit;
 
 namespace Perturb.Tests;
 
-/// <summary>perturb.dev/v3alpha1: every injection and commit names the attempt it belongs to.</summary>
+/// <summary>perturb.dev/v3: every injection and commit names the attempt it belongs to.</summary>
 public sealed class AttemptTests
 {
     private sealed class Lambda(Func<Trial, CancellationToken, Task<IReadOnlyDictionary<string, int>>> body) : IScenario
@@ -106,8 +106,7 @@ public sealed class AttemptTests
 
             // Negative control: the same definition under v1 loses a reply past the rule's limit or writes a record its
             // own reader refuses.
-            var definition = c["definition"]!.DeepClone();
-            definition["apiVersion"] = Experiment.Version;
+            var definition = JsonNode.Parse(Contracts.Under(Experiment.Version, c["definition"]!.ToJsonString()))!;
             // v1 has no committed check; the rest of the definition still runs.
             definition["checks"] = new JsonArray([.. definition["checks"]!.AsArray()
                 .Where(k => k!["kind"]!.GetValue<string>() != "committed").Select(k => k!.DeepClone())]);
@@ -177,7 +176,6 @@ public sealed class AttemptTests
         }
         var definition = new JsonObject
         {
-            ["apiVersion"] = version,
             ["name"] = "pair",
             ["target"] = "pairs",
             ["hypothesis"] = "Both rules of a pair are verifiable.",
@@ -187,12 +185,12 @@ public sealed class AttemptTests
             ["checks"] = new JsonArray(new JsonObject { ["kind"] = "max", ["metric"] = "done", ["limit"] = 1 }),
         };
         var runner = new Runner(registry, handlers);
-        var run = await runner.RunAsync(runner.Parse(definition.ToJsonString()), "custom");
+        var run = await runner.RunAsync(runner.Parse(Contracts.Under(version, definition.ToJsonString())), "custom");
         return JsonNode.Parse(run.ToJson())!;
     }
 
     [Fact]
-    public async Task EveryOrderedFaultPairIsVerifiableInV3Alpha1()
+    public async Task EveryOrderedFaultPairIsVerifiableInV3()
     {
         var pairs = Pairs();
         var expected = pairs["capabilities"]!.AsObject()
@@ -228,7 +226,7 @@ public sealed class AttemptTests
         Assert.Equal(Experiment.V3, plan.ApiVersion);
         Assert.Equal(Experiment.V3, plan.Definition().GetProperty("apiVersion").GetString());
         Assert.Throws<ArgumentException>(() => plan.Definition(version: Experiment.Version));
-        var current = Experiment.Parse(definition.Replace(Experiment.V3, Experiment.Version));
+        var current = Experiment.Parse(Contracts.Under(Experiment.Version, definition));
         Assert.Equal(Experiment.Version, current.ApiVersion);
         Assert.Throws<ArgumentException>(() => current.Definition(version: Experiment.V3));
     }
@@ -384,10 +382,11 @@ public sealed class AttemptTests
     }
 
     [Fact]
-    public void ACommittedCheckNeedsV3Alpha1AndARegisteredWrite()
+    public void ACommittedCheckNeedsV3AndARegisteredWrite()
     {
         string definition = Experiments("inflight");
-        var error = Assert.Throws<FormatException>(() => Experiment.Parse(definition.Replace(Experiment.V3, Experiment.Version)));
+        var error = Assert.Throws<FormatException>(() =>
+            Experiment.Parse(Contracts.Under(Experiment.Version, definition)));
         Assert.Contains("committed check needs", error.Message);
         var plan = Experiment.Parse(definition);
         Assert.Equal("""{"kind":"committed","metric":"credited","operation":"refund"}""",
@@ -455,10 +454,9 @@ public sealed class AttemptTests
         async Task<Run> ExecuteAsync(string version, string checks)
         {
             var definition = Cases().Where(c => c!["valid"]!.GetValue<bool>()).Last()!["definition"]!.DeepClone();
-            definition["apiVersion"] = version;
             definition["faults"] = JsonNode.Parse("""[{"operation":"post","kind":"delay","ms":1}]""");
             definition["checks"] = JsonNode.Parse(checks);
-            return await runner.RunAsync(runner.Parse(definition.ToJsonString()), "custom");
+            return await runner.RunAsync(runner.Parse(Contracts.Under(version, definition.ToJsonString())), "custom");
         }
         var run = await ExecuteAsync(Experiment.V3, """
             [{"kind":"committed","operation":"post","metric":"zero"},
@@ -479,7 +477,7 @@ public sealed class AttemptTests
         // Negative control: v1 cannot record an unknown effect, so the host defect ends the arm.
         var old = await ExecuteAsync(Experiment.Version, """[{"kind":"max","metric":"zero","limit":0}]""");
         Assert.Equal("Infrastructure Error", old.Results[0].Outcome);
-        Assert.Contains("needs apiVersion perturb.dev/v3alpha1", old.Results[0].Error!.Message);
+        Assert.Contains("needs apiVersion perturb.dev/v3", old.Results[0].Error!.Message);
     }
 
     [Fact]
@@ -598,6 +596,7 @@ public sealed class AttemptTests
         var definition = new JsonObject
         {
             ["apiVersion"] = Experiment.V3,
+            ["sampling"] = "scripted",
             ["name"] = "exposure",
             ["target"] = "exposure",
             ["hypothesis"] = "A stale price is noticed.",
@@ -672,7 +671,6 @@ public sealed class AttemptTests
         });
         var definition = new JsonObject
         {
-            ["apiVersion"] = version,
             ["name"] = "exposure",
             ["target"] = "exposure",
             ["hypothesis"] = "A stale price is noticed.",
@@ -681,7 +679,7 @@ public sealed class AttemptTests
             ["faults"] = new JsonArray(new JsonObject { ["operation"] = "price", ["kind"] = "stale" }),
             ["checks"] = new JsonArray(new JsonObject { ["kind"] = "max", ["metric"] = "done", ["limit"] = 1 }),
         };
-        return await runner.ExploreAsync(runner.Parse(definition.ToJsonString()), "custom", depth: 1);
+        return await runner.ExploreAsync(runner.Parse(Contracts.Under(version, definition.ToJsonString())), "custom", depth: 1);
     }
 
     private static Candidate Stale(Exploration found) => Assert.Single(found.Candidates, c => c.Faults[0].Kind == "stale");
@@ -753,6 +751,7 @@ public sealed class AttemptTests
         var definition = new JsonObject
         {
             ["apiVersion"] = Experiment.V3,
+            ["sampling"] = "scripted",
             ["name"] = "zero",
             ["target"] = "zero",
             ["hypothesis"] = "A refused post credits no attempt.",

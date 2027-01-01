@@ -1,4 +1,4 @@
-"""The search boundary of a perturb.dev/v3alpha1 exploration (#38)."""
+"""The search boundary of a perturb.dev/v3 exploration (#38)."""
 
 import asyncio
 import copy
@@ -7,6 +7,7 @@ from functools import cache
 from pathlib import Path
 
 import pytest
+from contract import contract
 from perturb import Check, Experiment, Fault, Injected, exploration, explore, run
 from perturb.cli import _findings
 from perturb.model import V3
@@ -123,7 +124,7 @@ def test_a_fault_on_an_operation_tried_alone_is_never_combined():
     assert (every.boundary.alone, every.boundary.combined) == ((), 0)
 
 
-def test_only_a_v3alpha1_search_tries_registered_operations_alone():
+def test_only_a_v3_search_tries_registered_operations_alone():
     workload, ops = builtin("inflight", "fixed")
 
     def refusal(name, alone):
@@ -155,7 +156,7 @@ def test_a_v1_search_records_no_boundary():
     document = found.document()
     assert "boundary" not in document
     assert all("exposed" not in c for c in document["candidates"])
-    # The refunds are made inside a gather, which only a v3alpha1 record states.
+    # The refunds are made inside a gather, which only a v3 record states.
     events = [
         e
         for c in document["candidates"]
@@ -232,9 +233,9 @@ def _refusal(read, path: Path) -> str | None:
 
 
 def test_a_reader_takes_a_record_up_to_its_version_s_limit(tmp_path):
-    # A v1 record may take 96 MiB and a v3alpha1 record 128 MiB, whose densest
+    # A v1 record may take 96 MiB and a v3 record 128 MiB, whose densest
     # form has more values per event (#74). Each is read at its limit and
-    # refused one byte over; the v3alpha1 record is read past 96 MiB.
+    # refused one byte over; the v3 record is read past 96 MiB.
     async def scenario(session):
         return {"count": 0}
 
@@ -243,7 +244,7 @@ def test_a_reader_takes_a_record_up_to_its_version_s_limit(tmp_path):
         (
             "perturb.dev/v1",
             96 * mib,
-            "Record too large: only a perturb.dev/v3alpha1 record may exceed 96 MiB",
+            "Record too large: only a perturb.dev/v3 record may exceed 96 MiB",
         ),
         (V3, 128 * mib, "Record too large"),
     ):
@@ -253,7 +254,7 @@ def test_a_reader_takes_a_record_up_to_its_version_s_limit(tmp_path):
             "No extra writes.",
             (Fault("post", "response_loss"),),
             (Check("max", "count", 1),),
-            api_version=version,
+            **contract(version),
         )
         operations = {"post": "write"}
         result = asyncio.run(run(plan, scenario, target="demo", operations=operations))
@@ -267,7 +268,7 @@ def test_a_reader_takes_a_record_up_to_its_version_s_limit(tmp_path):
 
 
 def test_a_reader_takes_an_exploration_up_to_128_mib(tmp_path):
-    # An explore.json is v3alpha1, so it may take what a v3alpha1 record may
+    # An explore.json is v3, so it may take what a v3 record may
     # (#74).
     report_exploration(_search("full"), tmp_path)
     path = tmp_path / "explore.json"
@@ -293,7 +294,7 @@ def test_every_trial_s_varied_calls_are_read_back(tmp_path):
         (Check("max", "count", 0),),
         trials=3,
         max_calls=1,
-        api_version=V3,
+        **contract(V3),
     )
     found = asyncio.run(
         explore(plan, scenario, target="probe", operations={"tell": "call"}, budget=1)
@@ -330,7 +331,7 @@ def _lasting(looks, api_version=V3):
         (Fault("tell", "fail", limit=2),),
         (Check("max", "count", 0),),
         trials=2,
-        api_version=api_version,
+        **contract(api_version),
     )
     return asyncio.run(
         explore(
@@ -379,7 +380,8 @@ def _permits(scope, hypothesis, domains=0):
     roles = [f"r{i:02d}".ljust(64, "x") for i in range(24)]
     return Experiment.parse(
         {
-            "apiVersion": "perturb.dev/v3alpha1",
+            "apiVersion": "perturb.dev/v3",
+            "sampling": "scripted",
             "name": "permits",
             "target": "probe",
             "hypothesis": hypothesis,
@@ -442,7 +444,7 @@ def test_a_finding_past_64_kib_even_compact_is_refused(tmp_path):
     # The definition fits in 65,491 bytes; its finding adds an agent, an
     # invocation and a name suffix, and takes 65,591 even compact. Every
     # runtime derives it, and refuses it before any file is written (#62).
-    plan = _permits(2, "h" * 256, domains=8)
+    plan = _permits(2, "h" * 240, domains=8)
     compact = json.dumps(plan.definition(), separators=(",", ":"))
     assert len(compact) == 65491
     found = _tells(plan, agent="a" * 64)

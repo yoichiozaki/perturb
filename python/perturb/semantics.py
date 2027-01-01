@@ -164,7 +164,7 @@ def _decide(
 ) -> tuple[Decision, ...]:
     """A profile's SDK evaluator: the decisions of one arm, after the facts
     are checked against the events that bind them. A violation is a host
-    defect, not a decision. v2 and v3alpha1 records share it (ADR 0028)."""
+    defect, not a decision. v2 and v3 records share it (ADR 0028)."""
     spec = _profile(profile)
     previous = 0
     for fact in facts:
@@ -176,7 +176,7 @@ def _decide(
     delivery = calls[0] + int(control is not None) if calls else None
     if delivery is not None and control is not None:
         # The case's one rule acts on the first call of the operation, so its
-        # injection is the next event, and in v3alpha1 it names that call. A
+        # injection is the next event, and in v3 it names that call. A
         # custom kind's injection is recorded before the call's action runs,
         # so this holds for the proposal's swap even if the call then fails.
         hit = events[delivery - 1] if delivery <= len(events) else None
@@ -518,7 +518,7 @@ async def run_semantic(
 
 
 def _register() -> None:
-    """Make the profiles available to v3alpha1 definitions (ADR 0028)."""
+    """Make the profiles available to v3 definitions (ADR 0028)."""
     for name in ("refund.v1", "policy.v1", "authority.v1", "proposal.v1"):
         spec = _profile(name)
         _PROFILES[name] = _Registered(

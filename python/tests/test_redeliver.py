@@ -11,6 +11,7 @@ from functools import cache
 from pathlib import Path
 
 import pytest
+from contract import under
 from jsonschema import Draft202012Validator
 from perturb import Experiment, Injected, Receipt, cli, explore, phased, run
 from perturb.reporting import read_exploration, read_record
@@ -310,8 +311,8 @@ def test_same_site_vectors(case, tmp_path):
     document = _edit(copy.deepcopy(searched.document()), case["edits"])
     path = tmp_path / "explore.json"
     path.write_text(json.dumps(document), encoding="utf-8")
-    # Only a v3alpha1 exploration can be read back and verified.
-    if document["apiVersion"] == "perturb.dev/v3alpha1":
+    # Only a v3 exploration can be read back and verified.
+    if document["apiVersion"] == "perturb.dev/v3":
         try:
             found = read_exploration(path)
         except ValueError as error:
@@ -388,7 +389,7 @@ def test_a_phased_kind_keeps_its_phase_at_the_same_site():
         return asyncio.run(
             explore(
                 Experiment.parse(
-                    {**plan.definition(), "apiVersion": version},
+                    under(version, plan.definition()),
                     custom=frozenset({"rewrite"}),
                 ),
                 scenario,
@@ -398,7 +399,7 @@ def test_a_phased_kind_keeps_its_phase_at_the_same_site():
             )
         )
 
-    found = search("perturb.dev/v3alpha1")
+    found = search("perturb.dev/v3")
     assert found.boundary is not None
     assert [(c.after, c.phase) for c in found.boundary.calls if c.phase] == [
         (4, "response")

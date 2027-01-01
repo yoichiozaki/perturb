@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-ro0+cc9nmUD14u5/Y1VJWn78iPBDq3R6MoaiHX5ozGs='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-CfGwWuW89RS1xDWZUwvbFZM9iXLsMwRbRHH0lHOVyhw='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
 <title>Exploration report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -724,11 +724,11 @@ function headed(labels, title, className) {
   return table;
 }
 
-// The effects the search placed. In v3alpha1 it also places each outage the definition names from each call into its
+// The effects the search placed. In v3 it also places each outage the definition names from each call into its
 // domain, and a fail or timeout with a limit above 1 as a failure that lasts from each call of its operation (#76).
 function searched() {
   const plain = f => signals.includes(f.kind) && f.ms == null && f.value == null;
-  const timed = data.apiVersion === "perturb.dev/v3alpha1";
+  const timed = data.apiVersion === "perturb.dev/v3";
   const lasts = f => timed && ["fail", "timeout"].includes(f.kind) && f.limit > 1 && f.invocation == null;
   const placed = [`${signals.join(", ")}: every call they can affect (defer inside gathers)`];
   const declared = new Set(design.faults.filter(f => !plain(f)).map(f => f.kind));
@@ -743,7 +743,7 @@ function searched() {
   return placed;
 }
 
-// What a v3alpha1 search covered and what it left out, by reason.
+// What a v3 search covered and what it left out, by reason.
 function boundaryText(b) {
   const o = b.omitted;
   const partial = data.halt === "work" ? `Proposal budget reached after ${number.format(data.work)} proposals. `
@@ -960,7 +960,7 @@ function candidateCard(i) {
   const counts = el("p", `Treatments: ${tally(c)}.`);
   if (c.verdict === "violation") counts.append(` Observed failure rate: ${rate(c)}.`);
   card.append(counts);
-  // perturb.dev/v3alpha1: what each rule did in the treatments it reached.
+  // perturb.dev/v3: what each rule did in the treatments it reached.
   if (c.exposures) {
     const shown = c.exposures.map((x, k) => {
       const parts = [[x.applied, "applied"], [x.ineffective, "ineffective"], [x.unknown, "unknown"]]

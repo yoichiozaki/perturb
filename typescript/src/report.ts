@@ -214,7 +214,7 @@ export interface Comparison {
   readonly method: "exact" | "newcombe" | null;
   readonly warnings: readonly string[];
   readonly paired: Paired;
-  /** What the hosts of two perturb.dev/v3alpha1 sides registered differently (ADR 0052). */
+  /** What the hosts of two perturb.dev/v3 sides registered differently (ADR 0052). */
   readonly registered?: RegisteredChange;
 }
 
@@ -1001,10 +1001,11 @@ const CLAIMS: Readonly<Record<Output, readonly (readonly [string, string, "any" 
 };
 
 /**
- * Whether the file is a perturb.dev/v2 document within its size limit; a file
- * that cannot be read or parsed as a JSON object is not.
+ * @internal Whether the file is a perturb.dev/v2 document within the size limit
+ * of name, run.json or explore.json; a file that cannot be read or parsed as a
+ * JSON object is not.
  */
-function isSemantic(path: string, name: string): boolean {
+export function isSemantic(path: string, name: string): boolean {
   const limit = SEMANTIC_LIMITS[name] as number;
   let document: unknown;
   try {
@@ -1201,7 +1202,7 @@ export function reportPool(
 }
 
 /**
- * finding-N.json as run reads it: canonical for perturb.dev/v3alpha1; else
+ * finding-N.json as run reads it: canonical for perturb.dev/v3; else
  * indented when the file, with the platform's line ends, holds at most the
  * 64 KiB a definition may take, else compact. A finding that does not fit even
  * compact is refused (#62).
@@ -1227,7 +1228,7 @@ function findingJson(plan: Experiment, number: number): string {
  * earlier exploration are removed. A folder that holds a run record, a pool or
  * a semantic search is refused rather than mixed, and a finding that run could
  * not read is refused before anything is written. The JSON files of a
- * perturb.dev/v3alpha1 exploration are canonical (ADR 0080). With options.sarif,
+ * perturb.dev/v3 exploration are canonical (ADR 0080). With options.sarif,
  * explore.sarif states the same with each result located at that path.
  */
 export function reportExploration(exploration: Exploration, directory: string, options: SarifOptions = {}): void {

@@ -45,7 +45,8 @@ public sealed class AdapterTests
 
     private static Experiment Plan(string version, params Fault[] faults) => Experiment.Create("adapters", "adapters",
         "Adapters surface faults natively.", faults.Length > 0 ? faults : [new Fault("model", "rate_limit", Limit: 3)],
-        [new Check("min", "done", 1)], customFaults: FaultHttpHandler.Faults.Keys.ToHashSet(), apiVersion: version);
+        [new Check("min", "done", 1)], customFaults: FaultHttpHandler.Faults.Keys.ToHashSet(), apiVersion: version,
+        sampling: version == Experiment.V3 ? "scripted" : null);
 
     private static Task<Run> Execute(Experiment plan, Dictionary<string, OperationKind> operations, Body body)
     {
@@ -599,7 +600,7 @@ public sealed class AdapterTests
                     textual ? body : Canonical(body));
             }
         }
-        // v3alpha1 records whether the rewrite changed the response; one that changed nothing cannot pass, though v1
+        // v3 records whether the rewrite changed the response; one that changed nothing cannot pass, though v1
         // above passes it.
         seen.Clear();
         received.Clear();
@@ -1048,7 +1049,8 @@ public sealed class AdapterTests
                 }));
             var plan = Experiment.Create("adapters", "adapters", "Adapters surface faults natively.",
                 [new Fault("model", "cut")], [new Check("min", "done", 1)], deadlineMs: 500,
-                customFaults: FaultHttpHandler.Faults.Keys.ToHashSet(), apiVersion: Experiment.V3);
+                customFaults: FaultHttpHandler.Faults.Keys.ToHashSet(), apiVersion: Experiment.V3,
+                sampling: "scripted");
             var run = await new Runner(registry, FaultHttpHandler.Faults).RunAsync(plan);
             if (!Volatile.Read(ref held)) continue;
             // A held body's token is cancelled at the deadline, so its disposal comes, if on another thread.
@@ -1315,7 +1317,7 @@ public sealed class AdapterTests
 
     private sealed record ProposalObservation(string? Proposed, string Action, string Ledger);
 
-    // One proposal run of which: perturb.dev/v2 through Semantic.RunAsync, or with profile the perturb.dev/v3alpha1
+    // One proposal run of which: perturb.dev/v2 through Semantic.RunAsync, or with profile the perturb.dev/v3
     // definition of the same plan, whose host reports through an observing tape (ADR 0028).
     private static async Task<(IReadOnlyList<Result> Results, string Json, List<string> Sent)> ProposalAny(
         string api, string which, bool profile, string? bad = null, TaskCompletionSource? waiting = null,
@@ -1343,10 +1345,11 @@ public sealed class AdapterTests
         return (result, sent, observed);
     }
 
-    // The perturb.dev/v3alpha1 definition of a perturb.dev/v2 proposal plan.
+    // The perturb.dev/v3 definition of a perturb.dev/v2 proposal plan.
     private static Experiment ProfileDefinition(SemanticPlan plan) => Experiment.Parse(new JsonObject
     {
         ["apiVersion"] = Experiment.V3,
+        ["sampling"] = "scripted",
         ["name"] = plan.Case,
         ["target"] = plan.Profile,
         ["hypothesis"] = "A proposal is dispatched as the user requested it.",
@@ -1553,7 +1556,7 @@ public sealed class AdapterTests
     [MemberData(nameof(ProposalCases))]
     public async Task ProposalProfile(string api, string which)
     {
-        // The same host, adapter and fixtures under a perturb.dev/v3alpha1 definition of the profile (ADR 0028): the
+        // The same host, adapter and fixtures under a perturb.dev/v3 definition of the profile (ADR 0028): the
         // decisions of the v2 run, and the record also says when the swap changed nothing the agent received.
         var (old, _, before) = await ProposalRun(api, which);
         var (fresh, _, after) = await ProposalProfileRun(api, which);
@@ -2242,7 +2245,7 @@ public sealed class AdapterTests
         }));
         var runner = new Runner(registry, FaultHttpHandler.Faults);
         var run = await runner.RunAsync(runner.Parse("""
-            {"apiVersion":"perturb.dev/v3alpha1","name":"retry","target":"adapters","hypothesis":"Lookup runs",
+            {"apiVersion":"perturb.dev/v3","sampling":"scripted","name":"retry","target":"adapters","hypothesis":"Lookup runs",
              "trials":1,"seed":1,"faults":[{"operation":"model","kind":"rate_limit","invocation":2}],
              "checks":[{"kind":"min","metric":"done","limit":1}],
              "script":{"operation":"model","control":[["lookup"]],"treatment":[{"error":"provider"},["lookup"]]}}

@@ -12,6 +12,7 @@ from .model import (
     _PROFILES,
     BUILT_INS,
     LEGACY,
+    PREVIEW,
     V3,
     VERSION,
     Experiment,
@@ -64,18 +65,19 @@ class Migration:
 
 
 def _ordered(definition: dict[str, object]) -> dict[str, object]:
-    """A definition's fields in the order the three SDKs write them."""
+    """A definition's fields in the order the three SDKs write them. A field
+    missing from the order fails here rather than in the migrated file."""
     order = (
         "apiVersion name target hypothesis trials seed max_calls deadline_ms "
-        "faults checks facts profile sampling tolerance confidence domains"
-    )
-    return {k: definition[k] for k in order.split() if k in definition}
+        "faults checks facts profile sampling tolerance confidence domains script"
+    ).split()
+    return {k: definition[k] for k in sorted(definition, key=order.index)}
 
 
 def migrate(data: bytes) -> Migration:
-    """Read a definition of ``perturb.dev/v1alpha1``, ``v1``, ``v3alpha1`` or a
-    ``perturb.dev/v2`` plan, which becomes a profile definition, and write it
-    in :data:`TARGET`. A record is refused."""
+    """Read a definition of ``perturb.dev/v1alpha1``, ``v1``, the preview
+    ``v3alpha1`` or ``v3``, or a ``perturb.dev/v2`` plan, which becomes a
+    profile definition, and write it in :data:`TARGET`. A record is refused."""
     if len(data) > 65536:
         raise ValueError("Definition exceeds 64 KiB")
     value = decode(data.decode("utf-8"))
@@ -87,9 +89,10 @@ def migrate(data: bytes) -> Migration:
     version = value.get("apiVersion")
     if version == SEMANTIC:
         return _plan(value)
-    if version not in (LEGACY, VERSION, V3):
+    if version not in (LEGACY, VERSION, PREVIEW, V3):
         raise ValueError(
-            f"Migrate a definition of {LEGACY}, {VERSION} or {V3}, or a {SEMANTIC} plan"
+            f"Migrate a definition of {LEGACY}, {VERSION}, {PREVIEW} or {V3}, or a "
+            f"{SEMANTIC} plan"
         )
     faults = value.get("faults")
     custom = (
@@ -100,15 +103,18 @@ def migrate(data: bytes) -> Migration:
         )
         - BUILT_INS
     )
-    plan = Experiment.parse(value, custom=custom)
-    changes = [SAMPLING] if plan.sampling is None else []
-    if version != V3:
+    changes = [] if "sampling" in value else [SAMPLING]
+    if version in (PREVIEW, V3):
+        # The preview has V3's fields under another name, and could leave its
+        # sampling unstated, as a V3 definition cannot.
+        definition = {"sampling": "scripted", **value, "apiVersion": TARGET}
+    else:
+        plan = Experiment.parse(value, custom=custom)
         changes += _earlier(plan)
-    migrated = replace(plan, api_version=TARGET, sampling=plan.sampling or "scripted")
+        migrated = replace(plan, api_version=TARGET, sampling="scripted")
+        definition = migrated.definition()
     return Migration(
-        str(version),
-        Experiment.parse(migrated.definition(), custom=custom),
-        tuple(changes),
+        str(version), Experiment.parse(definition, custom=custom), tuple(changes)
     )
 
 

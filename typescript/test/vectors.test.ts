@@ -1,5 +1,5 @@
 /**
- * The shared engine vectors: v3alpha1 attempt evidence, every ordered fault
+ * The shared engine vectors: v3 attempt evidence, every ordered fault
  * pair, commit binding in v1, and the records earlier releases wrote.
  */
 
@@ -16,13 +16,18 @@ import {
   V3,
   VERSION,
   readDocument,
+  readExploration,
   readRecord,
   run,
   type Capability,
+  type Exploration,
   type Intervention,
+  type Run,
   type Session,
 } from "../src/index.js";
-import { ROOT, accepted } from "./support.js";
+import { canonicalJson } from "../src/model.js";
+import { readExplorationDocument } from "../src/reader.js";
+import { ROOT, accepted, under } from "./support.js";
 
 type Json = { [key: string]: unknown };
 
@@ -99,7 +104,7 @@ async function execute(
   return plain(result.document());
 }
 
-describe("v3alpha1 attempt evidence (attempts.json)", () => {
+describe("v3 attempt evidence (attempts.json)", () => {
   const cases = (load("conformance", "attempts.json")["cases"] as Json[]);
   for (const c of cases.filter((c) => c["valid"])) {
     test(`the runtime writes the shared record: ${c["name"]}`, async () => {
@@ -116,7 +121,7 @@ describe("v3alpha1 attempt evidence (attempts.json)", () => {
       // rule's limit or writes a record its own reader refuses.
       const checks = (definition["checks"] as Json[]).filter((k) => k["kind"] !== "committed");
       const old = await execute(
-        { ...definition, apiVersion: VERSION, checks },
+        under(VERSION, { ...definition, checks }),
         c["commits"] as number[],
         c["handler"] as string | null,
         unknown,
@@ -241,8 +246,7 @@ describe("every ordered fault pair (fault-pairs.json)", () => {
       return { done: 1 };
     };
     const plan = Experiment.parse(
-      {
-        apiVersion: version,
+      under(version, {
         name: "pair",
         target: "pairs",
         hypothesis: "Both rules of a pair are verifiable.",
@@ -253,7 +257,7 @@ describe("every ordered fault pair (fault-pairs.json)", () => {
           { operation: "op", ...faults[second] },
         ],
         checks: [{ kind: "max", metric: "done", limit: 1 }],
-      },
+      }),
       { custom: new Set(Object.keys(handlers)) },
     );
     const interventions = new Map<string, Intervention>(
@@ -370,6 +374,61 @@ describe("records earlier releases wrote stay readable", () => {
       assert.deepStrictEqual(plain(readDocument(plain(record.document())).document()), plain(record.document()));
     });
   }
+  // The kinds that the delivery target and the distilled agent's host register.
+  const custom = new Set(["lost_key", "rate_limit"]);
+  // Each v3 file is named <runtime>-<definition>-<variant>.json; a record keeps
+  // its design without the hypothesis.
+  const frozen = (path: string, evidence: Run | Exploration) => {
+    const parts = (path.split(/[\\/]/).pop() as string).replace(/\.json$/, "").split("-");
+    assert.deepStrictEqual([evidence.manifest["perturb.sdk"], evidence.variant], [parts[0], parts.at(-1)]);
+    const definition = Experiment.load(
+      join(ROOT, "conformance", "corpus", "v3", "definitions", `${parts.slice(1, -1).join("-")}.json`),
+      { custom },
+    );
+    assert.equal(definition.apiVersion, V3);
+    assert.deepStrictEqual(evidence.design.definition(), definition.withHypothesis("redacted").definition());
+  };
+  for (const path of files("conformance", "corpus", "v3", "records")) {
+    test(`v3 ${path.split(/[\\/]/).pop()} keeps its bytes`, () => {
+      const record = readRecord(path);
+      frozen(path, record);
+      assert.equal(canonicalJson(record.document()), readFileSync(path, "utf8"));
+    });
+  }
+  for (const path of files("conformance", "corpus", "v3", "searches")) {
+    test(`v3 search ${path.split(/[\\/]/).pop()} keeps its bytes`, () => {
+      const found = readExploration(path);
+      frozen(path, found);
+      assert.equal(canonicalJson(found.document()), readFileSync(path, "utf8"));
+    });
+  }
+  test("no reader takes evidence of the preview of v3", () => {
+    // What Perturb 1.20 wrote: the version under its preview name, and a design
+    // that need not state its sampling (ADR 0092).
+    const preview = (kind: string): Json => {
+      const [path] = files("conformance", "corpus", "v3", kind);
+      const document = JSON.parse(readFileSync(path as string, "utf8")) as Json;
+      const { sampling: _, ...design } = document["design"] as Json;
+      return { ...document, apiVersion: "perturb.dev/v3alpha1", design: { ...design, apiVersion: "perturb.dev/v3alpha1" } };
+    };
+    const refusal = {
+      message:
+        "perturb.dev/v3alpha1 evidence was a preview, and Perturb 1.20 was the last version to read it: run its " +
+        "definition again after perturb migrate",
+    };
+    assert.throws(() => readDocument(preview("records")), refusal);
+    assert.throws(() => readExplorationDocument(preview("searches")), refusal);
+  });
+  test("the v3 corpus is whole and its definitions keep their design", () => {
+    // 15 definitions in two variants and 6 searches of them, by three runtimes.
+    const counts = ["definitions", "records", "searches"].map((kind) => files("conformance", "corpus", "v3", kind).length);
+    assert.deepStrictEqual(counts, [18, 90, 36]);
+    for (const path of files("conformance", "corpus", "v3", "definitions")) {
+      const plan = Experiment.load(path, { custom });
+      assert.equal(plan.definition()["apiVersion"], V3);
+      assert.deepStrictEqual(Experiment.parse(plan.definition(), { custom }).definition(), plan.definition());
+    }
+  });
   test("first-release definitions parse to the same design", () => {
     const paths = files("conformance", "corpus", "v1", "definitions");
     assert.equal(paths.length, 8);

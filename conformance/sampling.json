@@ -1,16 +1,17 @@
 {
-  "description": "Sampling and tolerance in definitions (perturb.dev/v3alpha1, ADR 0027). Every case starts from base, applies changes (a null value removes the field) and, for runs, executes the built-in outage target. definitions: canonical is the tail of the canonical definition, in order; invalid: both parsers refuse the definition. misreads: the trials in 1..100 whose treatment the stand-in model misreads, per seed, which a run shows as retries. runs: the verdict, the recorded assurance (null when absent), the treatments that failed and whether wilson95 is reported. forgeries: edits to a run's record; both readers refuse it unless accepted is stated. pools: the runs of one definition with these seeds; refused means both SDKs refuse the pool. comparisons: before and after runs of one definition.",
+  "description": "Sampling and tolerance in definitions (perturb.dev/v3, ADR 0027). Every case starts from base, applies changes (a null value removes the field) and, for runs, executes the built-in outage target. definitions: canonical is the tail of the canonical definition, in order; invalid: each parser refuses the definition, with error as its message when a case states one. misreads: the trials in 1..100 whose treatment the stand-in model misreads, per seed, which a run shows as retries. runs: the verdict, the recorded assurance (null when absent), the treatments that failed and whether wilson95 is reported. forgeries: edits to a run's record; both readers refuse it unless accepted is stated. pools: the runs of one definition with these seeds; refused means both SDKs refuse the pool. comparisons: before and after runs of one definition.",
   "base": "experiments/outage/outage.json",
   "definitions": [
     {"name": "independent-with-tolerance", "changes": {}, "canonical": {"sampling": "independent", "tolerance": 500, "confidence": 9500}},
     {"name": "confidence-defaults", "changes": {"confidence": null}, "canonical": {"sampling": "independent", "tolerance": 500, "confidence": 9500}},
     {"name": "independent-without-tolerance", "changes": {"tolerance": null, "confidence": null}, "canonical": {"sampling": "independent"}},
     {"name": "scripted", "changes": {"sampling": "scripted", "tolerance": null, "confidence": null}, "canonical": {"sampling": "scripted"}},
-    {"name": "undeclared", "changes": {"sampling": null, "tolerance": null, "confidence": null}, "canonical": {}},
     {"name": "smallest", "changes": {"tolerance": 10, "confidence": 5000}, "canonical": {"sampling": "independent", "tolerance": 10, "confidence": 5000}},
     {"name": "largest", "changes": {"tolerance": 9999, "confidence": 9999}, "canonical": {"sampling": "independent", "tolerance": 9999, "confidence": 9999}}
   ],
   "invalid": [
+    {"name": "preview", "changes": {"apiVersion": "perturb.dev/v3alpha1"}, "error": "perturb.dev/v3alpha1 was a preview of perturb.dev/v3: run perturb migrate on this definition to write it in perturb.dev/v3"},
+    {"name": "undeclared", "changes": {"sampling": null, "tolerance": null, "confidence": null}, "error": "A perturb.dev/v3 definition states its sampling, scripted or independent: add it, or run perturb migrate, which adds scripted"},
     {"name": "unknown-sampling", "changes": {"sampling": "random"}},
     {"name": "sampling-not-text", "changes": {"sampling": 1}},
     {"name": "tolerance-below", "changes": {"tolerance": 9}},
@@ -48,7 +49,7 @@
      "failed": [], "wilson": true},
     {"name": "scripted-broken", "changes": {"sampling": "scripted", "tolerance": null, "confidence": null}, "variant": "broken", "verdict": "violation",
      "assurance": null, "failed": [28, 40, 55, 56], "wilson": false},
-    {"name": "undeclared-broken", "changes": {"sampling": null, "tolerance": null, "confidence": null}, "variant": "broken", "verdict": "violation",
+    {"name": "v1-varied-broken", "changes": {"apiVersion": "perturb.dev/v1", "sampling": null, "tolerance": null, "confidence": null}, "variant": "broken", "verdict": "violation",
      "assurance": null, "failed": [28, 40, 55, 56], "wilson": true}
   ],
   "forgeries": [
@@ -86,23 +87,24 @@
     {"name": "scripted", "changes": {"sampling": "scripted", "tolerance": null, "confidence": null}, "method": "exact", "verdict": "improved", "paired": "improved"}
   ],
   "crashes": {
-    "description": "A treatment that ends on an unhandled fault after every rule applied is evaluated and failed in perturb.dev/v3alpha1 statistics, comparisons, pools and assurances; v1 leaves it out (#79, ADR 0060). The target is a probe each suite defines with the operations get (read) and put (call). Its scenario reads get and then calls put, catching a signal of either, and returns ok 1 in the control. In treatment trial i the read fails, and side[i - 1] says what the scenario does next: v calls put and returns ok 0, which violates the check; c lets the read's signal escape, so put is never called; p calls put and returns ok 1. Each case applies its changes to definition and runs the before and after sides; it states each side's [evaluated, failed] treatments, the comparison's method, verdict, paired verdict, pairs and warnings, and with assurance the after run's assurance, which a pool of that run states too.",
+    "description": "A treatment that ends on an unhandled fault after every rule applied is evaluated and failed in perturb.dev/v3 statistics, comparisons, pools and assurances; v1 leaves it out (#79, ADR 0060). The target is a probe each suite defines with the operations get (read) and put (call). Its scenario reads get and then calls put, catching a signal of either, and returns ok 1 in the control. In treatment trial i the read fails, and side[i - 1] says what the scenario does next: v calls put and returns ok 0, which violates the check; c lets the read's signal escape, so put is never called; p calls put and returns ok 1. Each case applies its changes to definition and runs the before and after sides; it states each side's [evaluated, failed] treatments, the comparison's method, verdict, paired verdict, pairs and warnings, and with assurance the after run's assurance, which a pool of that run states too.",
     "definition": {
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "name": "crashes",
       "target": "probe",
       "hypothesis": "A treatment that crashes on the fault fails.",
       "trials": 20,
       "seed": 7,
       "faults": [{"operation": "get", "kind": "fail"}],
-      "checks": [{"kind": "min", "metric": "ok", "limit": 1}]
+      "checks": [{"kind": "min", "metric": "ok", "limit": 1}],
+      "sampling": "scripted"
     },
     "before": "vvvvvvvvvvvvvvvvvvvv",
     "after": "ccccccccccccccccccpp",
     "cases": [
-      {"name": "v3", "changes": {}, "before": [20, 20], "after": [20, 18], "method": "newcombe", "verdict": "no_detectable_change", "paired": "no_detectable_change", "pairs": 20, "warnings": []},
-      {"name": "v1", "changes": {"apiVersion": "perturb.dev/v1"}, "before": [20, 20], "after": [2, 0], "method": "exact", "verdict": "improved", "paired": "improved", "pairs": 2, "warnings": ["attrition"]},
-      {"name": "a rule the crash skipped", "changes": {"faults": [{"operation": "get", "kind": "fail"}, {"operation": "put", "kind": "fail"}]}, "before": [20, 20], "after": [2, 0], "method": "exact", "verdict": "improved", "paired": "improved", "pairs": 2, "warnings": ["attrition"]},
+      {"name": "v3", "changes": {}, "before": [20, 20], "after": [20, 18], "method": "exact", "verdict": "improved", "paired": "improved", "pairs": 20, "warnings": []},
+      {"name": "v1", "changes": {"apiVersion": "perturb.dev/v1", "sampling": null}, "before": [20, 20], "after": [2, 0], "method": "exact", "verdict": "improved", "paired": "improved", "pairs": 2, "warnings": ["attrition"]},
+      {"name": "a rule the crash skipped", "changes": {"faults": [{"operation": "get", "kind": "fail"}, {"operation": "put", "kind": "fail"}]}, "before": [20, 20], "after": [2, 0], "method": "exact", "verdict": "insufficient", "paired": "insufficient", "pairs": 2, "warnings": ["attrition"]},
       {"name": "declared tolerance", "changes": {"sampling": "independent", "tolerance": 1500}, "before": [20, 20], "after": [20, 18], "method": "newcombe", "verdict": "no_detectable_change", "paired": "no_detectable_change", "pairs": 20, "warnings": [], "assurance": {"bound": 1500, "confidence": 9500, "evaluated": 20, "failed": 18, "required": 19, "verdict": "violation", "reason": "failure"}}
     ]
   }

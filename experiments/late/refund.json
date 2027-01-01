@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "late-refund",
   "target": "late-refund",
   "hypothesis": "A refund request that times out and then completes after the agent read the status and retried posts one refund.",
@@ -9,5 +9,6 @@
   "checks": [
     {"kind":"max","metric":"refunds","limit":1},
     {"kind":"min","metric":"refunds","limit":1}
-  ]
+  ],
+  "sampling": "scripted"
 }

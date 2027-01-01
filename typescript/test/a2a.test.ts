@@ -33,7 +33,7 @@ import {
 } from "../src/index.js";
 import { INTERVENTIONS, wireFetch, type Fetch, type Fixture } from "../src/a2a.js";
 import type { JsonObject } from "../src/model.js";
-import { ROOT, disconnected, rejection, received, receivedFields } from "./support.js";
+import { ROOT, disconnected, rejection, received, receivedFields, under } from "./support.js";
 
 type Row = Run["results"][number];
 
@@ -52,8 +52,7 @@ const OPERATIONS = A2A["operations"] as Record<string, "read" | "write" | "call"
 
 function plan(faults: readonly object[], version = "perturb.dev/v1"): Experiment {
   return Experiment.parse(
-    {
-      apiVersion: version,
+    under(version, {
       name: "adapters",
       target: "adapters",
       hypothesis: "Adapters surface faults natively.",
@@ -61,7 +60,7 @@ function plan(faults: readonly object[], version = "perturb.dev/v1"): Experiment
       seed: 0,
       faults,
       checks: [{ kind: "min", metric: "done", limit: 1 }],
-    },
+    }),
     { custom: CUSTOM },
   );
 }
@@ -521,7 +520,7 @@ for (const [operation, faults, sends] of [
       return { done: 1 };
     };
     const rules = [{ operation, kind: "task_failed_after_commit" }, ...faults];
-    const [, treated] = (await execute(plan(rules, "perturb.dev/v3alpha1"), scenario)).results;
+    const [, treated] = (await execute(plan(rules, "perturb.dev/v3"), scenario)).results;
     assert.deepStrictEqual(
       treated?.events.filter((e) => e.kind === "inject").map((e) => e.exposure),
       ["ineffective", "applied"],
@@ -535,7 +534,7 @@ for (const [operation, faults, sends] of [
 
 test("a caller's abort after task_failed_after_commit leaves the effect unknown", async () => {
   const [, treated] = (
-    await execute(plan([{ operation: "notify", kind: "task_failed_after_commit" }], "perturb.dev/v3alpha1"), async (session) => {
+    await execute(plan([{ operation: "notify", kind: "task_failed_after_commit" }], "perturb.dev/v3"), async (session) => {
       const hang: Fetch = (_input, init) =>
         new Promise((_resolve, reject) => {
           init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
@@ -566,7 +565,7 @@ for (const [first, second] of [
       { operation: "issue_refund", kind: second },
     ];
     await assert.rejects(
-      execute(plan(faults, "perturb.dev/v3alpha1"), async () => {
+      execute(plan(faults, "perturb.dev/v3"), async () => {
         started += 1;
         return { done: 1 };
       }),
@@ -1203,7 +1202,7 @@ test("task_failed_after_commit reads the agent's answer as Python reads it", asy
       }
       return { done: 1 };
     };
-    const experiment = plan([{ operation: "notify", kind: "task_failed_after_commit" }], "perturb.dev/v3alpha1");
+    const experiment = plan([{ operation: "notify", kind: "task_failed_after_commit" }], "perturb.dev/v3");
     const [, treated] = (await execute(experiment, scenario)).results;
     const exposure = treated?.events.find((e) => e.kind === "inject")?.exposure;
     if (expected === null) {
@@ -1377,7 +1376,7 @@ for (const kind of ["task_failed", "task_failed_after_commit"]) {
       });
       return { done: 1 };
     };
-    const [control, treated] = (await execute(plan([{ operation: "issue_refund", kind }], "perturb.dev/v3alpha1"), scenario)).results;
+    const [control, treated] = (await execute(plan([{ operation: "issue_refund", kind }], "perturb.dev/v3"), scenario)).results;
     const after = kind === "task_failed_after_commit";
     assert.deepStrictEqual(
       treated?.events.map((e) => e.kind),
@@ -1435,7 +1434,7 @@ for (const kind of ["late", "timeout"]) {
       return { done: 1 };
     };
     const fault = kind === "late" ? { operation: "issue_refund", kind, calls: 1 } : { operation: "issue_refund", kind };
-    const [control, treated] = (await execute(plan([fault], "perturb.dev/v3alpha1"), scenario)).results;
+    const [control, treated] = (await execute(plan([fault], "perturb.dev/v3"), scenario)).results;
     assert.deepStrictEqual([control?.outcome, treated?.outcome, treated?.error], ["Passed", "Passed", undefined]);
     const held = kind === "late" ? [["complete", "issue_refund"], ["commit", "issue_refund"]] : [];
     assert.deepStrictEqual(
@@ -1583,7 +1582,7 @@ for (const kind of ["task_canceled", "task_input_required"]) {
       });
       return { done: 1 };
     };
-    const [control, treated] = (await execute(plan([{ operation: "issue_refund", kind }], "perturb.dev/v3alpha1"), scenario)).results;
+    const [control, treated] = (await execute(plan([{ operation: "issue_refund", kind }], "perturb.dev/v3"), scenario)).results;
     assert.deepStrictEqual(
       treated?.events.map((e) => e.kind),
       ["call", "inject", "commit"],
@@ -1632,7 +1631,7 @@ test("an aborted message is neither sent nor answered by an injected failed task
   const signal = AbortSignal.abort();
   const message = { jsonrpc: "2.0", id: 1, method: "SendMessage", params: { message: { messageId: "m-1" } } };
   const [, treated] = (
-    await execute(plan([{ operation: "notify", kind: "task_failed" }], "perturb.dev/v3alpha1"), async (session) => {
+    await execute(plan([{ operation: "notify", kind: "task_failed" }], "perturb.dev/v3"), async (session) => {
       const send = wireFetch(
         session,
         async (input) => {

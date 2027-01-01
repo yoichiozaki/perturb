@@ -13,7 +13,7 @@ class Tape:
     """Where a host reports the projections of one arm.
 
     ``Tape(session)`` reports each fact to the arm's row, as
-    ``session.observe`` does, for a perturb.dev/v3alpha1 definition that names
+    ``session.observe`` does, for a perturb.dev/v3 definition that names
     a profile (ADR 0028): the profile's evaluator decides its attested checks
     over them. ``run_semantic`` hands a perturb.dev/v2 scenario a tape of its
     own. An adapter that takes a tape, such as ``ProposalSwap``, serves both."""

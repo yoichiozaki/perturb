@@ -45,7 +45,7 @@ internal static class Large
             Pending.Value!.Add((context.Attempt, context.Rule));
             return ValueTask.FromResult(FaultEffect.Continue);
         })));
-        // Mirrors PLAN_V3 in benchmarks/large.py: v3alpha1 adds call, stop and exposure to injections, so its densest
+        // Mirrors PLAN_V3 in benchmarks/large.py: v3 adds call, stop and exposure to injections, so its densest
         // record injects on almost every event, and the workload reports every custom effect as ineffective, the
         // longest exposure. Each arm also reports the most facts an arm can hold, every slot at its maximum, and 31
         // fact checks decide over them. It declares a domain, so every event records the arm's virtual time, and the
@@ -53,6 +53,7 @@ internal static class Large
         var plan = runner.Parse(dense ? JsonSerializer.Serialize(new Dictionary<string, object>
         {
             ["apiVersion"] = Experiment.V3,
+            ["sampling"] = "scripted",
             ["name"] = new string('l', Long),
             ["target"] = new string('t', Long),
             ["hypothesis"] = "The largest record stays readable.",

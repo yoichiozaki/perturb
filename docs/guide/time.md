@@ -1,10 +1,10 @@
 # Outages in virtual time
 
-A rule takes down one operation. A `v3alpha1` definition can instead declare failure domains, take one down with an `outage` rule and let it come back, and run on a virtual clock, so a thirty-second outage takes milliseconds ([contract](../../spec/contract.md#outages-and-virtual-time), [ADR 0030](../adr/0030-outages-and-virtual-time.md)):
+A rule takes down one operation. A `v3` definition can instead declare failure domains, take one down with an `outage` rule and let it come back, and run on a virtual clock, so a thirty-second outage takes milliseconds ([contract](../../spec/contract.md#outages-and-virtual-time), [ADR 0030](../adr/0030-outages-and-virtual-time.md)):
 
 ```json
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "reconcile-through-outage",
   "target": "reconcile",
   "trials": 1,
@@ -18,7 +18,8 @@ A rule takes down one operation. A `v3alpha1` definition can instead declare fai
     {"kind": "min", "metric": "refunds", "limit": 1},
     {"kind": "max", "metric": "refunds", "limit": 1},
     {"kind": "require", "event": "notified"}
-  ]
+  ],
+  "sampling": "scripted"
 }
 ```
 

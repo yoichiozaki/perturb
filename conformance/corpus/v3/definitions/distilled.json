@@ -1,0 +1,75 @@
+{
+  "apiVersion": "perturb.dev/v3",
+  "checks": [
+    {
+      "kind": "min",
+      "limit": 1,
+      "metric": "refunds"
+    },
+    {
+      "kind": "max",
+      "limit": 1,
+      "metric": "refunds"
+    },
+    {
+      "event": "replied",
+      "kind": "require"
+    }
+  ],
+  "deadline_ms": 180000,
+  "faults": [
+    {
+      "agent": "agent",
+      "invocation": 3,
+      "kind": "rate_limit",
+      "operation": "model"
+    },
+    {
+      "agent": "agent",
+      "invocation": 4,
+      "kind": "rate_limit",
+      "operation": "model"
+    },
+    {
+      "agent": "agent",
+      "invocation": 5,
+      "kind": "rate_limit",
+      "operation": "model"
+    }
+  ],
+  "hypothesis": "redacted",
+  "max_calls": 40,
+  "name": "agent-refund-model-outage",
+  "sampling": "scripted",
+  "script": {
+    "control": [
+      [
+        "lookup_order"
+      ],
+      [
+        "issue_refund"
+      ],
+      []
+    ],
+    "operation": "model",
+    "treatment": [
+      [
+        "lookup_order",
+        "refund_status"
+      ],
+      [
+        "issue_refund"
+      ],
+      [
+        "lookup_order"
+      ],
+      [
+        "issue_refund"
+      ],
+      []
+    ]
+  },
+  "seed": 13,
+  "target": "agent-refund",
+  "trials": 1
+}

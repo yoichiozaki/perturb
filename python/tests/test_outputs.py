@@ -153,7 +153,7 @@ def test_every_output_follows_its_schema(tmp_path):
         "insufficient",
     }
     assert any("registered" in c for c in changes)
-    # The files as the writers put them, v1 and v3alpha1 alike.
+    # The files as the writers put them, v1 and v3 alike.
     for name in ("broken", "v1-broken"):
         report(_run(name), tmp_path / name)
         _valid("stats", json.loads((tmp_path / name / "stats.json").read_bytes()))

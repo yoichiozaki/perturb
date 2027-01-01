@@ -1113,7 +1113,7 @@ public sealed class HarnessTests
         }
     }
 
-    private static async Task<(string Path, JsonObject Document)> LostReplyAsync(string folder)
+    internal static async Task<(string Path, JsonObject Document)> LostReplyAsync(string folder)
     {
         var found = await Build().ExploreAsync("Charge order o-1");
         found.Write(folder);
@@ -1122,7 +1122,7 @@ public sealed class HarnessTests
         return (path, JsonNode.Parse(File.ReadAllBytes(path))!.AsObject());
     }
 
-    private static string Saved(string folder, JsonObject document, string name = "drifted.json")
+    internal static string Saved(string folder, JsonObject document, string name = "drifted.json")
     {
         string path = Path.Combine(folder, name);
         File.WriteAllText(path, document.ToJsonString());
@@ -1239,6 +1239,7 @@ public sealed class HarnessTests
         {
             var (_, document) = await LostReplyAsync(folder);
             document["apiVersion"] = "perturb.dev/v1";
+            document.AsObject().Remove("sampling");
             document["checks"]![1] = new JsonObject { ["kind"] = "evaluator", ["name"] = "goal.the-order-is-charged" };
             string path = Saved(folder, document, "v1.json");
             var refused = await Assert.ThrowsAsync<ArgumentException>(() =>
@@ -1354,7 +1355,7 @@ public sealed class HarnessTests
             new HarnessOptions<Shop> { Name = "shop", Reads = ["lookup"], Commits = Probe });
         harness.Invariant(Charged, env => env.Charges.Count, atMost: 1);
         var definition = Experiment.Parse("""
-            {"apiVersion": "perturb.dev/v3alpha1", "name": "shop", "target": "shop",
+            {"apiVersion": "perturb.dev/v3", "sampling": "scripted", "name": "shop", "target": "shop",
              "hypothesis": "A charge held behind a lookup keeps its reply", "trials": 1, "seed": 0,
              "faults": [{"kind": "defer", "operation": "charge", "invocation": 1},
                         {"kind": "response_loss", "operation": "charge", "invocation": 1}],

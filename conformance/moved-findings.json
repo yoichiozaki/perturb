@@ -1,7 +1,7 @@
 {
   "description": "CLI conformance vectors for moved findings. The harness generates verified on-disk searches with deterministic local Python SDK hosts; CLI readers validate and replay their evidence, never the hosts.",
   "definition": {
-    "apiVersion": "perturb.dev/v3alpha1",
+    "apiVersion": "perturb.dev/v3",
     "name": "moved-refund",
     "target": "moved-refund",
     "hypothesis": "A retry after a lost response is reconciled without hiding a new failure.",
@@ -11,7 +11,8 @@
     "checks": [
       {"kind": "max", "metric": "refunds", "limit": 3},
       {"kind": "max", "metric": "retries", "limit": 0}
-    ]
+    ],
+    "sampling": "scripted"
   },
   "operations": {"lookup": "read", "refund": "write"},
   "searches": {
@@ -124,7 +125,7 @@
   ],
   "multi_fault": {
     "definition": {
-      "apiVersion": "perturb.dev/v3alpha1",
+      "apiVersion": "perturb.dev/v3",
       "name": "moved-refund-notice",
       "target": "moved-refund-notice",
       "hypothesis": "A lost refund response followed by a failed notice is made safe.",
@@ -137,7 +138,8 @@
       "checks": [
         {"kind": "max", "metric": "refunds", "limit": 3},
         {"kind": "max", "metric": "unsafe", "limit": 0}
-      ]
+      ],
+      "sampling": "scripted"
     },
     "operations": {"lookup": "read", "notify": "call", "refund": "write"},
     "searches": {

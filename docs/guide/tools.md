@@ -55,7 +55,7 @@ must not rely on resources bound to the caller's thread.
 
 Calls with invalid arguments are observed even when a fixture is configured: a fail or timeout can be injected, and an invalid call reaching a replacement invokes the tool to raise its own error instead of calling the fixture.
 
-A fixture whose answer would equal the tool's real one, such as a stale status that has not changed yet, raises `perturb.Unchanged()`. In a `perturb.dev/v3alpha1` arm the tool then runs and the `replace` is recorded as ineffective, so the treatment is Not Exercised rather than passed; in `v1` the arm ends as Infrastructure Error ([ADR 0073](../adr/0073-a-replacement-that-changed-nothing.md)). The MCP and A2A wire adapters treat their fixtures the same way and then send the request.
+A fixture whose answer would equal the tool's real one, such as a stale status that has not changed yet, raises `perturb.Unchanged()`. In a `perturb.dev/v3` arm the tool then runs and the `replace` is recorded as ineffective, so the treatment is Not Exercised rather than passed; in `v1` the arm ends as Infrastructure Error ([ADR 0073](../adr/0073-a-replacement-that-changed-nothing.md)). The MCP and A2A wire adapters treat their fixtures the same way and then send the request.
 
 [`integrations/agents/refund_agent.py`](../../integrations/agents/refund_agent.py) is a complete host that uses both adapters with a scripted or live Azure OpenAI model.
 

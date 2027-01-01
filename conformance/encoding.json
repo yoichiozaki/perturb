@@ -1,29 +1,29 @@
 {
-  "description": "Canonical perturb.dev/v3alpha1 JSON bytes, ADR 0080. Expected is the exact ASCII text, without a BOM, whitespace or trailing newline. Values intentionally have reordered properties; arrays retain their order.",
+  "description": "Canonical perturb.dev/v3 JSON bytes, ADR 0080. Expected is the exact ASCII text, without a BOM, whitespace or trailing newline. Values intentionally have reordered properties; arrays retain their order.",
   "cases": [
     {
       "name": "version-label-in-data-maps",
       "value": {
-        "manifest": {"apiVersion": "perturb.dev/v3alpha1", "Alpha": "first"},
+        "manifest": {"apiVersion": "perturb.dev/v3", "Alpha": "first"},
         "registered": {"kinds": {"apiVersion": "admit", "Alpha": "response"}, "operations": {"apiVersion": "read", "Alpha": "write"}},
         "results": [{"events": [], "metrics": {"apiVersion": 1, "Alpha": 2}, "issues": [], "outcome": "Passed", "arm": "control", "trial": 1}],
-        "apiVersion": "perturb.dev/v3alpha1"
+        "apiVersion": "perturb.dev/v3"
       },
-      "expected": "{\"apiVersion\":\"perturb.dev/v3alpha1\",\"results\":[{\"trial\":1,\"arm\":\"control\",\"outcome\":\"Passed\",\"issues\":[],\"metrics\":{\"Alpha\":2,\"apiVersion\":1},\"events\":[]}],\"registered\":{\"operations\":{\"Alpha\":\"write\",\"apiVersion\":\"read\"},\"kinds\":{\"Alpha\":\"response\",\"apiVersion\":\"admit\"}},\"manifest\":{\"Alpha\":\"first\",\"apiVersion\":\"perturb.dev/v3alpha1\"}}"
+      "expected": "{\"apiVersion\":\"perturb.dev/v3\",\"results\":[{\"trial\":1,\"arm\":\"control\",\"outcome\":\"Passed\",\"issues\":[],\"metrics\":{\"Alpha\":2,\"apiVersion\":1},\"events\":[]}],\"registered\":{\"operations\":{\"Alpha\":\"write\",\"apiVersion\":\"read\"},\"kinds\":{\"Alpha\":\"response\",\"apiVersion\":\"admit\"}},\"manifest\":{\"Alpha\":\"first\",\"apiVersion\":\"perturb.dev/v3\"}}"
     },
     {
       "name": "record-and-definition-order",
       "value": {
         "manifest": {"z": "last", "a": "quote \" } ,\"manifest\": inside"},
         "verdict": "passed",
-        "design": {"seed": 0, "trials": 1, "checks": [], "faults": [], "hypothesis": "local", "target": "refund", "name": "example", "apiVersion": "perturb.dev/v3alpha1"},
+        "design": {"seed": 0, "trials": 1, "checks": [], "faults": [], "hypothesis": "local", "target": "refund", "name": "example", "apiVersion": "perturb.dev/v3"},
         "results": [],
         "variant": "fixed",
         "target": "refund",
         "name": "example",
-        "apiVersion": "perturb.dev/v3alpha1"
+        "apiVersion": "perturb.dev/v3"
       },
-      "expected": "{\"apiVersion\":\"perturb.dev/v3alpha1\",\"name\":\"example\",\"target\":\"refund\",\"variant\":\"fixed\",\"results\":[],\"design\":{\"apiVersion\":\"perturb.dev/v3alpha1\",\"name\":\"example\",\"target\":\"refund\",\"hypothesis\":\"local\",\"faults\":[],\"checks\":[],\"trials\":1,\"seed\":0},\"verdict\":\"passed\",\"manifest\":{\"a\":\"quote \\\" } ,\\\"manifest\\\": inside\",\"z\":\"last\"}}"
+      "expected": "{\"apiVersion\":\"perturb.dev/v3\",\"name\":\"example\",\"target\":\"refund\",\"variant\":\"fixed\",\"results\":[],\"design\":{\"apiVersion\":\"perturb.dev/v3\",\"name\":\"example\",\"target\":\"refund\",\"hypothesis\":\"local\",\"faults\":[],\"checks\":[],\"trials\":1,\"seed\":0},\"verdict\":\"passed\",\"manifest\":{\"a\":\"quote \\\" } ,\\\"manifest\\\": inside\",\"z\":\"last\"}}"
     },
     {
       "name": "utf16-data-keys-and-array-order",
@@ -32,29 +32,29 @@
         "results": [
           {"events": [], "metrics": {"\ue000": 3, "\ud800\udc00": 2, "a": 1}, "issues": ["second", "first"], "outcome": "Passed", "arm": "treatment", "trial": 1}
         ],
-        "apiVersion": "perturb.dev/v3alpha1"
+        "apiVersion": "perturb.dev/v3"
       },
-      "expected": "{\"apiVersion\":\"perturb.dev/v3alpha1\",\"results\":[{\"trial\":1,\"arm\":\"treatment\",\"outcome\":\"Passed\",\"issues\":[\"second\",\"first\"],\"metrics\":{\"a\":1,\"\\ud800\\udc00\":2,\"\\ue000\":3},\"events\":[]}],\"manifest\":{\"a\":\"a\",\"z\":\"z\"}}"
+      "expected": "{\"apiVersion\":\"perturb.dev/v3\",\"results\":[{\"trial\":1,\"arm\":\"treatment\",\"outcome\":\"Passed\",\"issues\":[\"second\",\"first\"],\"metrics\":{\"a\":1,\"\\ud800\\udc00\":2,\"\\ue000\":3},\"events\":[]}],\"manifest\":{\"a\":\"a\",\"z\":\"z\"}}"
     },
     {
       "name": "ascii-escaping",
-      "value": {"manifest": {}, "name": "\"\\\b\f\n\r\t\u0000\u001f\u007f\u00e9\u65e5\ud83d\ude00\ud800", "apiVersion": "perturb.dev/v3alpha1"},
-      "expected": "{\"apiVersion\":\"perturb.dev/v3alpha1\",\"name\":\"\\\"\\\\\\b\\f\\n\\r\\t\\u0000\\u001f\\u007f\\u00e9\\u65e5\\ud83d\\ude00\\ud800\",\"manifest\":{}}"
+      "value": {"manifest": {}, "name": "\"\\\b\f\n\r\t\u0000\u001f\u007f\u00e9\u65e5\ud83d\ude00\ud800", "apiVersion": "perturb.dev/v3"},
+      "expected": "{\"apiVersion\":\"perturb.dev/v3\",\"name\":\"\\\"\\\\\\b\\f\\n\\r\\t\\u0000\\u001f\\u007f\\u00e9\\u65e5\\ud83d\\ude00\\ud800\",\"manifest\":{}}"
     },
     {
       "name": "ecmascript-numbers",
-      "value": {"manifest": {}, "numbers": [-0, -0.0, 1, 1.0, -12, 0.1, 1.25, 0.000001, 1e-7, 1e20, 1e21, 1.2345678901234567, 1.0000000000000001e18, 5e-324], "apiVersion": "perturb.dev/v3alpha1"},
-      "expected": "{\"apiVersion\":\"perturb.dev/v3alpha1\",\"numbers\":[0,0,1,1,-12,0.1,1.25,0.000001,1e-7,100000000000000000000,1e+21,1.2345678901234567,1000000000000000100,5e-324],\"manifest\":{}}"
+      "value": {"manifest": {}, "numbers": [-0, -0.0, 1, 1.0, -12, 0.1, 1.25, 0.000001, 1e-7, 1e20, 1e21, 1.2345678901234567, 1.0000000000000001e18, 5e-324], "apiVersion": "perturb.dev/v3"},
+      "expected": "{\"apiVersion\":\"perturb.dev/v3\",\"numbers\":[0,0,1,1,-12,0.1,1.25,0.000001,1e-7,100000000000000000000,1e+21,1.2345678901234567,1000000000000000100,5e-324],\"manifest\":{}}"
     },
     {
       "name": "explore-and-registrations",
-      "value": {"manifest": {"host": "} ,\"manifest\":"}, "registered": {"kinds": {"z": "admit", "a": "read"}, "operations": {"z": "write", "a": "read"}}, "design": {"checks": [], "faults": [], "hypothesis": "redacted", "apiVersion": "perturb.dev/v3alpha1"}, "findings": [2, 1], "candidates": [], "verdict": "incomplete", "complete": false, "control": "passed", "budget": 2, "depth": 1, "variant": "fixed", "target": "refund", "name": "search", "apiVersion": "perturb.dev/v3alpha1"},
-      "expected": "{\"apiVersion\":\"perturb.dev/v3alpha1\",\"name\":\"search\",\"target\":\"refund\",\"variant\":\"fixed\",\"depth\":1,\"budget\":2,\"control\":\"passed\",\"complete\":false,\"verdict\":\"incomplete\",\"candidates\":[],\"findings\":[2,1],\"design\":{\"apiVersion\":\"perturb.dev/v3alpha1\",\"hypothesis\":\"redacted\",\"faults\":[],\"checks\":[]},\"registered\":{\"operations\":{\"a\":\"read\",\"z\":\"write\"},\"kinds\":{\"a\":\"read\",\"z\":\"admit\"}},\"manifest\":{\"host\":\"} ,\\\"manifest\\\":\"}}"
+      "value": {"manifest": {"host": "} ,\"manifest\":"}, "registered": {"kinds": {"z": "admit", "a": "read"}, "operations": {"z": "write", "a": "read"}}, "design": {"checks": [], "faults": [], "hypothesis": "redacted", "apiVersion": "perturb.dev/v3"}, "findings": [2, 1], "candidates": [], "verdict": "incomplete", "complete": false, "control": "passed", "budget": 2, "depth": 1, "variant": "fixed", "target": "refund", "name": "search", "apiVersion": "perturb.dev/v3"},
+      "expected": "{\"apiVersion\":\"perturb.dev/v3\",\"name\":\"search\",\"target\":\"refund\",\"variant\":\"fixed\",\"depth\":1,\"budget\":2,\"control\":\"passed\",\"complete\":false,\"verdict\":\"incomplete\",\"candidates\":[],\"findings\":[2,1],\"design\":{\"apiVersion\":\"perturb.dev/v3\",\"hypothesis\":\"redacted\",\"faults\":[],\"checks\":[]},\"registered\":{\"operations\":{\"a\":\"read\",\"z\":\"write\"},\"kinds\":{\"a\":\"read\",\"z\":\"admit\"}},\"manifest\":{\"host\":\"} ,\\\"manifest\\\":\"}}"
     },
     {
       "name": "timed-fact-row",
-      "value": {"manifest": {}, "results": [{"decisions": [{"reference": null, "fact": 1, "reason": null, "passed": true}], "facts": [{"call": 1, "complete": true, "value": 1, "subject": 1, "role": "unit"}], "events": [{"time": 1, "rule": null, "agent": "a", "name": "read", "kind": "call", "seq": 1}], "metrics": {"z": 2, "a": 1}, "issues": [], "outcome": "Passed", "arm": "control", "trial": 1}], "apiVersion": "perturb.dev/v3alpha1"},
-      "expected": "{\"apiVersion\":\"perturb.dev/v3alpha1\",\"results\":[{\"trial\":1,\"arm\":\"control\",\"outcome\":\"Passed\",\"issues\":[],\"metrics\":{\"a\":1,\"z\":2},\"events\":[{\"seq\":1,\"kind\":\"call\",\"name\":\"read\",\"agent\":\"a\",\"rule\":null,\"time\":1}],\"facts\":[{\"role\":\"unit\",\"subject\":1,\"value\":1,\"complete\":true,\"call\":1}],\"decisions\":[{\"passed\":true,\"reason\":null,\"fact\":1,\"reference\":null}]}],\"manifest\":{}}"
+      "value": {"manifest": {}, "results": [{"decisions": [{"reference": null, "fact": 1, "reason": null, "passed": true}], "facts": [{"call": 1, "complete": true, "value": 1, "subject": 1, "role": "unit"}], "events": [{"time": 1, "rule": null, "agent": "a", "name": "read", "kind": "call", "seq": 1}], "metrics": {"z": 2, "a": 1}, "issues": [], "outcome": "Passed", "arm": "control", "trial": 1}], "apiVersion": "perturb.dev/v3"},
+      "expected": "{\"apiVersion\":\"perturb.dev/v3\",\"results\":[{\"trial\":1,\"arm\":\"control\",\"outcome\":\"Passed\",\"issues\":[],\"metrics\":{\"a\":1,\"z\":2},\"events\":[{\"seq\":1,\"kind\":\"call\",\"name\":\"read\",\"agent\":\"a\",\"rule\":null,\"time\":1}],\"facts\":[{\"role\":\"unit\",\"subject\":1,\"value\":1,\"complete\":true,\"call\":1}],\"decisions\":[{\"passed\":true,\"reason\":null,\"fact\":1,\"reference\":null}]}],\"manifest\":{}}"
     }
   ]
 }

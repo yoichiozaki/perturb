@@ -7,7 +7,7 @@ using Xunit;
 namespace Perturb.Tests;
 
 /// <summary>
-/// Reconciled facts (perturb.dev/v3alpha1, ADR 0063, #78), over conformance/reconciled.json: each fact names the call
+/// Reconciled facts (perturb.dev/v3, ADR 0063, #78), over conformance/reconciled.json: each fact names the call
 /// whose operation reported it, and a reconciled check ties the facts of a role to the commits of a write one to one.
 /// </summary>
 public sealed class ReconciledTests

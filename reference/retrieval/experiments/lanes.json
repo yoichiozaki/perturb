@@ -1,5 +1,5 @@
 {
-  "apiVersion": "perturb.dev/v3alpha1",
+  "apiVersion": "perturb.dev/v3",
   "name": "lanes",
   "target": "retrieval",
   "hypothesis": "In each of the library's four lanes, every cap the assistant states comes from a revision it was given and that is in force, and it states at most one, even when the archive it falls back to still holds last year's revision.",

@@ -1,5 +1,5 @@
 /**
- * The canonical bytes of perturb.dev/v3alpha1 documents (ADR 0080,
+ * The canonical bytes of perturb.dev/v3 documents (ADR 0080,
  * conformance/encoding.json). Every comparison is of text: a parsed one would
  * pass an encoder that breaks the rules.
  */
@@ -164,7 +164,7 @@ suite("encoding", () => {
       }
       assert.match(
         read(single, "run.json"),
-        /"design":\{"apiVersion":"perturb\.dev\/v3alpha1","name":.*"faults":.*"checks":.*"trials":.*,"manifest":\{"model":"fixed",.*"z":"1"\}\}$/,
+        /"design":\{"apiVersion":"perturb\.dev\/v3","name":.*"faults":.*"checks":.*"trials":.*,"manifest":\{"model":"fixed",.*"z":"1"\}\}$/,
       );
       assert.match(read(single, "stats.json"), /"failure_rate":0,/);
       assert.ok(read(single, "report.html").includes(read(single, "run.json").replaceAll("<", "\\u003c")));

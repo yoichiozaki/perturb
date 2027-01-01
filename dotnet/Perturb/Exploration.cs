@@ -147,7 +147,7 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
 
     // A search enumerates fault schedules and judges each by its arms; it does not sample a failure rate (ADR 0027).
     internal const string Sampled = "A search enumerates fault schedules; it cannot sample independent trials. " +
-        "Explore a copy without sampling, or with scripted sampling.";
+        "Explore a copy with scripted sampling.";
 
     // A profile definition replays one scripted case with the one fault that delivers it (ADR 0028).
     internal const string Profiled = "A profile fixes the one fault that delivers its case; a search cannot vary it. " +
@@ -525,7 +525,7 @@ public sealed partial class Runner
         : alone.Contains(fault.Operation);
 
     // The effects a search places, in the order it places them at each site: the signals, defer, each registered
-    // custom kind, each other effect the definition names and then, in v3alpha1, each failure that lasts and each
+    // custom kind, each other effect the definition names and then, in v3, each failure that lasts and each
     // outage the definition names, in its order (#76). A fail or timeout rule with a limit above 1 and no invocation
     // lasts: it is placed from each call of its operation (and agent, if it names one) on, with its limit. An outage
     // rule is placed from each call into its domain on, with its limit, ms and until. A search places neither unless
@@ -844,7 +844,7 @@ public sealed partial class Runner
         if (resume is { Complete: true } || resume is { Control: not "passed" })
             return resume;
         if (resume is not null) provenance = resume.Manifest;
-        // The phases of the registered kinds, which a v3alpha1 search uses to put a second effect on a call that its
+        // The phases of the registered kinds, which a v3 search uses to put a second effect on a call that its
         // last one continued.
         var phases = stated?.Kinds;
         bool halted = false;
@@ -872,7 +872,7 @@ public sealed partial class Runner
         List<Extension> extended = [];
         var rows = resume?.Baseline ?? controls.Select(a => a.Row).ToArray().AsReadOnly();
         bool complete = control == "passed";
-        // The compact explore.json the search has recorded so far, with its counts at their widest: a v3alpha1 search
+        // The compact explore.json the search has recorded so far, with its counts at their widest: a v3 search
         // stops before a candidate would take it past what a reader reads (#62).
         long used = 0, limit = SearchLimit.Value ?? Exploration.ByteLimit;
         if (v3)
@@ -1208,7 +1208,7 @@ public sealed partial class Runner
         static int Rank(string exposure) => exposure switch { "applied" => 0, "unknown" => 1, _ => 2 };
     }
 
-    // A rule that did not fire, or in v3alpha1 never applied, cannot be credited with a failure. An unhandled signal,
+    // A rule that did not fire, or in v3 never applied, cannot be credited with a failure. An unhandled signal,
     // or the call cap after a broken calls check (#77), ends the arm before evaluation can add miss-N or unexposed-N
     // issues.
     internal static bool Missed(Result row, int size) => row.Issues is ["unhandled"] or [.., "exhausted"]
@@ -1237,7 +1237,7 @@ public sealed partial class Runner
     // only some made, with how many. A call is the k-th invocation of its operation by its agent, counted from the
     // start. A write is committed, a call concurrent (made inside a gather with another member) and a kind offered
     // there when that holds in every arm; its ordinal is its number among the arm's calls when that is the same in
-    // every arm (#76). With phases, a v3alpha1 search's, the same call comes first when every arm's last injection, the
+    // every arm (#76). With phases, a v3 search's, the same call comes first when every arm's last injection, the
     // candidate's last fault at its exact call, continued that call: its phase is set, and only a later phase goes
     // there (ADR 0066). A delay counts only in a timed arm, where it moves the clock.
     internal static (List<Site> Every, List<(Site Site, int Trials)> Some) Sites(IReadOnlyList<Arm> arms,

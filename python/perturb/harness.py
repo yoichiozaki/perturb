@@ -4,7 +4,7 @@ A harness builds a fresh environment and a fresh agent for every arm, wires the
 agent's tools and model through the session, runs one request, and measures the
 business rules on the environment, never on the agent's answer. Everything it
 runs goes through :func:`perturb.run` and :func:`perturb.explore` with a
-``perturb.dev/v3alpha1`` definition: a rule is a metric and a built-in check, a
+``perturb.dev/v3`` definition: a rule is a metric and a built-in check, a
 goal is a check that only controls must satisfy, and a finding is an ordinary
 definition that the harness can run again. Every reader recomputes each verdict
 from the record, without the host.
@@ -551,7 +551,7 @@ class Search:
     to reproduce it.
 
     A search of one request holds its core ``exploration``: one complete
-    ``perturb.dev/v3alpha1`` search with one control, one budget and one
+    ``perturb.dev/v3`` search with one control, one budget and one
     boundary, which tries the seams' faults only alone and combines the
     tools'. A search of the harness's cases holds one such search per case in
     ``cases``, in the order they were stated, and no exploration of its own;
@@ -1192,7 +1192,7 @@ class Harness(Generic[E, A]):
         harness states, or only ``cases``, one search each, every one with its
         own ``budget`` and optional proposal limit ``work`` (1 to 1000000).
 
-        Each search is one ``perturb.dev/v3alpha1`` search, breadth before
+        Each search is one ``perturb.dev/v3`` search, breadth before
         depth, with one control and one boundary. It tries every fault alone
         at every call, including the kinds a seam adds, such as a model's
         malformed tool arguments, and combines the tools' faults, where
@@ -1366,6 +1366,9 @@ class Harness(Generic[E, A]):
             max_calls=self.max_calls,
             deadline_ms=self.deadline_ms,
             api_version=V3,
+            # What perturb migrate writes for a design that stated none
+            # (ADR 0092); a search accepts no other.
+            sampling="scripted",
         )
 
     def _checks(self) -> tuple[Check, ...]:

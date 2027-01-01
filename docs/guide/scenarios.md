@@ -88,7 +88,7 @@ async def scenario(session: Session) -> dict[str, int]:
     return {"refunds": len(ledger)}
 ```
 
-- `session.read(name, fn)`, `session.write(name, fn)` and `session.call(name, fn)` run one invocation of an operation. `fn` is a coroutine function with no arguments. For `write`, `fn` returns `Receipt(value, committed)`, and `committed` must reflect a real change, because `response_loss` fires only after a committed write; a `v3alpha1` definition also accepts [`Receipt.unknown(value)`](attempts.md#name-the-attempt-opt-in-v3alpha1) when the host cannot tell. A `replace` fault makes `read` return the fault's label instead of calling `fn`; with `read(name, fn, replacement=f)` it returns `f(label)`, so the host can turn a label such as `stale` into a realistic but wrong value. A `replacement` whose value would equal what `fn` returns raises `perturb.Unchanged()`: in a `perturb.dev/v3alpha1` arm `read` then calls `fn` and records the `replace` as ineffective, so the treatment is Not Exercised rather than passed, and in `v1` the arm ends as Infrastructure Error ([ADR 0073](../adr/0073-a-replacement-that-changed-nothing.md)). A `replacement` that raises anything else ends the arm as Infrastructure Error, even if the exception is caught.
+- `session.read(name, fn)`, `session.write(name, fn)` and `session.call(name, fn)` run one invocation of an operation. `fn` is a coroutine function with no arguments. For `write`, `fn` returns `Receipt(value, committed)`, and `committed` must reflect a real change, because `response_loss` fires only after a committed write; a `v3` definition also accepts [`Receipt.unknown(value)`](attempts.md#name-the-attempt) when the host cannot tell. A `replace` fault makes `read` return the fault's label instead of calling `fn`; with `read(name, fn, replacement=f)` it returns `f(label)`, so the host can turn a label such as `stale` into a realistic but wrong value. A `replacement` whose value would equal what `fn` returns raises `perturb.Unchanged()`: in a `perturb.dev/v3` arm `read` then calls `fn` and records the `replace` as ineffective, so the treatment is Not Exercised rather than passed, and in `v1` the arm ends as Infrastructure Error ([ADR 0073](../adr/0073-a-replacement-that-changed-nothing.md)). A `replacement` that raises anything else ends the arm as Infrastructure Error, even if the exception is caught.
 - `@session.instrument(name)` decorates an async function as a `call` operation.
 - One arm runs one operation at a time. Concurrent operations wait for each other; outside a gather they go in the order they arrive.
 - An armed fault raises `Injected`, with `kind` set to the fault kind. Catch it where your application would handle a dependency failure.
@@ -132,7 +132,7 @@ result.AssertPassed();           // throws unless every arm passed
 
 `new Runner(registry, faults, evaluators, stop)` holds the registered targets, custom fault handlers, named `Evaluator` delegates and a kill-switch callback. Register every target before sharing a runner. `RunAsync` has the same control and treatment semantics as Python. Cancelling your token cancels the arm and its children and then throws `OperationCanceledException`; any other `OperationCanceledException` that escapes the scenario ends the arm as Infrastructure Error. `Experiment.Create(...)` builds a plan in code. `Statistics.Compute(run)` and `Comparison.Compute(before, after)` produce the same JSON as the Python reporting module, `Run.Parse(bytes)` loads and verifies a record, and `run.ExitCode` gives the CLI's exit code.
 
-For `v3alpha1`, `Experiment.Create` also accepts `sampling`, `tolerance`, `confidence`, `facts` (a list of `Declaration`), `domains` (a dictionary of operation lists) and `profile` (a `ProfileCase`). For example:
+For `v3`, `Experiment.Create` also takes `sampling`, which that contract requires, and accepts `tolerance`, `confidence`, `facts` (a list of `Declaration`), `domains` (a dictionary of operation lists) and `profile` (a `ProfileCase`). For example:
 
 ```csharp
 var plan = Experiment.Create("outage", "outage", "The host recovers.",
@@ -261,7 +261,7 @@ The CLIs stop cooperatively on the first Ctrl+C, or when the path given by `--st
 
 ## Call budgets
 
-An agent that retries for ever is a defect, but the call cap (`max_calls`) used to stop it like a cooperative stop: the arm was Aborted and the run incomplete (exit 3). A `perturb.dev/v3alpha1` definition can state the budget as a check that counts the calls of a registered operation, by one agent when it names `agent` ([ADR 0062](../adr/0062-call-budgets.md)):
+An agent that retries for ever is a defect, but the call cap (`max_calls`) used to stop it like a cooperative stop: the arm was Aborted and the run incomplete (exit 3). A `perturb.dev/v3` definition can state the budget as a check that counts the calls of a registered operation, by one agent when it names `agent` ([ADR 0062](../adr/0062-call-budgets.md)):
 
 ```json
 "checks": [
@@ -285,13 +285,13 @@ A run records what produced it. The SDK writes `perturb.sdk`, `perturb.version`,
 
 The manifest is stored verbatim. The SDKs refuse keys such as `api_key`, `token` or `password`, and values that look like credentials, such as `sk-…`, a JWT, `AccountKey=`, a Google, Hugging Face, Stripe, GitLab or npm token, a URL with a password, and 32 bare hex digits under a key such as `endpoint` or `deployment`; the [contract](../../spec/contract.md) lists the patterns, and `conformance/manifest.json` holds the values each runtime must refuse and accept. No pattern recognizes every secret or any customer data, so never put either in it.
 
-The manifest is excluded from record equality, so a Python and a C# run of the same experiment compare equal when their evidence matches. A `perturb.dev/v3alpha1` exploration records a manifest too ([Explore faults](explore.md#what-a-search-covered)).
+The manifest is excluded from record equality, so a Python and a C# run of the same experiment compare equal when their evidence matches. A `perturb.dev/v3` exploration records a manifest too ([Explore faults](explore.md#what-a-search-covered)).
 
-A `perturb.dev/v3alpha1` run also records what you registered, after its design: `registered` lists each operation with its capability and each custom kind with the phase its handler declares ([ADR 0052](../adr/0052-what-a-record-registered.md)). Register at most 256 operations and 64 custom kinds for such a definition. A reader refuses a record whose events call an operation that was not registered, or commit one that was not registered as a write. Registrations do not change record equality; `compare` names what they added or removed, and `pool` refuses records whose registrations differ.
+A `perturb.dev/v3` run also records what you registered, after its design: `registered` lists each operation with its capability and each custom kind with the phase its handler declares ([ADR 0052](../adr/0052-what-a-record-registered.md)). Register at most 256 operations and 64 custom kinds for such a definition. A reader refuses a record whose events call an operation that was not registered, or commit one that was not registered as a write. Registrations do not change record equality; `compare` names what they added or removed, and `pool` refuses records whose registrations differ.
 
 ## Goals: checks that judge only controls
 
-A `perturb.dev/v3alpha1` `min` or `max` check can state `"arm": "control"`. It is a goal: every control must satisfy it, so an agent that does nothing fails, and no treatment is judged by it, so an agent that stops safely under a fault is not reported ([ADR 0053](../adr/0053-checks-that-judge-only-controls.md)):
+A `perturb.dev/v3` `min` or `max` check can state `"arm": "control"`. It is a goal: every control must satisfy it, so an agent that does nothing fails, and no treatment is judged by it, so an agent that stops safely under a fault is not reported ([ADR 0053](../adr/0053-checks-that-judge-only-controls.md)):
 
 ```json
 "checks": [

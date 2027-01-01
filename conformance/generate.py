@@ -14,7 +14,7 @@ ones that reach the rules random ones rarely do, and ones drawn by a fixed
 generator. ``accepts`` lists the rules whose decisions the case reaches,
 ``rejects`` the rules whose mutant changes its record, and ``forgeries`` the
 mutant's records that every reader must refuse. Events are compact:
-``[kind, name, agent, rule]``, then in perturb.dev/v3alpha1 an injection's
+``[kind, name, agent, rule]``, then in perturb.dev/v3 an injection's
 call, stop and exposure or a commit's or unknown effect's call, and ``"gather"``
 for a call made in a gather. A row whose definition declares facts also has
 ``facts``, each the values of a record's fact in order, and ``decisions``, each
@@ -381,6 +381,8 @@ def definition(
         doc["deadline_ms"] = deadline_ms
     if domains is not None:
         doc["domains"] = domains
+    if version == V3 and sampling is None:
+        sampling = "scripted"  # Every v3 definition states its sampling.
     declared = {"sampling": sampling, "tolerance": tolerance, "confidence": confidence}
     doc.update({k: v for k, v in declared.items() if v is not None})
     return doc
@@ -1365,9 +1367,17 @@ def answer(run: dict[str, Any]) -> dict[str, Any]:
     return {**out, "results": [compact(r) for r in run["results"]]}
 
 
-def evaluate(script: dict[str, Any], doc: dict[str, Any]) -> dict[str, Any]:
+def evaluate(
+    script: dict[str, Any], doc: dict[str, Any], sampled: bool
+) -> dict[str, Any]:
+    """The expected record of ``doc``, the rules it reaches and the records of
+    their mutants. Only a plan that chose its sampling (``sampled``) is a vector
+    of the rules that compare declarations: every other v3 definition states
+    scripted because it must, and would reach them with nothing to compare."""
     oracle = Oracle(doc)
     expected = answer(oracle.run(script))
+    if not sampled:
+        oracle.tags -= {"R-SAMPLE-1", "R-SAMPLE-2"}
     rejects: dict[str, dict[str, Any]] = {}
     for rule in RULES:
         if (
@@ -1506,7 +1516,7 @@ def forms(
     """The options and contract versions a script's plans run with: a time
     script needs the clock domain and a deadline past its waits, and custom
     handlers, the time rules, an unchanged replace, declared facts or sampling,
-    goals, committed and calls checks are v3alpha1 only."""
+    goals, committed and calls checks are v3 only."""
     name = script["name"]
     if name.startswith("time-"):
         options = {
@@ -1569,7 +1579,7 @@ def candidates() -> list[dict[str, Any]]:
                         "script": name,
                         "definition": doc,
                         "curated": tag.startswith("c"),
-                        **evaluate(script, doc),
+                        **evaluate(script, doc, "sampling" in options),
                     }
                 )
     return out
@@ -2089,7 +2099,7 @@ def sweep(count: int) -> list[dict[str, Any]]:
                     "name": f"{name}/w{n}/{short}",
                     "script": name,
                     "definition": doc,
-                    **evaluate(script, doc),
+                    **evaluate(script, doc, "sampling" in options),
                 }
             )
     forge(out, SWEPT_FORGERIES)

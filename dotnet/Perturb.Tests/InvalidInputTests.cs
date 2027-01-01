@@ -7,7 +7,7 @@ using Xunit;
 
 namespace Perturb.Tests;
 
-/// <summary>The base files of conformance/invalid-inputs.json, written once by this command line.</summary>
+/// <summary>The base files of conformance/invalid-inputs.json, written once by this command line or of this repository.</summary>
 public sealed class InvalidInputBases : IDisposable
 {
     public InvalidInputBases() => Files = InvalidInputTests.Bases(Root).GetAwaiter().GetResult();
@@ -80,14 +80,19 @@ public sealed class InvalidInputTests(InvalidInputBases bases) : IDisposable, IC
             return part.StartsWith("experiments/", StringComparison.Ordinal) ? Repository(part.Split('/')) : part;
         })];
 
-    // Each base file, written by this command line.
+    // Each base file, written by this command line or of this repository.
     internal static async Task<Dictionary<string, string>> Bases(string root)
     {
         var files = new Dictionary<string, string>();
         foreach (var (name, node) in Vectors()["bases"]!.AsObject())
         {
+            if (node!["args"] is null)
+            {
+                files[name] = Repository(node["file"]!.GetValue<string>().Split('/'));
+                continue;
+            }
             var output = Path.Combine(root, "bases", name);
-            var (code, _, error) = await Perturb(Arguments(node!["args"]!.AsArray(), new Dictionary<string, string> { ["out"] = output }));
+            var (code, _, error) = await Perturb(Arguments(node["args"]!.AsArray(), new Dictionary<string, string> { ["out"] = output }));
             Assert.True(code == node["exit"]!.GetValue<int>(), $"{name}: exit {code}\n{error}");
             files[name] = Path.Combine(output, node["file"]!.GetValue<string>());
         }
@@ -211,6 +216,7 @@ public sealed class InvalidInputTests(InvalidInputBases bases) : IDisposable, IC
             Assert.True(code == 2, $"{command}: exit {code}\n{error}");
             var lines = error.ReplaceLineEndings("\n").TrimEnd('\n').Split('\n');
             Assert.True(lines.Length == 1 && lines[0].StartsWith("perturb: ", StringComparison.Ordinal), $"{command}\n{error}");
+            if (item["message"] is { } message) Assert.Equal($"perturb: {message.GetValue<string>()}", lines[0]);
             Assert.True(output.Length == 0, $"{command}\n{output}");
             Assert.False(written, command);
         }

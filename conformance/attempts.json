@@ -1,5 +1,5 @@
 {
-  "description": "perturb.dev/v3alpha1 attempt evidence. Valid records are written by the runtimes for the workload in the tests, in which the writers in unknown cannot tell whether they posted and those in failed raise an error after posting or refusing, which the workload, when any writer is in failed, counts in the metric errors when it reaches a writer; v1 states what the same definition does under perturb.dev/v1. Invalid records are hand-made and must be rejected.",
+  "description": "perturb.dev/v3 attempt evidence. Valid records are written by the runtimes for the workload in the tests, in which the writers in unknown cannot tell whether they posted and those in failed raise an error after posting or refusing, which the workload, when any writer is in failed, counts in the metric errors when it reaches a writer; v1 states what the same definition does under perturb.dev/v1. Invalid records are hand-made and must be rejected.",
   "cases": [
     {
       "name": "loss-limit-counts-commits",
@@ -10,7 +10,7 @@
       ],
       "handler": null,
       "definition": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "hypothesis": "Every injection and commit names its attempt.",
@@ -34,10 +34,11 @@
             "metric": "postings",
             "limit": 2
           }
-        ]
+        ],
+        "sampling": "scripted"
       },
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -185,7 +186,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -211,7 +213,7 @@
       ],
       "handler": "fail",
       "definition": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "hypothesis": "Every injection and commit names its attempt.",
@@ -233,10 +235,11 @@
             "metric": "postings",
             "limit": 2
           }
-        ]
+        ],
+        "sampling": "scripted"
       },
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -367,7 +370,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -395,7 +399,7 @@
       ],
       "handler": "continue",
       "definition": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "hypothesis": "Every injection and commit names its attempt.",
@@ -417,10 +421,11 @@
             "metric": "postings",
             "limit": 2
           }
-        ]
+        ],
+        "sampling": "scripted"
       },
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -561,7 +566,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -589,7 +595,7 @@
       ],
       "handler": "raise",
       "definition": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "hypothesis": "Every injection and commit names its attempt.",
@@ -611,10 +617,11 @@
             "metric": "postings",
             "limit": 2
           }
-        ]
+        ],
+        "sampling": "scripted"
       },
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -744,7 +751,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -776,7 +784,7 @@
       ],
       "handler": null,
       "definition": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "hypothesis": "Every injection and commit names its attempt.",
@@ -800,10 +808,11 @@
             "metric": "postings",
             "limit": 2
           }
-        ]
+        ],
+        "sampling": "scripted"
       },
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -936,7 +945,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -962,7 +972,7 @@
       ],
       "handler": null,
       "definition": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "hypothesis": "Every injection and commit names its attempt.",
@@ -981,10 +991,11 @@
             "metric": "postings",
             "limit": 2
           }
-        ]
+        ],
+        "sampling": "scripted"
       },
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -1114,7 +1125,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -1140,7 +1152,7 @@
       ],
       "handler": null,
       "definition": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "hypothesis": "Every injection and commit names its attempt.",
@@ -1160,10 +1172,11 @@
             "metric": "postings",
             "limit": 2
           }
-        ]
+        ],
+        "sampling": "scripted"
       },
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -1296,7 +1309,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -1329,7 +1343,7 @@
       ],
       "handler": null,
       "definition": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "hypothesis": "Every injection and commit names its attempt.",
@@ -1353,10 +1367,11 @@
             "metric": "postings",
             "limit": 2
           }
-        ]
+        ],
+        "sampling": "scripted"
       },
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -1490,7 +1505,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -1523,7 +1539,7 @@
       ],
       "handler": null,
       "definition": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "hypothesis": "Every injection and commit names its attempt.",
@@ -1548,10 +1564,11 @@
             "metric": "postings",
             "limit": 2
           }
-        ]
+        ],
+        "sampling": "scripted"
       },
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -1689,7 +1706,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -1722,7 +1740,7 @@
       ],
       "handler": null,
       "definition": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "hypothesis": "Every injection and commit names its attempt.",
@@ -1745,10 +1763,11 @@
             "metric": "postings",
             "limit": 2
           }
-        ]
+        ],
+        "sampling": "scripted"
       },
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -1868,7 +1887,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -1901,7 +1921,7 @@
       ],
       "handler": null,
       "definition": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "hypothesis": "Every injection and commit names its attempt.",
@@ -1924,10 +1944,11 @@
             "metric": "postings",
             "limit": 2
           }
-        ]
+        ],
+        "sampling": "scripted"
       },
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -2047,7 +2068,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -2081,7 +2103,7 @@
       ],
       "handler": null,
       "definition": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "hypothesis": "Every injection and commit names its attempt.",
@@ -2104,10 +2126,11 @@
             "metric": "postings",
             "limit": 2
           }
-        ]
+        ],
+        "sampling": "scripted"
       },
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -2182,7 +2205,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -2209,7 +2233,7 @@
       "valid": false,
       "reason": "The commit names the seq of an injection, not of a call.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -2336,7 +2360,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -2353,7 +2378,7 @@
       "valid": false,
       "reason": "Both commits name the first call; a call commits at most once.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -2480,7 +2505,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -2497,7 +2523,7 @@
       "valid": false,
       "reason": "The first call did not defer, so it ended when the second call started.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -2627,7 +2653,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -2644,7 +2671,7 @@
       "valid": false,
       "reason": "A fail injection always ends its call.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -2779,7 +2806,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -2798,7 +2826,7 @@
       "valid": false,
       "reason": "The defer injection follows the first call but names the second.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -2943,7 +2971,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -2960,7 +2989,7 @@
       "valid": false,
       "reason": "The response_loss follows the commit of the second call but names the first.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -3105,7 +3134,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -3122,7 +3152,7 @@
       "valid": false,
       "reason": "A second response_loss after the second commit exceeds limit 1, as v1 records it.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -3277,7 +3307,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -3294,7 +3325,7 @@
       "valid": false,
       "reason": "A custom effect that let the call continue must be followed by the selected fail.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -3421,7 +3452,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -3438,9 +3470,9 @@
     {
       "name": "commit-without-a-call",
       "valid": false,
-      "reason": "A v3alpha1 commit names its call.",
+      "reason": "A v3 commit names its call.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -3566,7 +3598,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -3583,7 +3616,7 @@
       "valid": false,
       "reason": "Only injections state whether they ended their call.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -3711,7 +3744,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -3726,9 +3760,9 @@
     {
       "name": "design-in-another-contract",
       "valid": false,
-      "reason": "A v3alpha1 record holds a v3alpha1 design.",
+      "reason": "A v3 record holds a v3 design.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -4008,7 +4042,7 @@
       "valid": false,
       "reason": "A call whose effect is unknown has ended; it cannot commit afterwards.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -4146,7 +4180,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -4168,7 +4203,7 @@
       "valid": false,
       "reason": "A response_loss follows only a commit, never an unknown effect.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -4308,7 +4343,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -4465,7 +4501,7 @@
       "valid": false,
       "reason": "A response_loss ends its call, so it cannot have changed nothing.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -4595,7 +4631,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -4612,7 +4649,7 @@
       "valid": false,
       "reason": "A custom effect whose handler failed the call is applied.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -4741,7 +4778,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -4760,7 +4798,7 @@
       "valid": false,
       "reason": "The only rule never applied, so the treatment cannot pass.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -4887,7 +4925,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -4907,9 +4946,9 @@
     {
       "name": "injection-without-exposure",
       "valid": false,
-      "reason": "Every v3alpha1 injection states what it did to its call.",
+      "reason": "Every v3 injection states what it did to its call.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -5052,7 +5091,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -5069,7 +5109,7 @@
       "valid": false,
       "reason": "A call states gather only when it was in a gather, and then as true.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -5199,7 +5239,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -5216,7 +5257,7 @@
       "valid": false,
       "reason": "Only a call states whether it was in a gather.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -5347,7 +5388,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -5495,7 +5537,7 @@
       "valid": false,
       "reason": "A record omits a field it does not state; it never writes null, so a call with call null is not a call without it.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -5626,7 +5668,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -5643,7 +5686,7 @@
       "valid": false,
       "reason": "A record omits a field it does not state; it never writes null, so a call with stop null is not a call without it.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -5774,7 +5817,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -5791,7 +5835,7 @@
       "valid": false,
       "reason": "A record omits a field it does not state; it never writes null, so a call with exposure null is not a call without it.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -5922,7 +5966,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -5939,7 +5984,7 @@
       "valid": false,
       "reason": "A record omits a field it does not state; it never writes null, so a call with gather null is not a call without it.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -6069,7 +6114,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -6086,7 +6132,7 @@
       "valid": false,
       "reason": "A sole call outside a gather recorded its deferral as applied and nothing followed: a deferral is applied only when a mark or another call's event is recorded while it waits, so the row cannot end before one.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -6167,7 +6213,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -6184,7 +6231,7 @@
       "valid": false,
       "reason": "The only mark came between the first call's injections, before its deferral began to wait, so the deferral changed nothing; the call committed with nothing recorded while it waited.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -6331,7 +6378,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -6350,7 +6398,7 @@
       "valid": false,
       "reason": "The two deferrals of the first call wait together, once, so they cannot record different exposures.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -6503,7 +6551,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -6520,7 +6569,7 @@
       "valid": false,
       "reason": "The design replaces status, which needs a read, and checks the commits of status, which needs a write: no host registers one operation as both.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "status",
         "variant": "custom",
@@ -6598,7 +6647,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
@@ -6615,7 +6665,7 @@
       "valid": false,
       "reason": "A deferral is applied only where another member of a gather could go first; the deferred call records no gather.",
       "record": {
-        "apiVersion": "perturb.dev/v3alpha1",
+        "apiVersion": "perturb.dev/v3",
         "name": "attempts",
         "target": "ledger",
         "variant": "custom",
@@ -6744,7 +6794,8 @@
           "seed": 0,
           "max_calls": 64,
           "deadline_ms": 300000,
-          "apiVersion": "perturb.dev/v3alpha1"
+          "apiVersion": "perturb.dev/v3",
+          "sampling": "scripted"
         },
         "registered": {
           "operations": {
