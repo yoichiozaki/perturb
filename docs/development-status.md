@@ -2549,6 +2549,28 @@ Two flakes reddened `main` under that load, and each now names or avoids its cau
 
 Next test: a push run on `main` in which both baselines pass, and the dispatched runs of the open pull requests.
 
+### Mutations outgrow their jobs again
+
+Found by CI: push run [53146645270](https://github.com/yoichiozaki/perturb/actions/runs/53146645270) of `d7679aa` cancelled 17 jobs at their limits.
+- **Windows and Linux.** At 45 minutes, C# shards 1 and 6 ran out on Linux and 2, 3 and 6 on Windows. The first and third TypeScript shards did on Linux, and three of them on Windows. Three Python shards did on Windows.
+- **macOS.** All four groups ran out at 135 minutes. A C# shard took 40 to 48 minutes, a TypeScript shard 48 and a Python shard 37 to 39, about 700 minutes in all.
+
+In push run 53042335360 of `8b25f2c`, the last that passed, the Windows shards took 24 to 32 minutes (C#), 23 to 34 (TypeScript) and 17 to 28 (Python), and the macOS groups 91 to 102. Three things grew between the two runs:
+- **The controls.** From 681 to 786 in C#, from about 1,000 to 1,364 in TypeScript and from 565 to 722 in Python.
+- **The cost of each.** A C# control took about 20 s on Linux against 9, and a TypeScript control 7.6 s against 4.9. Each C# mutant rebuilds the core and runs every test that `ORACLE` selects, and the reference rules of #94 added their vectors to `ScriptTests` and `SearchOracleTests`.
+- **A test file.** The Windows baseline of `mutations-typescript-4` failed `grouped.test.js` at the 60 s limit for a test file: its twelve grouped-call searches on three frameworks take 15 s on a workstation, and a runner runs two trees side by side.
+
+Decision: the controls run in more jobs, and none is dropped or weakened.
+- **Shards.** The C# controls run in ten jobs, the TypeScript ones in eight and the Python ones in eight.
+- **macOS.** It runs five groups of 180 minutes: `adapter-hosts-tests-dotnet-9-10-python-7-8-checks`, `mutations-dotnet-K-K+1-typescript-K-K+1-python-K-K+1` for K of 1, 3 and 5, and `adapter-mutations-dotnet-7-8-typescript-7-8-compare`. By the times above, each takes about 150 minutes. Five groups take every macOS runner the account has, and a sixth would wait for one.
+- **The grouped searches.** They are split by framework into `grouped.test.ts`, `grouped-ai-sdk.test.ts` and `grouped-langgraph.test.ts`, which share `test/grouped.ts` and take 4 to 5 s each: the same 14 tests.
+
+`scripts/workflows.py` passes with the 32 jobs and 5 groups, and the saved receipt that checks an old full run against today's plan names the renamed group and the last Python shard.
+
+Open risk: every shard builds and checks a scratch tree for each group of controls, so more shards add that cost again. The C# filter grows with every vector the reference rules gain. Running fewer of its tests for a mutant would cut that cost, but that needs a way to pick the tests that still keeps the check that every mutant runs as many tests as the baseline.
+
+Next test: a push run in which every shard ends inside 45 minutes and every macOS group inside 180.
+
 ## TypeScript engine
 
 Slice 1 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine) adds a third native engine in `typescript/` ([ADR 0038](adr/0038-typescript-engine.md)): the model, the engine and the record reader for `v1alpha1`, `v1` and `v3alpha1` without facts, profiles, failure domains or timed events. Slice 2 adds its command line, and slice 3a its facts. It has no runtime dependency, and a feature of a later slice is refused, never ignored.

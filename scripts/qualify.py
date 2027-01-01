@@ -75,18 +75,27 @@ WHEEL = [PY, "-m", "build", "--wheel", "--no-isolation", "--outdir", "dist", "py
 # The agent hosts run in HOST_SHARDS jobs; after every job, ci.yml's hosts job
 # checks their records together on each system (--gather).
 HOST_SHARDS = 2
-# The TypeScript mutation controls in four jobs; conformance/mutations.py runs a core
+# The TypeScript mutation controls in eight jobs; conformance/mutations.py runs a core
 # mutation's likeliest suites first and the others only if they all pass. In two
 # jobs, a Windows shard ran out of its 45 minutes at 757 controls, and in three, one
-# took 42 of them.
-TYPESCRIPT_SHARDS = 4
-# The Python core's mutation controls in four jobs: each reruns the core's suite,
-# which takes 32 s alone on a workstation, and in two jobs a Windows shard of 513
-# controls ran out of its 45 minutes.
-PYTHON_SHARDS = 4
-# The C# mutation controls in six jobs: in four, a Windows shard took 44 of its 45
-# minutes and the macOS shards 36 to 44.
-DOTNET_SHARDS = 6
+# took 42 of them. In four, the Windows shards took 23 to 34 minutes in push run
+# 53042335360; by push run 53146645270 the controls had grown from about 1,000 to
+# 1,364 and each took about half as long again, so every Windows shard ran out of
+# its 45 minutes, the Linux shards took 36 to 45 and a macOS shard 48.
+TYPESCRIPT_SHARDS = 8
+# The Python core's mutation controls in eight jobs: each reruns the core's suite,
+# which takes 32 s alone on a workstation. In two jobs a Windows shard of 513
+# controls ran out of its 45 minutes; in four, with 722 controls, three of the
+# Windows shards did in push run 53146645270, and the macOS shards took 37 to 39.
+PYTHON_SHARDS = 8
+# The C# mutation controls in ten jobs. Each mutant rebuilds the core and runs every
+# test of conformance/mutations.py's ORACLE filter, which the reference rules of #94
+# made about twice as long. In six jobs, the Windows shards took 24 to 32 minutes in
+# push run 53042335360 and 28 to more than 45 in push run 53146645270, where the
+# Linux shards took 31 to more than 45 and the macOS shards 40 to 48. Every shard
+# also builds and checks its scratch trees for each group of controls, so ten
+# shards take more than six tenths as long each.
+DOTNET_SHARDS = 10
 JOBS = {
     **{
         f"mutations-typescript-{k}": (
@@ -112,46 +121,45 @@ JOBS = {
     "checks": ("checks", None),
     "adapter-tests": ("adapter-tests", None),
 }
-# On macOS, CI runs the jobs as these four groups, each on one runner, one job after
+# On macOS, CI runs the jobs as these five groups, each on one runner, one job after
 # another. An account runs at most five macOS jobs at once, shared with its other
 # repositories, and GitHub cancels a job that no macOS runner took within 15 to 35
 # minutes: of eleven macOS jobs of 4 to 9.5 minutes each, most waited and some never
-# ran. A group has 135 minutes. In push run 52907256641 the macOS jobs took about 378
-# minutes together: the C# shards 36 to 44 each of four, the TypeScript shards 31 each
-# of three, compare 11, the Python shards 15 to 18, the host shards 7 and 8; two groups
-# of two C# shards and a TypeScript shard ran out of 90. By those times, with six C#
-# and four TypeScript shards, each group takes about 84 to 101 minutes. The group with
-# every host shard gathers their records itself, so macOS needs no hosts job. A group
-# runs each setup gate once and its jobs in the order given, except that checks comes
-# last and its group's name ends with it: the group uploads the packages that checks
-# built, and ci.yml prints their checksums. scripts/workflows.py requires both, and
-# the groups to hold every job once.
+# ran. A group has 180 minutes. In push run 53042335360 four groups took 91 to 102
+# minutes; in push run 53146645270 all four ran out of 135, after C# shards of 40 to
+# 48 minutes each of six, TypeScript shards of 48 each of four, Python shards of 37 to
+# 39 each of four, compare 14 and the host shards 13 together, about 700 minutes in
+# all. By those times, with ten C# shards of about 29 minutes, eight TypeScript shards
+# of 26 and eight Python shards of 21, each group takes about 150 minutes. The group
+# with every host shard gathers their records itself, so macOS needs no hosts job. A
+# group runs each setup gate once and its jobs in the order given, except that checks
+# comes last and its group's name ends with it: the group uploads the packages that
+# checks built, and ci.yml prints their checksums. scripts/workflows.py requires both,
+# and the groups to hold every job once.
 GROUPS = {
-    "adapter-hosts-tests-dotnet-6-python-2-4-checks": (
+    "adapter-hosts-tests-dotnet-9-10-python-7-8-checks": (
         *(f"adapter-hosts-{k}" for k in range(1, HOST_SHARDS + 1)),
-        "mutations-dotnet-6",
-        "mutations-python-2",
-        "mutations-python-4",
+        "mutations-dotnet-9",
+        "mutations-dotnet-10",
+        "mutations-python-7",
+        "mutations-python-8",
         "adapter-tests",
         "checks",
     ),
-    "mutations-dotnet-1-3-typescript-1-3": (
-        "mutations-dotnet-1",
-        "mutations-dotnet-3",
-        "mutations-typescript-1",
-        "mutations-typescript-3",
-    ),
-    "mutations-dotnet-2-4-typescript-2-4": (
-        "mutations-dotnet-2",
-        "mutations-dotnet-4",
-        "mutations-typescript-2",
-        "mutations-typescript-4",
-    ),
-    "adapter-mutations-dotnet-5-python-1-3-compare": (
+    **{
+        f"mutations-dotnet-{k}-{k + 1}-typescript-{k}-{k + 1}-python-{k}-{k + 1}": tuple(
+            f"mutations-{part}-{n}"
+            for part in ("dotnet", "typescript", "python")
+            for n in (k, k + 1)
+        )
+        for k in (1, 3, 5)
+    },
+    "adapter-mutations-dotnet-7-8-typescript-7-8-compare": (
         "compare",
-        "mutations-dotnet-5",
-        "mutations-python-1",
-        "mutations-python-3",
+        "mutations-dotnet-7",
+        "mutations-dotnet-8",
+        "mutations-typescript-7",
+        "mutations-typescript-8",
         "adapter-mutations",
     ),
 }
