@@ -8,9 +8,16 @@ Each check runs its mutations in scratch trees of its own. ``--jobs`` (or the
 environment variable PERTURB_JOBS, default 1) sets how many trees each check
 runs side by side; ``--shard K/N`` runs every Nth mutation from the Kth, so N
 shards together run each mutation once.
+
+A mutation of a core counts only when a test fails on it (#94). Each one is
+then matched to the tests that failed, which the log names and
+artifacts/mutations/<runtime>-<K>of<N>.json lists; any other outcome fails the
+gate under its own name: survived, compile error, crash, missing tests (fewer
+tests ran than on the unchanged tree) or no tests.
 """
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -322,7 +329,15 @@ def say(*parts):
         print(*parts, flush=True)
 
 
-Worker = Callable[[], AbstractContextManager[Callable[[Any], str]]]
+Worker = Callable[[], AbstractContextManager[Callable[[Any], Any]]]
+
+
+def _caught_by(names):
+    """The log's words for the tests that caught a mutation."""
+    if not names:
+        return ""
+    more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+    return f" (caught by {'; '.join(names[:3])}{more})"
 
 
 def _mutate(name: str, cases: list[Any], worker: Worker) -> None:
@@ -330,13 +345,16 @@ def _mutate(name: str, cases: list[Any], worker: Worker) -> None:
 
     ``worker()`` builds a scratch tree, checks that its tests pass unchanged and
     yields a trial: a function that applies one case, requires the tests to
-    catch it, restores the file and returns the text it replaced. The first
-    failure stops every worker and fails the check."""
+    catch it, restores the file and returns the text it replaced, or that text
+    and the names of the tests that failed. The first failure stops every
+    worker and fails the check; the names of a shard's caught mutations go to
+    artifacts/mutations."""
     index, count = SHARD
     mine = cases[index - 1 :: count]
     pending = iter(mine)
     taking = threading.Lock()
     errors: list[BaseException] = []
+    matched: list[dict[str, Any]] = []
 
     def work():
         try:
@@ -354,7 +372,14 @@ def _mutate(name: str, cases: list[Any], worker: Worker) -> None:
                             tail = (error.stderr or b"")[-6000:]
                             error.add_note(tail.decode("utf-8", "replace"))
                         raise
-                    say("Rejected mutation:", old)
+                    names: tuple[str, ...] = ()
+                    if isinstance(old, tuple):
+                        old, names = old
+                        with taking:
+                            matched.append(
+                                {"file": case[0], "old": old, "caught_by": list(names)}
+                            )
+                    say(f"Rejected mutation:{_caught_by(names)}", old)
         except BaseException as error:  # reported below, from the calling thread
             errors.append(error)
 
@@ -365,6 +390,13 @@ def _mutate(name: str, cases: list[Any], worker: Worker) -> None:
         thread.join()
     if errors:
         raise errors[0]
+    if matched:
+        folder = ROOT / "artifacts/mutations"
+        folder.mkdir(parents=True, exist_ok=True)
+        slug = name.lower().replace("#", "sharp")
+        (folder / f"{slug}-{index}of{count}.json").write_text(
+            json.dumps(matched, indent=1, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
     say(
         f"{name}: rejected {len(mine)} of {len(cases)} mutations, shard {index}/{count}"
     )
@@ -375,6 +407,50 @@ def _caught(verify, caught):
     stops otherwise is repeated in full, so the verdict is always the full run's."""
     result = verify("-x")
     return result if caught(result) else verify()
+
+
+def _pytest_outcome(result):
+    """What a pytest run says of a mutant, and the tests that failed: caught
+    (a test failed on an assertion), survived, no tests, compile error (the
+    package no longer imports, so collection failed) or crash (tests failed,
+    but on no assertion)."""
+    failed = tuple(
+        dict.fromkeys(
+            line[len(b"FAILED ") :].split(b" - ", 1)[0].decode("utf-8", "replace")
+            for line in result.stdout.splitlines()
+            if line.startswith(b"FAILED ")
+        )
+    )
+    if result.returncode == 0:
+        return "survived", ()
+    if result.returncode == 5:
+        return "no tests", ()
+    if result.returncode == 2 and b"error during collection" in result.stdout:
+        return "compile error", ()
+    if result.returncode == 1 and b"AssertionError" in result.stdout:
+        return "caught", failed
+    return "crash", failed
+
+
+def _tap_outcome(result):
+    """What a node --test run with the TAP reporter says of a mutant, and the
+    tests that failed, innermost first: caught, survived, no tests or crash."""
+    failed = tuple(
+        dict.fromkeys(
+            line.strip()[len(b"not ok ") :]
+            .split(b" - ", 1)[-1]
+            .decode("utf-8", "replace")
+            for line in result.stdout.splitlines()
+            if line.lstrip().startswith(b"not ok ")
+        )
+    )
+    if result.returncode == 0:
+        return "survived", ()
+    if result.returncode == 1 and b"\nnot ok " in result.stdout:
+        return "caught", failed
+    if b"\n# tests 0" in result.stdout:
+        return "no tests", ()
+    return "crash", failed
 
 
 # Distillation (#86): keep each arm's decisions and the treatment's exact
@@ -3532,10 +3608,10 @@ def check():
     ]
 
     def caught(result):
-        return result.returncode == 1 and b"AssertionError" in result.stdout
+        return _pytest_outcome(result)[0] == "caught"
 
     @contextmanager
-    def worker() -> Iterator[Callable[[Any], str]]:
+    def worker() -> Iterator[Callable[[Any], Any]]:
         with TemporaryDirectory() as scratch:
             package = Path(scratch) / "perturb"
             shutil.copytree(
@@ -3611,9 +3687,10 @@ def check():
                     else verify
                 )
                 result = _caught(run, caught)
-                assert caught(result), (old, result.stdout)
+                kind, failed = _pytest_outcome(result)
+                assert kind == "caught", (kind, old, result.stdout[-6000:])
                 path.write_text(content, encoding="utf-8")
-                return old
+                return old, failed
 
             yield trial
 
@@ -9256,16 +9333,18 @@ def check_dotnet():
                     capture_output=True,
                     timeout=timeout,
                 )
-                assert trx.exists(), (process.stdout, process.stderr)
+                if not trx.exists():
+                    return process, None
                 results = ET.parse(trx).findall(".//{*}UnitTestResult")
-                return process.returncode, [r.get("outcome") for r in results]
+                return process, [r.get("outcome") for r in results]
 
             # The unchanged tree states how many tests the filter selects, and
             # every term of the filter must select one; each mutant must then
             # run as many.
-            code, baseline = verify(timeout=600)
-            assert code == 0 and baseline and set(baseline) == {"Passed"}, (
-                code,
+            process, baseline = verify(timeout=600)
+            assert baseline is not None, (process.stdout, process.stderr)
+            assert process.returncode == 0 and set(baseline) == {"Passed"}, (
+                process.returncode,
                 _failures(root / "oracle.trx"),
             )
             unselected = _unselected(root / "oracle.trx", ORACLE)
@@ -9277,11 +9356,32 @@ def check_dotnet():
                 content = path.read_text(encoding="utf-8")
                 assert content.count(old) == 1, old
                 path.write_text(content.replace(old, new), encoding="utf-8")
-                code, outcomes = verify()
-                assert len(outcomes) == len(baseline), (old, len(outcomes))
-                assert code == 1 and "Failed" in outcomes, (old, code)
+                process, outcomes = verify()
+                failed = ()
+                if outcomes is None:
+                    compiled = b"error CS" not in process.stdout
+                    kind = "crash" if compiled else "compile error"
+                elif not outcomes:
+                    kind = "no tests"
+                elif len(outcomes) != len(baseline):
+                    kind = "missing tests"
+                elif process.returncode == 1 and "Failed" in outcomes:
+                    kind = "caught"
+                    failed = tuple(
+                        test
+                        for test, outcome, _ in _failures(root / "oracle.trx")
+                        if outcome == "Failed"
+                    )
+                else:
+                    kind = "survived" if process.returncode == 0 else "crash"
+                assert kind == "caught", (
+                    kind,
+                    old,
+                    process.returncode,
+                    process.stdout[-3000:] if outcomes is None else len(outcomes),
+                )
                 path.write_text(content, encoding="utf-8")
-                return old
+                return old, failed
 
             yield trial
 
@@ -15030,7 +15130,7 @@ def check_typescript():
     assert modules.is_dir(), "Run npm ci --prefix typescript --ignore-scripts first"
 
     def caught(result):
-        return result.returncode == 1 and b"\nnot ok " in result.stdout
+        return _tap_outcome(result)[0] == "caught"
 
     # An adapter's mutation runs the suite that drives it, which fails whenever
     # the whole one would; the engine's run every suite.
@@ -15169,10 +15269,9 @@ def check_typescript():
                 shutil.copy(ROOT / "python/perturb" / template, root / "python/perturb")
 
             def build():
-                result = subprocess.run(
+                return subprocess.run(
                     [npm, "run", "build"], cwd=package, capture_output=True, timeout=300
                 )
-                assert result.returncode == 0, (result.stdout, result.stderr)
 
             def test(files):
                 return subprocess.run(
@@ -15188,7 +15287,8 @@ def check_typescript():
                     timeout=600,
                 )
 
-            build()
+            built = build()
+            assert built.returncode == 0, (built.stdout, built.stderr)
             every = sorted(
                 f"dist/test/{suite.name}"
                 for suite in (package / "dist/test").glob("*.test.js")
@@ -15215,7 +15315,14 @@ def check_typescript():
                 content = path.read_text(encoding="utf-8")
                 assert content.count(old) == 1, old
                 path.write_text(content.replace(old, new), encoding="utf-8")
-                build()
+                built = build()
+                # A mutant must compile (TS6133 and TS6138 included), or it
+                # would test nothing.
+                assert built.returncode == 0, (
+                    "compile error",
+                    old,
+                    built.stdout[-3000:],
+                )
                 # The first wave that fails decides; a clean one passes the
                 # mutation on to the next, and the last must not be clean.
                 clean = 0
@@ -15224,11 +15331,12 @@ def check_typescript():
                     if result.returncode != 0:
                         break
                     clean += 1
-                assert caught(result), (old, result.stdout[-4000:])
+                kind, failed = _tap_outcome(result)
+                assert kind == "caught", (kind, old, result.stdout[-4000:])
                 if clean:
                     say("TypeScript: its first suites missed a mutation of", file)
                 path.write_text(content, encoding="utf-8")
-                return old
+                return old, failed
 
             yield trial
 
