@@ -27,6 +27,13 @@ const sdk = require("@openai/agents") as {
   webSearchTool: () => object;
 };
 const { tool: agentTool, RunContext } = sdk;
+const { createOpenAI } = require("@ai-sdk/openai") as {
+  createOpenAI: (options: object) => {
+    responses: (model: string) => object;
+    tools: Record<"webSearch" | "applyPatch" | "shell" | "customTool", (options: object) => object>;
+  };
+};
+const provider = createOpenAI({ apiKey: "offline" });
 const { tool: langTool } = require("@langchain/core/tools") as {
   tool: (fn: () => Promise<string>, options: object) => { invoke: (args: object) => Promise<unknown> };
 };
@@ -928,6 +935,12 @@ test("wireTools refuses while it discovers what no arm could wire", async () => 
     [{ hosted_mcp: sdk.hostedMcpTool(server) }, TypeError, hosted],
     [{ shell: container }, TypeError, hosted],
     [{ computer: sdk.computerTool({ name: "computer", computer: {} }) }, TypeError, actions],
+    [{ web_search: provider.tools.webSearch({}) }, TypeError, hosted],
+    [
+      { patch: provider.tools.applyPatch({ execute }) },
+      ValidationError,
+      "is 'apply_patch' to its framework; key it by the name the model calls",
+    ],
     [{ refund: { description: "Refund" } }, TypeError, none],
     [{ refund: { type: "function", function: { name: "refund" } } }, TypeError, none],
     [
@@ -1394,4 +1407,36 @@ test("an agent used as a tool is stated, and its own model and tools are wired w
   assert.deepEqual(made(row), [["release", true], ["hold", true]]);
   assert.equal(row.events.filter((e) => e.kind === "call" && e.name === "model").length, 4);
   assert.equal(row.outcome, "Passed");
+});
+
+test("the built-in tools of the Vercel AI SDK that its host runs are wired like its own", async () => {
+  const heard: Record<string, unknown>[][] = [];
+  const disks: Disk[] = [];
+  const { generateText, isStepCount } = require("ai") as {
+    generateText: (options: object) => Promise<{ text: string }>;
+    isStepCount: (count: number) => unknown;
+  };
+  const harness = attach<Disk, { ask: (signal: AbortSignal) => Promise<unknown> }>(
+    (env, wiring) => {
+      disks.push(env);
+      const tools = wireTools(wiring, {
+        shell: provider.tools.shell({ execute: ({ action }: { action: { commands: string[] } }) => env.run(action) }),
+      });
+      const fetch = wireModel(wiring, answering([[runs(1, "touch a")]], heard));
+      const model = createOpenAI({ baseURL: "https://offline.invalid/v1", apiKey: "offline", fetch }).responses("m");
+      const options = { model, tools, prompt: "go", stopWhen: isStepCount(5), maxRetries: 0 };
+      return { ask: (abortSignal) => generateText({ ...options, abortSignal }) };
+    },
+    {
+      environment: () => new Disk(),
+      send: (agent, _prompt, signal) => agent.ask(signal),
+      commits: { shell: (env) => env.version },
+    },
+  );
+  harness.goal("The request is answered", () => true);
+  const lost = [Fault.parse({ operation: "shell", kind: "response_loss" })];
+  const { results } = (await harness.run("go", { faults: lost })).run;
+  assert.deepEqual(results.map((row) => row.outcome), ["Passed", "Passed"]);
+  assert.deepEqual(disks.slice(1).map((disk) => disk.files), [["a"], ["a"]]);
+  assert.equal(results[1]?.events.filter((e) => e.kind === "inject").length, 1);
 });

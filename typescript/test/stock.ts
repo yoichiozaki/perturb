@@ -227,6 +227,48 @@ export function agentsSdk(api: Api, stream: boolean): Loop {
   };
 }
 
+interface AiSdk {
+  readonly generateText: (options: object) => Promise<{ text: string }>;
+  readonly streamText: (options: object) => { text: PromiseLike<string> };
+  readonly tool: (options: object) => object;
+  readonly jsonSchema: (schema: object) => unknown;
+  readonly isStepCount: (count: number) => unknown;
+}
+type OpenAiProvider = Readonly<Record<Api, (model: string) => object>>;
+
+/** A loop on the Vercel AI SDK, which starts an answer's tool calls together unless more says otherwise. */
+export function aiSdk(api: Api, stream: boolean, more: object = {}): Loop {
+  const ai = require("ai") as AiSdk;
+  const { createOpenAI } = require("@ai-sdk/openai") as { createOpenAI: (options: object) => OpenAiProvider };
+  return async (tools, fetch, abortSignal) => {
+    const openai = createOpenAI({ baseURL: "https://scripted.invalid/v1", apiKey: "offline", fetch });
+    const options = {
+      model: openai[api]("m"),
+      instructions: "You hold stock for orders.",
+      prompt: PROMPT,
+      tools: Object.fromEntries(
+        Object.entries(tools).map(([name, { description, parameters, execute }]) => [
+          name,
+          ai.tool({ description, inputSchema: ai.jsonSchema(parameters), execute }),
+        ]),
+      ),
+      stopWhen: ai.isStepCount(20),
+      maxRetries: 0,
+      abortSignal,
+      ...more,
+    };
+    if (!stream) return (await ai.generateText(options)).text;
+    // The stream reports an error of the model here, and then that it has no text.
+    let failed: unknown;
+    const { text } = ai.streamText({ ...options, onError: ({ error }: { error: unknown }) => void (failed = error) });
+    try {
+      return await text;
+    } catch (error) {
+      throw failed ?? error;
+    }
+  };
+}
+
 /** One tool call of a chat answer. */
 export interface ChatCall {
   readonly id: string;

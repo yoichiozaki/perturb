@@ -149,7 +149,9 @@ the work: `wireModel` reads the answer, and `wireTools` runs its calls.
   therefore ends no arm of such an agent that passed before.
 
 The exit test is the release and hold case of the other two languages, on the
-OpenAI Agents SDK over both APIs, streamed or not: the search finds `defer on
-release #1`. The negative control is a loop that runs the calls one after
-another. Its control records no `gather` and its search offers no `defer`.
+OpenAI Agents SDK and on the Vercel AI SDK, over both APIs, streamed or not: the
+search finds `defer on release #1`. The negative control is a loop that runs the
+calls one after another, as the Vercel AI SDK also does with
+`toolCallConcurrency: 1`. Its control records no `gather` and its search offers
+no `defer`.
 Reference application A has such a loop, and its 35 files did not change.

@@ -48,6 +48,7 @@ const AGENTS: readonly (readonly [string, readonly string[]])[] = [
   ["plain", [LOST]],
   ["openai", [TWICE, LOST]],
   ["openai-agents", [TWICE, LOST]],
+  ["ai-sdk", [TWICE, LOST]],
 ];
 
 for (const [agent, findings] of AGENTS) {

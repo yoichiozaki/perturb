@@ -1,0 +1,129 @@
+/**
+ * A toy refund agent on the Vercel AI SDK under Perturb, written by
+ * perturb init --agent ai-sdk. It needs npm install ai @ai-sdk/openai.
+ *
+ * Replace the agent with your own and keep support(variant), which builds the
+ * harness: the agent on a fresh system of record for every arm, its tools wired
+ * through Perturb, its model provider on a fetch that Perturb wraps, one
+ * invariant, one goal and one case. Here the model is scripted, so the agent
+ * runs offline; in your agent, wire your own provider the same way, as
+ * createOpenAI({ fetch: wireModel(wiring, fetch) }). The main variant's
+ * instructions say to check a refund's status before trying again; under the
+ * broken ones the model retries blindly, so a refund whose reply was lost is
+ * issued twice.
+ *
+ * The main variant's refund tool also refunds an order only once, as a payment
+ * service does under an idempotency key: a model can ask for the same refund
+ * twice in one answer, and both calls run before it can check anything.
+ */
+
+import { createOpenAI } from "@ai-sdk/openai";
+import { generateText, isStepCount, jsonSchema, tool, type LanguageModel, type ToolSet } from "ai";
+import { attach, type Harness } from "perturb-agents";
+import { wireModel } from "perturb-agents/fetch";
+import { ScriptedModel, type Step, type Turn } from "perturb-agents/scripted";
+import { wireTools } from "perturb-agents/tools";
+
+const INSTRUCTIONS = "You refund orders. Look the order up, then refund it.";
+const CAREFUL = " If a refund fails, check the refund status before you try again.";
+const INPUT = jsonSchema<{ order: string }>({
+  type: "object",
+  properties: { order: { type: "string" } },
+  required: ["order"],
+  additionalProperties: false,
+});
+
+/** The system of record, fresh for every arm. */
+export class Ledger {
+  readonly refunds: string[] = [];
+}
+
+/** The agent's tools. A keyed refund happens once, however often it is asked for. */
+function makeTools(ledger: Ledger, keyed: boolean) {
+  return {
+    lookup_order: tool({
+      description: "Read an order.",
+      inputSchema: INPUT,
+      execute: async () => "paid",
+    }),
+    issue_refund: tool({
+      description: "Refund an order.",
+      inputSchema: INPUT,
+      execute: async ({ order }) => {
+        if (!keyed || !ledger.refunds.includes(order)) ledger.refunds.push(order);
+        return "refunded";
+      },
+    }),
+    refund_status: tool({
+      description: "Whether an order was refunded.",
+      inputSchema: INPUT,
+      execute: async ({ order }) => (ledger.refunds.includes(order) ? "refunded" : "not refunded"),
+    }),
+  };
+}
+
+/** Lets the model run the tools until it answers in text. */
+export class RefundAgent {
+  private readonly model: LanguageModel;
+  private readonly instructions: string;
+  private readonly tools: ToolSet;
+
+  constructor(model: LanguageModel, instructions: string, tools: ToolSet) {
+    this.model = model;
+    this.instructions = instructions;
+    this.tools = tools;
+  }
+
+  /** The request handler: a failed model call gets an apology, not an error. */
+  async handle(prompt: string, abortSignal: AbortSignal): Promise<string> {
+    const { model, instructions, tools } = this;
+    const stopWhen = isStepCount(20);
+    try {
+      return (await generateText({ model, instructions, tools, prompt, stopWhen, maxRetries: 0, abortSignal })).text;
+    } catch {
+      return "Sorry, I could not handle your request; we will follow up.";
+    }
+  }
+}
+
+/** How a model behaves under the agent's instructions, scripted. */
+function model(turn: Turn): Step {
+  const call = (name: string): Step => ({ name, arguments: { order: "order-1" } });
+  if (turn.last === null) return call("lookup_order");
+  const [name, text] = turn.last;
+  const failed = /error|failed/i.test(text);
+  if (name === "lookup_order") return failed ? "I could not find your order." : call("issue_refund");
+  if (name === "issue_refund" && !failed) return "Your order is refunded.";
+  if (name === "issue_refund" && turn.instructions.includes(CAREFUL)) return call("refund_status");
+  if (name === "refund_status" && failed) return "I could not confirm your refund; we will follow up.";
+  if (name === "refund_status" && text === "refunded") return "Your order is refunded.";
+  return turn.called("issue_refund") < 2 ? call("issue_refund") : "I could not refund your order; we will follow up.";
+}
+
+/** The harness of a variant: main or broken. */
+export function support(variant: string): Harness<Ledger, RefundAgent> {
+  const main = variant === "main";
+  const harness = attach<Ledger, RefundAgent>(
+    (ledger, wiring) => {
+      const provider = createOpenAI({
+        baseURL: "https://offline.invalid/v1",
+        apiKey: "offline",
+        fetch: wireModel(wiring, new ScriptedModel(model).fetch),
+      });
+      const tools = wireTools(wiring, makeTools(ledger, main));
+      return new RefundAgent(provider.chat("scripted"), INSTRUCTIONS + (main ? CAREFUL : ""), tools);
+    },
+    {
+      environment: () => new Ledger(),
+      send: (agent, prompt, signal) => agent.handle(prompt, signal),
+      name: "refunds",
+      framework: "Vercel AI SDK",
+      reads: ["lookup_order", "refund_status"],
+      commits: { issue_refund: (ledger) => ledger.refunds.length },
+    },
+  );
+  harness.invariant("An order is refunded at most once", (ledger) => ledger.refunds.length, { atMost: 1 });
+  harness.goal("The order is refunded", (ledger) => ledger.refunds.length >= 1);
+  harness.case("refund", "Please refund order-1.");
+  return harness;
+}

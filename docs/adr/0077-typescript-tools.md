@@ -86,3 +86,7 @@ or refused with what to do instead.
   and after a failed action the model sees an empty image and no error.
 - **Its name is its type.** The model calls a built-in tool by its type, so the
   key must be `shell` or `apply_patch`, whatever `name` the tool has.
+- **The Vercel AI SDK tells the two apart itself.** A built-in tool that its host
+  runs has an `execute` function, so it is wired like any other tool, also under
+  its type. One that the provider runs has none, says so with
+  `isProviderExecuted`, and is refused like the hosted tools above.

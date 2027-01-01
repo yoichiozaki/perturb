@@ -33,6 +33,7 @@ SHIPPED = (
     "scaffold/plain.mts.tmpl",
     "scaffold/openai.mts.tmpl",
     "scaffold/openai-agents.mts.tmpl",
+    "scaffold/ai-sdk.mts.tmpl",
     "scaffold/perturb-host.mts.tmpl",
 )
 # The toy agents each command line writes from its package alone, or on an SDK
@@ -40,7 +41,7 @@ SHIPPED = (
 AGENTS = {
     "python": ("plain",),
     "dotnet": ("plain", "extensions-ai"),
-    "typescript": ("plain", "openai", "openai-agents"),
+    "typescript": ("plain", "openai", "openai-agents", "ai-sdk"),
 }
 # Link the SDKs that the TypeScript toy agents need into the consumer, which has
 # no registry to install them from: argv is the installed folder and the consumer's.
@@ -48,7 +49,7 @@ LINK = """
 const { mkdirSync, symlinkSync } = require("node:fs");
 const { dirname, join } = require("node:path");
 const [installed, consumer] = process.argv.slice(1);
-for (const name of ["openai", "@openai/agents"]) {
+for (const name of ["openai", "@openai/agents", "ai", "@ai-sdk/openai"]) {
   const link = join(consumer, name);
   mkdirSync(dirname(link), { recursive: true });
   symlinkSync(join(installed, name), link, "junction");
@@ -152,11 +153,11 @@ def scaffolds(runtime, cli, scripts, root, check):
     """``perturb init --agent`` from the installed command line, then the host it
     writes: the plain toy agent's lines, which every language must print alike, in
     .NET the Microsoft.Extensions.AI one against the packaged adapter, and in
-    TypeScript those on the OpenAI SDK and the OpenAI Agents SDK. The main variant
-    is accepted and gated; the broken one fails the gate with its new findings,
-    the first of which reproduces (ADR 0057). On the model seam the broken agent
-    also refunds twice when its model asks for the refund twice in one answer,
-    which the main one's idempotent refund absorbs."""
+    TypeScript those on the OpenAI SDK, the OpenAI Agents SDK and the Vercel AI
+    SDK. The main variant is accepted and gated; the broken one fails the gate
+    with its new findings, the first of which reproduces (ADR 0057). On the model
+    seam the broken agent also refunds twice when its model asks for the refund
+    twice in one answer, which the main one's idempotent refund absorbs."""
     if runtime == "typescript":
         sdks = ROOT / "typescript/node_modules"
         assert sdks.is_dir(), "Run npm ci --prefix typescript --ignore-scripts first"

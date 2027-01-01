@@ -127,10 +127,11 @@ The TypeScript command line has `init --agent` too
 when one exists.
 
 - **Agents.** `plain` is the Python and C# agent of that name. `openai` is a
-  tool loop on the official OpenAI SDK, and `openai-agents` is an agent of the
-  OpenAI Agents SDK. These are the agents whose model and tools the TypeScript
-  harness wires on a real SDK in its tests. The Vercel AI SDK and LangChain are
-  tested for tools only, so they have no scaffold.
+  tool loop on the official OpenAI SDK, `openai-agents` is an agent of the
+  OpenAI Agents SDK, and `ai-sdk` is one of the Vercel AI SDK on its OpenAI
+  provider. These are the agents whose model and tools the TypeScript harness
+  wires on a real SDK in its tests. LangChain is tested for tools only, so it
+  has no scaffold.
 - **Two files that run as they are.** Node.js strips the types from 22.18, so
   the scaffold needs no build and no `tsconfig.json`. It uses only syntax that
   can be stripped.
@@ -145,7 +146,7 @@ Consequences:
 
 - `typescript/test/scaffold.test.ts` type-checks each scaffold strictly against
   the real SDKs, and runs `capabilities`, `accept`, `gate`, the broken gate and
-  `reproduce`. `conformance/install.py` runs the three from the packed tarball,
+  `reproduce`. `conformance/install.py` runs the four from the packed tarball,
   with the SDKs linked into a consumer that has no registry, and requires the
   plain host of every language to print the same bytes for every command.
 - Writing the `openai-agents` agent showed that a spread of a wired tool lost

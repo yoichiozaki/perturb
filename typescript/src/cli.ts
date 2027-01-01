@@ -86,7 +86,7 @@ after any command prints this text, and --version prints the version.
       run, explore: [--variant {broken,fixed}] [--out DIR] [--stop-file PATH]
       explore: [--budget N]
   init                   write experiments/refund.json to start from
-      [--agent {plain,openai,openai-agents}]
+      [--agent {plain,openai,openai-agents,ai-sdk}]
                          or a toy agent on this framework and the host that
                          explores, accepts, gates and reproduces it
   validate PATH          check definitions in a file or directory

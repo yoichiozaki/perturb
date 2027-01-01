@@ -194,7 +194,7 @@ The harness must state the same `workload` (an argument of `attach` in Python, `
 |---|---|---|
 | Python | `plain`, `agent-framework`, `openai-agents`, `langgraph` | `toy_agent.py` and `perturb_host.py` |
 | C# | `plain`, `extensions-ai` | `PerturbHost.csproj`, `Program.cs` and `ToyAgent.cs`, pinned to the SDK's version |
-| TypeScript | `plain`, `openai` (a tool loop on the OpenAI SDK), `openai-agents` (the OpenAI Agents SDK) | `toy-agent.mts` and `perturb-host.mts`, which Node.js 22.18 or later runs as they are |
+| TypeScript | `plain`, `openai` (a tool loop on the OpenAI SDK), `openai-agents` (the OpenAI Agents SDK), `ai-sdk` (the Vercel AI SDK) | `toy-agent.mts` and `perturb-host.mts`, which Node.js 22.18 or later runs as they are |
 
 None overwrites a file, and C# refuses a folder that holds any `.cs` or `.csproj`, which its project would compile. `python perturb_host.py accept --baseline perturb-baseline` (`dotnet run -- accept ...`, `node perturb-host.mts accept ...`) then writes the baseline, and `gate --baseline perturb-baseline --variant broken` exits 1 after printing:
 

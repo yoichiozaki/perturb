@@ -244,7 +244,7 @@ Searched 15 candidates of up to 2 faults; complete.
   ```
 
   `perturb init --agent plain` writes an agent and such a program to start from;
-  `openai` and `openai-agents` write one on that SDK.
+  `openai`, `openai-agents` and `ai-sdk` write one on that SDK.
 
 [`reference/support/typescript`](../reference/support/typescript) attaches an
 agent on the OpenAI SDK, and prints the same summaries as its Python and C#
@@ -538,6 +538,10 @@ Tools that the OpenAI Agents SDK has already built are told apart by their type
   pass the options instead, or state the tool with `wiring.offer`.
 - A tool that the provider runs, such as `webSearchTool()`, is refused too: give
   it to the agent as it is. Its work is part of the model's answer.
+
+The Vercel AI SDK's own built-in tools have an `execute` when your host runs
+them, as in `openai.tools.shell({ execute })`, and are wired like any other under
+the type that the model calls, here `shell`.
 
 The host must supply the entire map and actually use the checked snapshot.
 Calls through other objects, alternative entry points or captured originals
@@ -876,7 +880,7 @@ runtimes wrote. The built-in targets are `refund`, `rag`, `grounded-policy`,
 `delivery`, `parallel`, `refund.v1`, `policy.v1` and `authority.v1`.
 
 `init` writes `experiments/refund.json` and refuses to overwrite it.
-`init --agent plain|openai|openai-agents` writes a toy refund agent,
+`init --agent plain|openai|openai-agents|ai-sdk` writes a toy refund agent,
 `toy-agent.mts`, and its host, `perturb-host.mts`, instead, and overwrites
 neither. Node.js 22.18 or later runs `node perturb-host.mts explore` as it is
 ([guide](../docs/guide/attach.md#a-command-line-for-the-harness)).
@@ -1043,8 +1047,9 @@ The tests run the shared conformance vectors:
   and server;
 - `rule-ids.json` and `host.json` for the harness and its host.
 
-These three SDKs, the OpenAI Agents SDK, the Vercel AI SDK and
-`@langchain/core` are the package's only other development dependencies. No
+These three SDKs, the OpenAI Agents SDK, the Vercel AI SDK with its OpenAI
+provider and `@langchain/core` are the package's only other development
+dependencies. No
 module of the package imports them; the tests and the agent host in `hosts`
 do.
 

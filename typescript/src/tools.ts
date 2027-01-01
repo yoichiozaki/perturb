@@ -164,8 +164,7 @@ export function wireTools<E extends object, T extends Record<string, object>>(
       const name = String(key);
       const definition = Reflect.get(definitions, key) as Record<string, unknown>;
       const { part } = executor(name, definition);
-      // The model calls a built-in tool by its type.
-      const called = definition[part === null ? "name" : "type"];
+      const called = calledAs(definition, part);
       if (typeof called === "string" && called !== name) {
         throw new ValidationError(`Tool '${name}' is '${called}' to its framework; key it by the name the model calls`);
       }
@@ -252,6 +251,15 @@ function watch<E extends object>(wiring: Wiring<E>, name: string, definition: Re
   }
 }
 
+/** The name that the model calls a definition by, where it states one. */
+function calledAs(definition: Record<string, unknown>, part: Executor["part"]): unknown {
+  // A built-in tool goes by its type, which the AI SDK's OpenAI provider writes as openai.<type>.
+  const { type, id } = definition;
+  if (part !== null) return type;
+  const builtIn = type === "provider" && typeof id === "string" ? /^openai\.(?!custom$)(.+)$/.exec(id)?.[1] : undefined;
+  return builtIn ?? definition["name"];
+}
+
 /** The functions that run a definition: its own, or those of the part that its host gave a built-in tool. */
 interface Executor {
   readonly part: "shell" | "editor" | null;
@@ -285,7 +293,9 @@ const REFUSED: Readonly<Record<string, string>> = {
 
 /** Where a definition keeps the functions that run it. */
 function executor(name: string, definition: Record<string, unknown>): Executor {
-  const type = typeof definition["type"] === "string" ? definition["type"] : "";
+  // The AI SDK marks a tool that the provider runs.
+  const hosted = definition["type"] === "provider" && definition["isProviderExecuted"] === true;
+  const type = hosted ? "hosted_tool" : typeof definition["type"] === "string" ? definition["type"] : "";
   const holder = (part: Executor["part"]): Record<string, unknown> =>
     (part === null ? definition : (definition[part] ?? {})) as Record<string, unknown>;
   const builtIn = Object.hasOwn(BUILT_IN, type) ? [BUILT_IN[type] as Executor] : [];

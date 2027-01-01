@@ -10634,6 +10634,11 @@ HARNESS_TYPESCRIPT = [
         "ledger.refunds.length < 2",
     ),
     (
+        "../scaffold/ai-sdk.mts.tmpl",
+        "!ledger.refunds.includes(order)",
+        "ledger.refunds.length < 2",
+    ),
+    (
         "../scaffold/perturb-host.mts.tmpl",
         'variants: ["main", "broken"]',
         'variants: ["main"]',
@@ -10723,10 +10728,16 @@ HARNESS_TYPESCRIPT = [
     ),
     # A built-in tool of an SDK is wired through its host's methods, all of them,
     # or refused with what to do; one the host runs is never offered unseen.
+    ("tools.ts", "if (part !== null) return type;", "if (part !== null) void type;"),
     (
         "tools.ts",
-        'definition[part === null ? "name" : "type"]',
-        'definition[part === null ? "name" : "name"]',
+        'type === "provider" && typeof id === "string" ?',
+        'type === "provided" && typeof id === "string" ?',
+    ),
+    (
+        "tools.ts",
+        'definition["isProviderExecuted"] === true;',
+        'definition["isProviderExecuted"] === false;',
     ),
     (
         "tools.ts",
@@ -15803,6 +15814,7 @@ def check_typescript():
         "../scaffold/plain.mts.tmpl": "dist/test/scaffold.test.js",
         "../scaffold/openai.mts.tmpl": "dist/test/scaffold.test.js",
         "../scaffold/openai-agents.mts.tmpl": "dist/test/scaffold.test.js",
+        "../scaffold/ai-sdk.mts.tmpl": "dist/test/scaffold.test.js",
         "../scaffold/perturb-host.mts.tmpl": "dist/test/scaffold.test.js",
     }
     # A core mutation runs these suites first and the others only when they all
