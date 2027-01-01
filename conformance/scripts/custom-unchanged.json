@@ -1,0 +1,10 @@
+{
+  "name": "custom-unchanged",
+  "operations": {"fetch": "read"},
+  "steps": [
+    {"read": "fetch", "value": "same", "unchanged": true, "into": "answer"},
+    {"if": "answer", "is": "same", "then": [{"mark": "unchanged"}]},
+    {"mark": "done"}
+  ],
+  "metrics": {"errors": {"count": "errors"}}
+}

@@ -259,6 +259,8 @@ def gates(job=None, quick=False, gather=False):
     # The reference interpreter must still compute every vector; the suites
     # above already ran the three SDKs against them.
     yield [PY, "conformance/generate.py", "--check", "--oracle-only"]
+    if group == "checks" and not quick:
+        yield [PY, "conformance/mutations.py", "--common-mode"]
     yield [
         PY,
         "integrations/agents/table.py",

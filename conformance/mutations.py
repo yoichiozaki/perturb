@@ -164,6 +164,49 @@ SHARED = [
     ),
 ]
 
+COMMON_MODE = [
+    (
+        "R-CUSTOM-6",
+        [
+            (
+                "python/perturb/engine.py",
+                "except Unchanged:\n                            if self._plan.api_version != V3:\n",
+                "except Unchanged:\n                            if self._plan.api_version == V3:\n",
+            ),
+            (
+                "dotnet/Perturb/Trial.cs",
+                "catch (UnchangedException) when (experiment.ApiVersion == Experiment.V3) { }",
+                "catch (UnchangedException) when (experiment.ApiVersion != Experiment.V3) { }",
+            ),
+            (
+                "typescript/src/engine.ts",
+                "if (this.plan.apiVersion !== V3) {\n                  throw this.fail(new ValidationError(`Unchanged needs apiVersion ${V3}`));\n                }",
+                "if (this.plan.apiVersion === V3) {\n                  throw this.fail(new ValidationError(`Unchanged needs apiVersion ${V3}`));\n                }",
+            ),
+        ],
+    ),
+    (
+        "R-TIME-3",
+        [
+            (
+                "python/perturb/engine.py",
+                "member = min(awake, key=self._sleeping.__getitem__)",
+                "member = min(awake, key=lambda m: (self._sleeping[m][0], -self._sleeping[m][1]))",
+            ),
+            (
+                "dotnet/Perturb/Trial.cs",
+                "at.CompareTo(sleeping[earliest]) < 0",
+                "at.Time < sleeping[earliest].Time || (at.Time == sleeping[earliest].Time && at.Order > sleeping[earliest].Order)",
+            ),
+            (
+                "typescript/src/engine.ts",
+                "return wake < first || (wake === first && order < before) ? m : best;",
+                "return wake < first || (wake === first && order > before) ? m : best;",
+            ),
+        ],
+    ),
+]
+
 
 # The C# tests that check_dotnet runs for each mutant of the core.
 ORACLE = "|".join(
@@ -3127,6 +3170,10 @@ def check():
                 ignore=shutil.ignore_patterns("__pycache__"),
             )
             shutil.copy(ROOT / "conformance/loopback.py", scratch)
+            # test_oracle.py checks the scripts against the reference interpreter,
+            # which it imports as conformance.oracle from the working folder.
+            (Path(scratch) / "conformance").mkdir()
+            shutil.copy(ROOT / "conformance/oracle.py", Path(scratch) / "conformance")
 
             def verify(*options):
                 return subprocess.run(
@@ -13794,16 +13841,140 @@ def check_shared():
         )
 
 
+def check_common_mode():
+    """Prove oracle vectors catch one shared custom and time defect in all SDKs."""
+    top = {".git", ".hypothesis", "artifacts", "dist", "site"}
+
+    def ignore(folder, names):
+        # bin and obj are a .NET project's build output, but a package under
+        # node_modules keeps its commands in bin (typescript/bin/tsc).
+        built = () if "node_modules" in Path(folder).parts else ("bin", "obj")
+        skip = shutil.ignore_patterns(
+            ".venv*", "*_cache", *built, "TestResults", "__pycache__"
+        )(folder, names)
+        return skip | (top & set(names) if Path(folder) == ROOT else set())
+
+    with TemporaryDirectory() as scratch:
+        root = Path(scratch) / "repo"
+        shutil.copytree(ROOT, root, ignore=ignore, symlinks=True)
+        env = {**os.environ, "PYTHONPATH": str(root / "python")}
+        changed = []
+        for _, edits in COMMON_MODE:
+            for relative, old, new in edits:
+                path = root / relative
+                content = path.read_text(encoding="utf-8")
+                assert content.count(old) == 1, (relative, old)
+                changed.append((path, content))
+                path.write_text(content.replace(old, new), encoding="utf-8")
+
+        dotnet = subprocess.run(
+            ["dotnet", "build", "dotnet/Perturb.Cli", "-c", "Release"],
+            cwd=root,
+            capture_output=True,
+        )
+        assert dotnet.returncode == 0, (dotnet.stdout, dotnet.stderr)
+        npm = shutil.which("npm") or "npm"
+        typescript = subprocess.run(
+            [npm, "run", "build"], cwd=root / "typescript", capture_output=True
+        )
+        assert typescript.returncode == 0, (
+            typescript.stdout[-4000:],
+            typescript.stderr[-4000:],
+        )
+        comparison = subprocess.run(
+            [sys.executable, "-B", "conformance/compare.py"],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            timeout=3600,
+        )
+        assert comparison.returncode == 0, (
+            "compare.py detected common-mode mutations",
+            comparison.stdout[-4000:],
+            comparison.stderr[-4000:],
+        )
+
+        python_vectors = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-m",
+                "pytest",
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                "python/tests/test_oracle.py",
+            ],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert (
+            python_vectors.returncode == 1 and "AssertionError" in python_vectors.stdout
+        ), (
+            python_vectors.returncode,
+            python_vectors.stdout[-4000:],
+        )
+        assert "custom-unchanged/c1/v3" in python_vectors.stdout
+        assert "time-gather/c1/v3" in python_vectors.stdout
+
+        dotnet_vectors = subprocess.run(
+            [
+                "dotnet",
+                "test",
+                "dotnet/Perturb.Tests",
+                "-c",
+                "Release",
+                "--filter",
+                "FullyQualifiedName~ScriptTests",
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+        )
+        assert dotnet_vectors.returncode == 1, (
+            dotnet_vectors.returncode,
+            dotnet_vectors.stdout[-4000:],
+        )
+        assert "custom-unchanged/c1/v3" in dotnet_vectors.stdout
+        assert "time-gather/c1/v3" in dotnet_vectors.stdout
+
+        typescript_vectors = subprocess.run(
+            [
+                "node",
+                "--test",
+                "--test-timeout=60000",
+                "--test-reporter=dot",
+                "dist/test/oracle.test.js",
+            ],
+            cwd=root / "typescript",
+            capture_output=True,
+            text=True,
+        )
+        assert typescript_vectors.returncode == 1, (
+            typescript_vectors.returncode,
+            typescript_vectors.stdout[-4000:],
+        )
+        assert "custom-unchanged/c1/v3" in typescript_vectors.stdout
+        assert "time-gather/c1/v3" in typescript_vectors.stdout
+        print("compare.py stayed green; all three SDKs failed both oracle controls")
+
+
 def main(argv):
     global JOBS, SHARD
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--shared", action="store_true")
+    parser.add_argument("--common-mode", action="store_true")
     parser.add_argument("--part", choices=["python", "dotnet", "typescript"])
     parser.add_argument("--shard", type=_shard, default=(1, 1))
     parser.add_argument("--jobs", type=_jobs, default=JOBS)
     args = parser.parse_args(argv)
     if args.shared:
         check_shared()
+        return
+    if args.common_mode:
+        check_common_mode()
         return
     JOBS, SHARD = args.jobs, args.shard
     parts = {"python": check, "dotnet": check_dotnet, "typescript": check_typescript}

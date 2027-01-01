@@ -115,6 +115,23 @@ Attempts (`v3alpha1`):
 - **R-ATTEMPT-2.** A `defer` is `applied` when an event other than a note or an outage transition was recorded while it held its call (a mark, or an event of another call, an `unknown` included), and `ineffective` otherwise. It holds its call after the call's last injection, and the deferrals of one call wait together, so they record one exposure. Readers refuse a deferral recorded `applied` whose call commits, or records `unknown`, or whose row ends, when only notes, transitions, that call's own injections and marks recorded while the call still owed an injection were recorded since its injection; and they refuse a call whose deferrals record different exposures.
 - **R-ATTEMPT-3.** A call records `gather` only when a member of a gather of two or more members made it.
 
+Registered custom kinds:
+
+- **R-CUSTOM-1.** A custom kind is selectable only when the host registers its handler; selection uses the same operation, agent, `after`, invocation, window, chance and limit rules as any other fault. The injection names the selected definition rule, not the handler registration.
+- **R-CUSTOM-2.** A custom handler defaults to the `admit` phase. Selected effects run in definition order within their phase; a continuing custom kind does not skip later rules in its phase. A `v3alpha1` definition is refused when two selectable rules could act in the same later phase of one call.
+- **R-CUSTOM-3.** A custom handler returning `fail` ends that call, records `stop: true` and `exposure: "applied"`, and raises the injected custom kind. Later selected effects on that call are not applied.
+- **R-CUSTOM-4.** A custom handler returning `continue` records `stop: false` and `exposure: "unknown"` until the host reports its effect. It does not itself change the operation's result; later selected effects and the operation continue in order.
+- **R-CUSTOM-5.** `session.expose(attempt, rule, applied)` / `trial.Expose(attempt, rule, applied)` resolves exactly the pending custom injection for that call and rule to `applied` or `ineffective`. A duplicate, unmatched or non-boolean report is a host defect. A report not made before the arm ends leaves exposure `unknown`, so a treatment rule without another applied injection is `unexposed-N`.
+- **R-CUSTOM-6.** When a replacement raises `Unchanged` in `v3alpha1`, its `replace` injection is `stop: false` and `ineffective`; the call continues through later selected effects and the real read. The handler for a separately selected custom kind cannot convert that `Unchanged` into an applied replacement or report exposure for the replacement ([ADR 0073](../docs/adr/0073-a-replacement-that-changed-nothing.md)).
+
+Virtual time:
+
+- **R-TIME-1.** A `v3alpha1` definition that declares `domains` is timed, even if no outage rule uses a domain. Each arm starts at virtual time zero. Untimed definitions and `v1` do not record virtual time.
+- **R-TIME-2.** In a timed arm, `session.clock.sleep(ms)` / `trial.Clock.SleepAsync(ms)` advances virtual time without waiting in real time and emits no event. A `delay` injection is recorded at its start time; the clock then advances by `ms`, recording any due outage releases at their own times before another event. An injected `timeout` is immediate and does not advance virtual time.
+- **R-TIME-3.** When no gather member is running, a member waiting for an operation goes first by member index. Otherwise a sleeping member wakes by `(wake-up time, registration order)`; only when none sleeps do deferred members resume in defer order. A gather delay releases the operation lock and sleeps its member until its wake-up, allowing other members to run first.
+- **R-TIME-4.** The clock cannot exceed 86,400,000 ms. A sleep or delay beyond that limit aborts the arm; an invalid duration or a wait that would pass another sleeping member's wake-up while holding the operation lock is Infrastructure Error. The real `deadline_ms`, caller cancellation and host stop remain real-time controls and do not derive from virtual time.
+- **R-TIME-5.** Every event in a timed record, including outage transitions, carries integer `time`, the arm clock when recorded, and times never decrease. Untimed records omit `time`; timed control arms have `time` but no treatment transitions. Sleeps outside an operation record no event, so a reader can validate timestamps and transitions but cannot infer the host's invisible waits.
+
 Outcomes:
 
 - **R-OUT-1.** `require` and `before` read marks only; `reset` makes `before` need its prior mark again.
@@ -127,7 +144,7 @@ Outcomes:
 - **R-OUT-8.** A trial runs its control first and its treatment only after a Passed control.
 - **R-OUT-9.** The run is `passed` when every planned arm passed and every treatment has injection evidence, `violation` when any arm, control or treatment, is Failed, and `incomplete` otherwise.
 
-The workloads keep marks out of a gather member until its first operation, because the contract leaves the order of marks outside operations to timing. The oracle covers no custom kinds, facts, profiles, evaluators, metric relations, sampling declarations, outages, virtual time, deadlines or exploration. A reader cannot see gather members or the order in which held calls resume, so `R-GATHER-*`, `R-ATTEMPT-3`, `R-OUT-6` and `R-OUT-7` have no forged records, and `R-ATTEMPT-1` and `R-ATTEMPT-2` only those that a record alone refutes.
+The workloads keep marks out of a gather member until its first operation, because the contract leaves the order of marks outside operations to timing. The oracle covers registered custom kinds and virtual-time sleeps, delays and gather wake-up order. It does not cover facts, profiles, evaluators, metric relations, sampling declarations, outage transitions, real-time deadlines or exploration. A reader cannot see gather members or the order in which held calls resume, so `R-GATHER-*`, `R-ATTEMPT-3`, `R-OUT-6` and `R-OUT-7` have no forged records, and `R-ATTEMPT-1`, `R-ATTEMPT-2`, `R-CUSTOM-*` and `R-TIME-*` only those that a record alone refutes.
 
 ## Reader rules
 

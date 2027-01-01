@@ -1,0 +1,15 @@
+{
+  "name": "custom-continue",
+  "operations": {"work": "call"},
+  "handlers": {
+    "throttle": {"effect": "continue"},
+    "rewrite": {"effect": "continue", "phase": "response"}
+  },
+  "steps": [
+    {"try": [{"call": "work"}], "catch": [{"count": "errors"}]},
+    {"if": "throttle", "is": "yes", "then": [{"expose": "applied"}]},
+    {"if": "rewrite", "is": "yes", "then": [{"expose": "ineffective"}]},
+    {"mark": "done"}
+  ],
+  "metrics": {"errors": {"count": "errors"}}
+}
