@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Perturb treatment statistics (stats.json)",
+  "description": "The treatments of a run record, or of every record of a pool (its statistics), and of each side of a comparison. Evaluable treatments are Passed or Failed rows with injection evidence and only check-N issues; in perturb.dev/v3alpha1 also a treatment whose issues are exactly unhandled, or end with exhausted, when every rule has an inject event that applied (ADR 0060, ADR 0062). This schema cannot relate the counts; writers and the conformance suite hold what the contract states beyond it: suppressed = planned - treated, excluded = treated - evaluated, failed and distinct are at most evaluated, failure_rate = failed / evaluated, and wilson95 is the Wilson 95% score interval of failed in evaluated (z = 1.959963984540054) that contains failure_rate, reported by the rule of the definition's sampling (ADR 0027), with a lower end of exactly 0 when no treatment failed and an upper end of exactly 1 when all did.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["planned", "treated", "suppressed", "evaluated", "failed", "excluded", "distinct", "failure_rate", "wilson95"],
+  "properties": {
+    "planned": {"type": "integer", "minimum": 1, "maximum": 10000, "description": "The design's trials, summed over a pool's records."},
+    "treated": {"$ref": "#/$defs/count", "description": "The treatment rows."},
+    "suppressed": {"$ref": "#/$defs/count", "description": "Planned treatments that never ran, because their control did not pass or the run stopped: planned - treated."},
+    "evaluated": {"$ref": "#/$defs/count", "description": "The evaluable treatments."},
+    "failed": {"$ref": "#/$defs/count", "description": "The evaluable treatments that failed."},
+    "excluded": {"$ref": "#/$defs/count", "description": "Treatments that ran but cannot be evaluated: treated - evaluated."},
+    "distinct": {"$ref": "#/$defs/count", "description": "The patterns of the evaluable treatments: what a row records apart from its trial number, across a pool's records."},
+    "failure_rate": {"type": ["number", "null"], "minimum": 0, "maximum": 1, "description": "failed / evaluated; null when nothing was evaluated."},
+    "wilson95": {
+      "oneOf": [{"type": "null"}, {"$ref": "#/$defs/interval"}],
+      "description": "The Wilson 95% interval of the failure rate. Reported for independent sampling whenever a treatment was evaluated, never for scripted sampling, and when the sampling is undeclared only for more than one distinct pattern."
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"evaluated": {"const": 0}}},
+      "then": {"properties": {"failed": {"const": 0}, "distinct": {"const": 0}, "failure_rate": {"const": null}, "wilson95": {"const": null}}},
+      "else": {"properties": {"distinct": {"minimum": 1}, "failure_rate": {"type": "number"}}}
+    },
+    {
+      "if": {"properties": {"failed": {"const": 0}}},
+      "then": {"properties": {"failure_rate": {"enum": [0, null]}, "wilson95": {"prefixItems": [{"const": 0}]}}}
+    }
+  ],
+  "$defs": {
+    "count": {"type": "integer", "minimum": 0, "maximum": 10000},
+    "interval": {
+      "type": "array",
+      "prefixItems": [
+        {"type": "number", "minimum": 0, "maximum": 1, "description": "The lower end."},
+        {"type": "number", "minimum": 0, "maximum": 1, "description": "The upper end, at least the lower one."}
+      ],
+      "minItems": 2,
+      "items": false
+    }
+  }
+}

@@ -2036,6 +2036,23 @@ Qualified by run 53031390125, dispatched on the branch at `c6bdbd6`: all 47 jobs
 
 Remaining for #95: the invalid-input matrix per reader; schemas for stats, pool and comparison; Draft 2020-12 `prefixItems` and conditionals; the checks beyond JSON Schema; and the XML declaration difference between `Reports.cs` and `reporting.py`.
 
+### Schemas for the derived files (#95, slice 2)
+
+`spec/stats.schema.json`, `spec/pool.schema.json` and `spec/comparison.schema.json` state the three files that no schema covered. They use `prefixItems` for an interval's two ends and 16 conditions for fields that depend on each other. The contract lists what they relate and the relations no schema can state.
+
+How it is tested:
+- `python/tests/test_outputs.py` validates every kind of file the writers produce: 12 statistics, 12 pools that cover every assurance reason, and 30 comparisons that cover every method and verdict, unpaired and paired.
+- It also validates the files as `report` and `report_pool` write them, and the 20 derived files of the committed live results.
+- It checks that the written fields follow the schemas' order. With `before` and `after` swapped in the schema, that test fails alone.
+- 46 edits that no writer makes are refused, each valid before its edit. A test removes each condition in turn and requires one of them to pass, so every condition is needed.
+- `conformance/compare.py` validates every `stats.json`, `pool.json` and `comparison.json` in `same_files`, which every command-line comparison of the three runtimes calls.
+
+No writer or reader changed, so there are no mutation controls: the conditions' own control is that removal test.
+
+The XML declaration item was already resolved (the issue comment says why). Remaining for #95:
+- the invalid-input matrix per reader, after the v3 freeze gives it a corpus;
+- the enumerated checks of the records beyond JSON Schema.
+
 ### Progress on the 2.0 issues
 Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, [#48](https://github.com/yoichiozaki/perturb/issues/48) in `ba7f9bb`, [#56](https://github.com/yoichiozaki/perturb/issues/56) in `768c022`, [#55](https://github.com/yoichiozaki/perturb/issues/55) in `fd438d7`, [#57](https://github.com/yoichiozaki/perturb/issues/57) in `057560e`, [#58](https://github.com/yoichiozaki/perturb/issues/58) in `66f485d`, [#59](https://github.com/yoichiozaki/perturb/issues/59) in `5d91009`, [#61](https://github.com/yoichiozaki/perturb/issues/61) in `3383737`, [#62](https://github.com/yoichiozaki/perturb/issues/62) in `ebe3815`, [#63](https://github.com/yoichiozaki/perturb/issues/63) in `a7bf7a3`, [#65](https://github.com/yoichiozaki/perturb/issues/65) in `f8b377e`, [#66](https://github.com/yoichiozaki/perturb/issues/66) in `caeb190`, [#67](https://github.com/yoichiozaki/perturb/issues/67) in `3eac927`, [#68](https://github.com/yoichiozaki/perturb/issues/68) in `a356814`, [#69](https://github.com/yoichiozaki/perturb/issues/69) in `98d0732`, [#71](https://github.com/yoichiozaki/perturb/issues/71) in `ce32160`, the delegated [#92](https://github.com/yoichiozaki/perturb/issues/92) in `dd36914` (pull request #99), the delegated [#64](https://github.com/yoichiozaki/perturb/issues/64) in `cf73ca3` (pull request #101) and the delegated [#60](https://github.com/yoichiozaki/perturb/issues/60) in `5385920` (pull request #98), the delegated [#70](https://github.com/yoichiozaki/perturb/issues/70) in `578f445` (pull request #100; its six C# mutation controls were caught by hand after the merge, and `Check.Arm` from #72 passes through the factory because nulls are not written).
 

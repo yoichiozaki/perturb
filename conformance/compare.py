@@ -35,6 +35,19 @@ RECORD = Draft202012Validator(
         "experiment.schema.json", Resource.from_contents(PLAN)
     ),
 )
+# The files a report, pool or comparison derives from records (#95).
+DERIVED = {
+    f"{name}.json": Draft202012Validator(
+        json.loads(Path(f"spec/{name}.schema.json").read_bytes()),
+        registry=Registry().with_resource(
+            "stats.schema.json",
+            Resource.from_contents(
+                json.loads(Path("spec/stats.schema.json").read_bytes())
+            ),
+        ),
+    )
+    for name in ("stats", "pool", "comparison")
+}
 
 
 def invoke(cmd, *args, expected=0):
@@ -156,9 +169,13 @@ def file_evidence(raw, name):
 def same_files(*sides, names=("run.json", "stats.json", "junit.xml", "report.html")):
     """The .NET and TypeScript writers copy Python's bytes, line endings
     included (ADR 0038, ADR 0046): the same files from each command line on
-    each platform, apart from the manifest."""
+    each platform, apart from the manifest. Each derived file follows its
+    schema."""
     assert len(sides) > 1, sides
     for name in names:
+        if name in DERIVED:
+            for side in sides:
+                DERIVED[name].validate(json.loads((side / name).read_bytes()))
         ours, *theirs = (
             file_evidence((side / name).read_bytes(), name) for side in sides
         )

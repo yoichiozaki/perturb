@@ -578,6 +578,13 @@ The three command lines gain `perturb migrate PATH [--check] [--out PATH]` ([ADR
 - **Records.** Migrate refuses a record. Keep old records as they are; `replay`, `report` and `compare` read them under their own contract.
 - **Usage.** The usage text and the choice list of an unknown command name `migrate`, in the three command lines.
 
+### Schemas for the derived files (1.21.0)
+
+[`spec/stats.schema.json`](../spec/stats.schema.json), [`spec/pool.schema.json`](../spec/pool.schema.json) and [`spec/comparison.schema.json`](../spec/comparison.schema.json) state the shapes of `stats.json`, `pool.json` and `comparison.json` ([#95](https://github.com/yoichiozaki/perturb/issues/95)). No writer, reader, file or exit code changes: the schemas describe what every 1.x version writes, for `v1` and `v3alpha1` records alike.
+
+- **References.** `pool.schema.json` and `comparison.schema.json` refer to `stats.schema.json` by that name, as `explore.schema.json` refers to `run.schema.json`, so a validator needs the three in one registry or folder.
+- **Conditions.** Beyond types and ranges the schemas relate fields that depend on each other, for example that nothing evaluated has no rate, that an `exact` comparison has no interval, and that `improved` has a negative difference. The [contract](../spec/contract.md) lists the relations no schema can state.
+
 ### Reproducible NuGet packages (1.21.0)
 
 One commit packs to the same `.nupkg` bytes in any git checkout with the same .NET SDK ([#41](https://github.com/yoichiozaki/perturb/issues/41)). The packages hold the same files and APIs as before.
