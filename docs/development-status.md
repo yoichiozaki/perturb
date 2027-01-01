@@ -2019,6 +2019,23 @@ Hosted evidence, run 53007245467 of `5efa036`:
 
 Next test, done: in run 53025859136 of `3871642`, macOS's second checkout packed the bytes of its first. Linux and macOS packed the same three packages again: `894c47cb…`, `beac3c3f…` and `1b2529f7…`.
 
+### Canonical evidence bytes (#95, slice 1)
+
+Merged from pull request #112 as `095b3c9` ([ADR 0080](adr/0080-canonical-evidence-bytes.md)).
+
+What it added:
+- The contract's section "Canonical evidence bytes" and schemas that list their `properties` in the canonical order.
+- Native writers in the three runtimes: `_encoding.py`, `CanonicalJson.cs` and the encoder in `model.ts`.
+- [`conformance/encoding.json`](../conformance/encoding.json), with the exact bytes each value must take.
+- A byte-for-byte comparison of the evidence prefix of the three command lines' `v3alpha1` records.
+- Mutation controls for each rule and runtime.
+
+A review of the hosted gate found that two older controls on the indented-or-compact finding writer survived. The early return for `v3alpha1` left that branch reachable by no test, and no valid v1 definition reaches it: v1 allows at most 16 faults and 32 checks, with 64-character labels. Tests now call the writer in each runtime with a deliberately oversized plan, and both controls are caught.
+
+Qualified by run 53031390125, dispatched on the branch at `c6bdbd6`: all 47 jobs and the host gathers passed on Windows and Linux.
+
+Remaining for #95: the invalid-input matrix per reader; schemas for stats, pool and comparison; Draft 2020-12 `prefixItems` and conditionals; the checks beyond JSON Schema; and the XML declaration difference between `Reports.cs` and `reporting.py`.
+
 ### Progress on the 2.0 issues
 Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, [#48](https://github.com/yoichiozaki/perturb/issues/48) in `ba7f9bb`, [#56](https://github.com/yoichiozaki/perturb/issues/56) in `768c022`, [#55](https://github.com/yoichiozaki/perturb/issues/55) in `fd438d7`, [#57](https://github.com/yoichiozaki/perturb/issues/57) in `057560e`, [#58](https://github.com/yoichiozaki/perturb/issues/58) in `66f485d`, [#59](https://github.com/yoichiozaki/perturb/issues/59) in `5d91009`, [#61](https://github.com/yoichiozaki/perturb/issues/61) in `3383737`, [#62](https://github.com/yoichiozaki/perturb/issues/62) in `ebe3815`, [#63](https://github.com/yoichiozaki/perturb/issues/63) in `a7bf7a3`, [#65](https://github.com/yoichiozaki/perturb/issues/65) in `f8b377e`, [#66](https://github.com/yoichiozaki/perturb/issues/66) in `caeb190`, [#67](https://github.com/yoichiozaki/perturb/issues/67) in `3eac927`, [#68](https://github.com/yoichiozaki/perturb/issues/68) in `a356814`, [#69](https://github.com/yoichiozaki/perturb/issues/69) in `98d0732`, [#71](https://github.com/yoichiozaki/perturb/issues/71) in `ce32160`, the delegated [#92](https://github.com/yoichiozaki/perturb/issues/92) in `dd36914` (pull request #99), the delegated [#64](https://github.com/yoichiozaki/perturb/issues/64) in `cf73ca3` (pull request #101) and the delegated [#60](https://github.com/yoichiozaki/perturb/issues/60) in `5385920` (pull request #98), the delegated [#70](https://github.com/yoichiozaki/perturb/issues/70) in `578f445` (pull request #100; its six C# mutation controls were caught by hand after the merge, and `Check.Arm` from #72 passes through the factory because nulls are not written).
 
@@ -2193,7 +2210,7 @@ Next test: a push run in which every `mutations-python` and `mutations-typescrip
 
 Found on 2026-12-31: every `pull_request` run of the gate on a `copilot/` branch was cancelled within one to five minutes of starting or rerunning, each with the annotation "The run was canceled by @yoichiozaki". Push runs on `main` were never cancelled. The cancellations do not come from a workflow: `ci.yml` cancels only an older run of the same pull request, the auto-merge workflow cancels nothing, and `scope.py` only reads the API. Three bursts followed the start of a Copilot cloud agent session (17:22, 18:27 and 19:35 UTC), but later ones came with no session running. The actor is not known.
 
-A run of the same workflow dispatched on the branch was not cancelled, and its `qualified` check counts for the head commit: `gh workflow run ci.yml --ref BRANCH -f macos=false` (`53030134702` and four more).
+A run of the same workflow dispatched on the branch was not cancelled: `gh workflow run ci.yml --ref BRANCH -f macos=false` (`53030134702` and four more). The failed `qualified` of a cancelled pull request run on the same commit still blocks the merge, so a pull request whose dispatched run passed on its head is squash-merged as admin. #112 was the first, after run 53031390125.
 
 Two flakes reddened `main` under that load, and each now names or avoids its cause:
 - **TypeScript.** One TypeScript mutation baseline on Windows (run 52985777255) reported `# cancelled 1` after 77 s, so one test hung past `--test-timeout=60000`. The baseline's assertion printed only the last 4,000 bytes of the TAP report, which did not name the test. It now prints every `not ok` test with the lines that say why.
