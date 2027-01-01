@@ -2108,6 +2108,66 @@ def verify_profiles():
     )
 
 
+def verify_distill():
+    """Distil selected failures, including a provider error, byte for byte."""
+    vectors = json.loads(Path("conformance/distill.json").read_bytes())
+    with TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        cases = (
+            (
+                vectors["record"],
+                vectors["trial"],
+                vectors["script"],
+                vectors["faults"],
+            ),
+            (
+                vectors["providerErrorRecord"],
+                vectors["providerErrorTrial"],
+                vectors["providerErrorScript"],
+                vectors["providerErrorFaults"],
+            ),
+        )
+        for index, (record, trial, script, faults) in enumerate(cases):
+            outputs = []
+            for name, cli in THREE:
+                output = directory / f"{index}-{name}.json"
+                invoke(
+                    cli,
+                    "distill",
+                    record,
+                    "--trial",
+                    str(trial),
+                    "--out",
+                    output,
+                )
+                data = output.read_bytes()
+                definition = json.loads(data)
+                Draft202012Validator(PLAN).validate(definition)
+                assert definition["apiVersion"] == "perturb.dev/v3alpha1"
+                assert definition["trials"] == 1
+                assert definition["script"] == script
+                assert len(definition["faults"]) == len(faults)
+                for actual, expected in zip(definition["faults"], faults, strict=True):
+                    assert {key: actual[key] for key in expected} == expected
+                outputs.append(data)
+            assert outputs[0] == outputs[1] == outputs[2]
+        for name, cli in THREE:
+            for trial in [vectors["passingTrial"], *vectors["outOfRangeTrials"]]:
+                refused = directory / f"{name}-{trial}.json"
+                invoke(
+                    cli,
+                    "distill",
+                    vectors["record"],
+                    "--trial",
+                    str(trial),
+                    "--out",
+                    refused,
+                    expected=2,
+                )
+                assert not refused.exists()
+    print("Distillation: all three CLIs agree on both scripts and exact fault sites")
+
+
 def verify_outage():
     """The exit test of #37: a refund's reply is lost while payments go down
     with their status check for thirty virtual seconds. All three CLIs write
@@ -3664,6 +3724,7 @@ def main():
     verify_migrate()
     verify_facts()
     verify_tolerance()
+    verify_distill()
     verify_outage()
     verify_budgets()
     verify_reconciled()

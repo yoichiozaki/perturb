@@ -28,7 +28,7 @@ from mutations import (
     check_reference_python,
 )
 from perturb import SemanticRun
-from perturb.reporting import exit_code, read_record, report
+from perturb.reporting import distill, exit_code, read_record, report
 from referencing import Registry, Resource
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -156,6 +156,178 @@ def delivered_replies(python, native, output, *, focused=False):
                 assert run == reference.setdefault(case, run), (language, api, case)
                 outcomes[outcome] += 1
             print(vectors["profile"], language, api, dict(outcomes))
+
+
+def distilled_trials(python, native, output):
+    """Score every prespecified failure on its source SDK, not distinct scripts."""
+    agents = ROOT / "integrations/agents"
+    hosts = {
+        "python": [python, "-I", agents / "refund_agent.py"],
+        "dotnet": ["dotnet", native],
+    }
+    output.mkdir(parents=True, exist_ok=True)
+
+    def replay(language, api, case, definition, variant):
+        path = output / f"{case}.json"
+        path.write_text(json.dumps(definition), encoding="utf-8")
+        folder = output / case / language / variant
+        process = subprocess.run(
+            [
+                *hosts[language],
+                path,
+                "--variant",
+                variant,
+                "--api",
+                api,
+                "--out",
+                folder,
+            ],
+            capture_output=True,
+            timeout=120,
+        )
+        key = case, language, variant
+        if process.returncode not in (0, 1, 3):
+            raise RuntimeError(key, process.returncode, process.stderr)
+        run = read_record(folder / "run.json")
+        assert run.variant == variant and run.design.definition() == definition, key
+        assert run.manifest["perturb.sdk"] == language and run.manifest["api"] == api
+        assert run.manifest["model"] == (
+            "recorded" if "script" in definition else "scripted"
+        )
+        assert not any(e.kind == "inject" for e in run.results[0].events), key
+        assert exit_code(run) == process.returncode, key
+        return run
+
+    def applied(run):
+        return [
+            (e.rule, e.name, e.exposure)
+            for e in run.results[-1].events
+            if e.kind == "inject"
+        ] == [
+            (i, fault.kind, "applied") for i, fault in enumerate(run.design.faults, 1)
+        ]
+
+    def reproduced(run):
+        # A broken control can also exit 1 with two refunds. It suppressed
+        # the treatment and is not a reproduction of the injected failure.
+        if len(run.results) != 2 or not applied(run):
+            return False
+        control, treatment = run.results
+        commits = [
+            e.seq
+            for e in treatment.events
+            if e.kind == "commit" and e.name == "issue_refund"
+        ]
+        injections = [e.seq for e in treatment.events if e.kind == "inject"]
+        return (
+            control.outcome == "Passed"
+            and control.metrics.get("refunds") == 1
+            and treatment.outcome == "Failed"
+            and treatment.issues == ("check-2",)
+            and treatment.metrics.get("refunds") == len(commits) == 2
+            and len(injections) > 0
+            and commits[0] < injections[0] <= injections[-1] < commits[1]
+        )
+
+    def evidence(run):
+        row = run.results[-1]
+        count = sum(e.kind == "inject" and e.exposure == "applied" for e in row.events)
+        return (
+            f"{row.arm} {row.outcome} {','.join(row.issues)} "
+            f"refunds={row.metrics.get('refunds')} applied={count}"
+        )
+
+    corpus = json.loads((agents / "distill-corpus.json").read_bytes())
+    trials = {}
+    for source in corpus["records"]:
+        path = ROOT / source["path"]
+        record = read_record(path)
+        language = record.manifest["perturb.sdk"]
+        for trial in source["trials"]:
+            case = f"{language}-{trial}"
+            assert case not in trials
+            trials[case] = (language, record.manifest["api"], path, trial)
+    assert len(trials) == 11
+
+    def score(case):
+        language, api, path, trial = trials[case]
+        definition = distill(path, trial).definition()
+        run = replay(language, api, case, definition, "broken")
+        fixed = replay(language, api, case, definition, "fixed")
+        fixed_exit = exit_code(fixed)
+        reproduced_trial = reproduced(run) and fixed_exit == 0
+        if len(run.results) != 2:
+            reason = (
+                f"control {run.results[0].outcome} "
+                f"{','.join(run.results[0].issues)}; treatment suppressed"
+            )
+        elif reproduced(run):
+            reason = (
+                "control passed; applied faults caused a second refund and check-2; "
+                f"fixed exit {fixed_exit}"
+            )
+        else:
+            control, treatment = run.results
+            reason = (
+                f"control {control.outcome}/{control.metrics.get('refunds')} refunds; "
+                f"treatment {treatment.outcome} {','.join(treatment.issues)} "
+                f"{treatment.metrics.get('refunds')} refunds; "
+                f"{sum(e.kind == 'inject' and e.exposure == 'applied' for e in treatment.events)} "
+                "applied injections"
+            )
+            reason += f"; fixed exit {fixed_exit}"
+        return path.relative_to(ROOT).as_posix(), trial, reproduced_trial, reason, run
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        scored = list(pool.map(score, trials))
+    print("record\ttrial\treproduced\treason")
+    for record, trial, success, reason, _ in scored:
+        print(f"{record}\t{trial}\t{'yes' if success else 'no'}\t{reason}")
+    total = sum(success for _, _, success, _, _ in scored)
+    print(
+        f"Distilled broken failures with fixed-host exit 0: {total}/{len(trials)}",
+        flush=True,
+    )
+
+    vector = json.loads((ROOT / "conformance/distill.json").read_bytes())
+    outage = distill(ROOT / vector["record"], vector["trial"]).definition()
+    ack = distill(
+        agents / "results/dotnet/gpt-6-luna/ack-loss/broken/run.json", 1
+    ).definition()
+    scripted = {k: v for k, v in ack.items() if k != "script"}
+    # Change a real model response so the expected lookup never runs. Even
+    # with an idempotent tool and one refund, that treatment must not pass.
+    divergent = {
+        **ack,
+        "faults": [{**ack["faults"][0], "operation": "model", "kind": "unknown_tool"}],
+    }
+    suppressed = []
+    for case, definition, variant, code in (
+        ("trial-3", outage, "broken", 1),
+        ("trial-3", outage, "fixed", 0),
+        ("ack-scripted", scripted, "guarded", 0),
+        ("ack-recorded", ack, "guarded", 1),
+        ("ack-recorded", ack, "fixed", 0),
+        ("divergent", divergent, "fixed", 3),
+    ):
+        py, cs = [
+            replay(language, "chat", case, definition, variant) for language in hosts
+        ]
+        assert py == cs and exit_code(py) == code, (case, variant)
+        print("Offline", case, variant, evidence(py), "identical SDK evidence")
+        if code == 1:
+            if not reproduced(py):
+                suppressed.append((case, variant))
+        else:
+            control, treatment = py.results
+            assert control.metrics["refunds"] == treatment.metrics["refunds"] == 1
+            assert applied(py)
+            assert treatment.issues == (("diverged",) if code == 3 else ())
+    if 10 * total < 9 * len(trials) or suppressed:
+        raise AssertionError(
+            f"Distillation release gate: {total}/{len(trials)} reproduced (need 90%); "
+            f"missing counterexamples: {suppressed}"
+        )
 
 
 def adapter_tests(tests, output):
@@ -428,6 +600,7 @@ def sdk_tests(python):
         timeout=300,
     ).stdout
     assert b"a parametrized pytest test" in printed, printed
+    distilled_trials(python, agent, OUT / "distill")
 
 
 def tests_only():

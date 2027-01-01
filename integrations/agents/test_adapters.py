@@ -24,6 +24,7 @@ from perturb import (
     Fact,
     Fault,
     Receipt,
+    RecordedScript,
     SemanticPlan,
     SemanticRun,
     Session,
@@ -40,7 +41,7 @@ from perturb.adapters.agent_framework import PerturbMiddleware
 from perturb.adapters.agent_framework import attach as attach_agent
 from perturb.adapters.mcp import INTERVENTIONS as WIRE
 from perturb.adapters.mcp import WireTransport
-from perturb.adapters.scripted import ScriptedModel, ToolCall, Turn
+from perturb.adapters.scripted import RecordedModel, ScriptedModel, ToolCall, Turn
 from perturb.adapters.transport import (
     INTERVENTIONS,
     PROPOSAL_INTERVENTIONS,
@@ -1719,6 +1720,57 @@ def test_exploration_cuts_filters_and_truncates_every_model_call_unasked():
     assert (fixed.verdict, len(fixed.candidates)) == ("passed", 154)
     document = json.dumps(broken.document(), indent=2) + "\n"
     assert document == EXPLORE_MODEL.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+def test_recorded_error_survives_sdk_retries_within_one_invocation(api):
+    script = RecordedScript.parse(
+        {
+            "operation": "model",
+            "control": [],
+            "treatment": [{"error": "provider"}, [], ["lookup"], []],
+        }
+    )
+    model = RecordedModel(script, lambda _: {}, arm="treatment")
+    statuses = []
+
+    async def observe(response):
+        statuses.append(response.status_code)
+
+    async def exercise():
+        async with openai.AsyncOpenAI(
+            base_url="https://offline.invalid/v1/",
+            api_key="offline",
+            max_retries=2,
+            http_client=httpx2.AsyncClient(
+                transport=model, event_hooks={"response": [observe]}
+            ),
+        ) as client:
+
+            async def ask():
+                if api == "chat":
+                    reply = await client.chat.completions.create(
+                        model="m", messages=[{"role": "user", "content": "x"}]
+                    )
+                    message = reply.choices[0].message
+                    if message.tool_calls:
+                        return message.tool_calls[0].function.name
+                    return message.content
+                reply = await client.responses.create(model="m", input="x")
+                if reply.output[0].type == "function_call":
+                    return reply.output[0].name
+                return reply.output_text
+
+            with pytest.raises(openai.InternalServerError):
+                await ask()
+            assert statuses == [503, 503, 503]
+            assert await ask() == ""
+            assert await ask() == "lookup"
+            assert await ask() == "Done."
+            assert await ask() == "Done."  # Overrun; the engine judges divergence.
+            assert statuses == [503, 503, 503, 200, 200, 200, 200]
+
+    asyncio.run(exercise())
 
 
 def test_transport_notes_real_provider_errors_but_not_injected_ones():

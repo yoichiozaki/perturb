@@ -392,7 +392,7 @@ def _ordered(definition: dict[str, object]) -> dict[str, object]:
     head = {k: definition[k] for k in order.split() if k in definition}
     tail: dict[str, object] = {
         k: definition[k]
-        for k in ("facts", "sampling", "tolerance", "confidence", "domains")
+        for k in ("facts", "sampling", "tolerance", "confidence", "domains", "script")
         if k in definition
     }
     return {

@@ -21,6 +21,7 @@ import {
   type JsonObject,
   type Outcome,
   type Phase,
+  type RecordedScript,
   Registered,
   type CustomPhase,
 } from "./model.js";
@@ -1672,8 +1673,8 @@ export class Session {
   }
 
   /**
-   * Record a diagnostic observation. Rules and checks ignore notes, and within
-   * windows do not count them, so observing never changes a verdict.
+   * Record a diagnostic observation. Rules and checks ignore notes. A
+   * provider_error identifies a failed provider turn in a recorded script.
    */
   note(name: string, options: OperationOptions = {}): void {
     this.guard();
@@ -2536,6 +2537,61 @@ export class Tape {
   }
 }
 
+/**
+ * @internal A real provider error consumes a turn (null); an injection that
+ * ended the request does not. Either closes the preceding group. v1 has no
+ * stop field, so the reader supplies the calls it reconstructed as stopped.
+ */
+export function modelTurns(
+  events: readonly Event[],
+  operation: string,
+  stopped: ReadonlySet<number> = new Set(events.filter((e) => e.stop).map((e) => e.call)),
+): (Event[] | null)[] {
+  const turns: (Event[] | null)[] = [];
+  let tools: Event[] | null = null;
+  for (const event of events) {
+    if (event.kind === "call") {
+      if (event.name === operation) {
+        if (tools !== null) turns.push(tools);
+        tools = stopped.has(event.seq) ? null : [];
+      } else {
+        tools?.push(event);
+      }
+    } else if (tools !== null && event.kind === "note" && event.name === "provider_error") {
+      turns.push(null);
+      tools = null;
+    }
+  }
+  if (tools !== null) turns.push(tools);
+  return turns;
+}
+
+function diverged(script: RecordedScript, events: readonly Event[], treatment: boolean): boolean {
+  const turns = modelTurns(events, script.operation);
+  const recorded = script[treatment ? "treatment" : "control"];
+  if (turns.length > recorded.length) return true;
+  // Only a request for the next turn requires the previous tools. Sorting
+  // both sides for an unordered turn preserves repeated calls.
+  for (const [i, tools] of turns.entries()) {
+    const expected = recorded[i]!;
+    if ("error" in expected) {
+      if (tools !== null) return true;
+      continue;
+    }
+    if (tools === null) return true;
+    if (i + 1 === turns.length) break;
+    const observed = tools.map((e) => e.name);
+    const names = "unordered" in expected ? expected.unordered : expected;
+    if ("unordered" in expected) observed.sort();
+    let matched = 0;
+    for (const name of observed) {
+      if (names[matched] === name) matched += 1;
+    }
+    if (matched !== names.length) return true;
+  }
+  return false;
+}
+
 export interface EvaluateOptions {
   readonly treatment: boolean;
   readonly trial?: number;
@@ -2601,8 +2657,10 @@ export function evaluate(
       else if (!applied.has(n)) issues.push(`unexposed-${n}`);
     }
   }
+  const mismatch = plan.script !== null && diverged(plan.script, events, options.treatment);
+  if (mismatch) issues.push("diverged");
   if (verdicts.includes(false)) return ["Failed", issues];
-  if (verdicts.includes(null)) return ["Inconclusive", issues];
+  if (verdicts.includes(null) || mismatch) return ["Inconclusive", issues];
   return [issues.length > 0 ? "Not Exercised" : "Passed", issues];
 }
 
@@ -2669,6 +2727,13 @@ export async function run(plan: Experiment, scenario: Scenario, options: RunOpti
   return runArms(plan, scenario, options, null);
 }
 
+/** @internal A script must never run against an ordinary model. */
+export function requireRunnable(plan: Experiment): void {
+  if (plan.script !== null) {
+    throw new ValidationError("The TypeScript engine cannot run a recorded script yet; use a Python or .NET recorded model");
+  }
+}
+
 /**
  * @internal run; with facts, also appends the facts of each row's calls, and
  * with controls, runs only the control arms, as an exploration's baseline
@@ -2681,6 +2746,7 @@ export async function runArms(
   facts: ReadonlyMap<number, Facts>[] | null,
   controls = false,
 ): Promise<Run> {
+  requireRunnable(given);
   const ops = toMap(options.operations, "operations");
   const overrides = toMap(options.interventions, "interventions");
   const judges = toMap(options.evaluators, "evaluators");

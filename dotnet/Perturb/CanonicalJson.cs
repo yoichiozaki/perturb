@@ -33,7 +33,7 @@ internal static class CanonicalJson
     private const string Rule = "operation kind agent after invocation chance start end limit ms value domain until calls";
 
     private const string Definition = "name target hypothesis faults checks facts trials seed max_calls deadline_ms profile " +
-        "sampling tolerance confidence domains";
+        "sampling tolerance confidence domains script";
 
     // A root is the first of these documents that has the key; a run has none of them.
     private static readonly (string Key, string Fields)[] Roots =
@@ -58,6 +58,7 @@ internal static class CanonicalJson
         ["checks[]"] = "kind metric limit event prior reset then steps name reference operation role min max per grant " +
             "consume revoke scope closed arm agent",
         ["profile"] = "name case",
+        ["script"] = "operation control treatment",
         ["results[]"] = Row,
         ["evidence[]"] = Row,
         ["baseline[]"] = Row,

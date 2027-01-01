@@ -9,6 +9,7 @@ import {
   Trial,
   evaluate,
   exhausted,
+  modelTurns,
   type Arm,
   type Transition,
   type Verdict,
@@ -72,6 +73,7 @@ import {
   type Fault,
   type JsonObject,
   type Outcome,
+  type RecordedTurn,
 } from "./model.js";
 import { decide, readDecisions, readFacts, type Fact } from "./obligations.js";
 
@@ -631,14 +633,18 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
   return [injected, pending.length > 0 || owed !== null || queue.length > 0 || before > 0 || owing];
 }
 
-/** Replay a v1 or v1alpha1 trace; returns what attempts returns. */
-function trace(row: Trial, plan: Experiment): [boolean, boolean] {
+/**
+ * Replay a v1 or v1alpha1 trace; returns what attempts returns. For
+ * distillation, retain the owner of each injection, even when a deferred
+ * write lost its reply after another operation ran.
+ */
+function trace(row: Trial, plan: Experiment, owners?: Map<number, Event>): [boolean, boolean] {
   const schedule = new Schedule(plan, row.trial, row.arm === "treatment");
   const reads = new Set(plan.faults.filter((f) => f.kind === "replace").map((f) => f.operation));
   const loss = (n: number): boolean =>
     n >= 1 && n <= plan.faults.length && (plan.faults[n - 1] as Fault).kind === "response_loss";
   let call: Event | null = null;
-  let lastCommit: Event | null = null;
+  let committed: Event | null = null;
   let pending: number[] = [];
   let selectedLoss: number | null = null;
   let injected = false;
@@ -692,6 +698,7 @@ function trace(row: Trial, plan: Experiment): [boolean, boolean] {
         .filter(([[c]]) => c.name === event.name && c.agent === event.agent)
         .map(([, n]) => n);
       if (same && (selectedLoss === wanted || !candidates.some((n) => (held[n] as [Event, number | null])[1] === wanted))) {
+        committed = call;
         call = null;
         owedRule = selectedLoss;
       } else {
@@ -699,7 +706,7 @@ function trace(row: Trial, plan: Experiment): [boolean, boolean] {
         if (match === undefined) refuse("Commit must match a call");
         // An intervening non-deferred call must have finished before a held call resumed.
         call = null;
-        owedRule = (held.splice(match, 1)[0] as [Event, number | null])[1];
+        [committed, owedRule] = held.splice(match, 1)[0]!;
       }
       owedLoss = owedRule !== null;
     } else if (event.kind === "inject") {
@@ -708,7 +715,7 @@ function trace(row: Trial, plan: Experiment): [boolean, boolean] {
       let source: Event | null;
       let expectedRule: number | null;
       if (fault.kind === "response_loss") {
-        source = lastCommit;
+        source = committed;
         expectedRule = owedRule;
       } else {
         source = call;
@@ -722,6 +729,7 @@ function trace(row: Trial, plan: Experiment): [boolean, boolean] {
       ) {
         refuse("Injection does not match schedule or phase");
       }
+      owners?.set(event.seq, source);
       schedule.hits[index] = (schedule.hits[index] ?? 0) + 1;
       injected = true;
       if (fault.kind === "response_loss") {
@@ -735,7 +743,7 @@ function trace(row: Trial, plan: Experiment): [boolean, boolean] {
         deferredCall = false;
       }
     }
-    lastCommit = event.kind === "commit" ? event : null;
+    if (event.kind !== "commit") committed = null;
   });
   return [injected, pending.length > 0 || owedLoss];
 }
@@ -751,6 +759,11 @@ function verdict(row: Trial, plan: Experiment, legacy: boolean, control: readonl
   let lastCheck = 0;
   let lastMiss = 0;
   for (const issue of row.issues) {
+    if (issue === "diverged") {
+      if (row.issues.at(-1) !== issue) refuse("Divergence follows the checks and injections");
+      declared.push(issue);
+      continue;
+    }
     const dash = issue.indexOf("-");
     const kind = dash < 0 ? issue : issue.slice(0, dash);
     const suffix = dash < 0 ? "" : issue.slice(dash + 1);
@@ -783,7 +796,7 @@ function verdict(row: Trial, plan: Experiment, legacy: boolean, control: readonl
   }
   const status: Outcome = row.issues.some((i) => i.startsWith("check-"))
     ? "Failed"
-    : row.issues.some((i) => i.startsWith("missing-"))
+    : row.issues.some((i) => i.startsWith("missing-") || i === "diverged")
       ? "Inconclusive"
       : row.issues.length > 0
         ? "Not Exercised"
@@ -814,10 +827,11 @@ export function withinStructure(data: Uint8Array): void {
   const declared = 32 * 6 + 32 * 4;
   const facts = 64;
   const decisions = 32;
-  const objects = 64 + 32 + text + rows * (events + 2 + facts + decisions);
-  const arrays = 64 + declared + text + rows * 4;
+  const script = 1 + 2 * (1 + 256);
+  const objects = 64 + 32 + text + script + rows * (events + 2 + facts + decisions);
+  const arrays = 64 + declared + text + script + rows * 4;
   // Per row: 10 commas per fact (#78) and 4 per decision.
-  const values = 8192 + 32 * 64 + text + rows * (events * 9 + 322 + facts * 10 + decisions * 4);
+  const values = 8192 + 32 * 64 + text + script * 16 + rows * (events * 9 + 322 + facts * 10 + decisions * 4);
   if (count(data, 0x7b) > objects || count(data, 0x5b) > arrays || count(data, 0x2c) > values) {
     refuse("Record has more entries than a valid record can have");
   }
@@ -834,6 +848,83 @@ export function readRecord(path: string): Run {
     refuse(`Record too large: only a ${V3} record may exceed 96 MiB`);
   }
   return readDocument(document);
+}
+
+function decisionsOf(row: Trial, operation: string, stopped?: ReadonlySet<number>): RecordedTurn[] {
+  return modelTurns(row.events, operation, stopped).map((tools): RecordedTurn => {
+    if (tools === null) return { error: "provider" };
+    const names = tools.map((e) => e.name);
+    return tools.some((e) => e.gather) ? { unordered: names.sort() } : names;
+  });
+}
+
+/** Verify a run and project one pair onto its exact fault sites and payload-free model turns. */
+export function distill(path: string, trial: number, operation = "model"): Experiment {
+  const record = readRecord(path);
+  if (record.apiVersion === LEGACY) refuse("Distillation needs a v1 or v3alpha1 run record");
+  integer(trial, 1, record.design.trials);
+  label(operation);
+  const row = record.results.find((r) => r.trial === trial && r.arm === "treatment");
+  if (
+    !row ||
+    (row.outcome !== "Failed" && row.outcome !== "Inconclusive") ||
+    row.issues.includes("unhandled") ||
+    row.issues.includes("exhausted") ||
+    row.issues.some((i) => i.startsWith("miss-") || i.startsWith("unexposed-"))
+  ) {
+    refuse("Distill a non-passing treatment that reached a decision with every rule applied");
+  }
+
+  // A distilled rule names its agent and has no after condition. Count its
+  // invocations from the start of the arm, not the source rule's first match.
+  const counts = new Map<string, number>();
+  const invocations = new Map<number, number>();
+  const owners = new Map<number, Event>();
+  if (record.apiVersion === VERSION) trace(row, record.design, owners);
+  const stopped = new Set<number>();
+  const faults: JsonObject[] = [];
+  const custom = new Set<string>();
+  for (const event of row.events) {
+    if (event.kind === "call") {
+      const key = `${event.name}\0${event.agent}`;
+      const n = (counts.get(key) ?? 0) + 1;
+      counts.set(key, n);
+      invocations.set(event.seq, n);
+    }
+    if (event.kind !== "inject") continue;
+    const source = record.design.faults[event.rule - 1]!;
+    const call = owners.get(event.seq) ?? row.events[event.call - 1]!;
+    // v1 has no stop field. Its injected model failures (e.g. rate_limit)
+    // ended the request; delays and deferrals alone did not.
+    if (event.stop ?? (source.kind !== "delay" && source.kind !== "defer")) stopped.add(call.seq);
+    if (event.exposure !== null && event.exposure !== "applied") continue;
+    if (source.kind === "outage") refuse("An outage cannot be placed on one invocation");
+    if (faults.length === 16) refuse("Distill a treatment with 1..16 applied injections");
+    custom.add(source.kind);
+    faults.push({
+      operation: call.name,
+      agent: call.agent,
+      invocation: invocations.get(call.seq),
+      kind: source.kind,
+      ...(source.ms === null ? {} : { ms: source.ms }),
+      ...(source.value === null ? {} : { value: source.value }),
+      ...(source.calls === null ? {} : { calls: source.calls }),
+    });
+  }
+  // The verified treatment always follows the passing control of this trial.
+  const paired = record.results.find((r) => r.trial === trial && r.arm === "control")!;
+  const control = decisionsOf(paired, operation);
+  const treatment = decisionsOf(row, operation, stopped);
+  if (treatment.every((turn) => "error" in turn)) refuse("The treatment has no answered model request");
+  const doc = record.design.definition();
+  delete doc["tolerance"];
+  delete doc["confidence"];
+  Object.assign(doc, {
+    apiVersion: V3, trials: 1, sampling: "scripted", faults, script: { operation, control, treatment },
+  });
+  const plan = Experiment.parse(doc, { custom });
+  if (record.registered !== null) fits(plan, record.registered);
+  return plan;
 }
 
 /** A canonical JSON text with sorted keys, in which true never stands for 1. */
@@ -882,7 +973,7 @@ function readRun(document: unknown, controls: boolean, given: Registered | null)
     obj["design"],
     "apiVersion name target hypothesis seed trials faults checks max_calls" +
       (legacy ? "" : " deadline_ms"),
-    withAttempts ? "facts profile sampling tolerance confidence domains" : "",
+    withAttempts ? "facts profile sampling tolerance confidence domains script" : "",
   );
   // A v3alpha1 design may name only the custom kinds its record registered.
   const kinds =
@@ -993,7 +1084,7 @@ function readRun(document: unknown, controls: boolean, given: Registered | null)
       issues.some(
         (i: unknown) =>
           typeof i !== "string" ||
-          !/^(?:(?:check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure|exhausted)$/.test(
+          !/^(?:(?:check|missing|miss|unexposed)-[1-9][0-9]*|diverged|unhandled|aborted|deadline|infrastructure|exhausted)$/.test(
             i,
           ),
       ) ||
@@ -1211,7 +1302,7 @@ function choice<T extends string>(value: unknown, choices: readonly T[]): T {
 const VERDICTS: readonly Verdict[] = ["passed", "violation", "incomplete"];
 const CANDIDATE_VERDICTS: readonly CandidateVerdict[] = [...VERDICTS, "ineffective"];
 const CAPABILITIES: readonly Capability[] = ["read", "write", "call"];
-const ISSUE = /^(?:(check|missing|miss|unexposed)-([1-9][0-9]*)|unhandled|aborted|deadline|infrastructure|exhausted)$/;
+const ISSUE = /^(?:(check|missing|miss|unexposed)-([1-9][0-9]*)|diverged|unhandled|aborted|deadline|infrastructure|exhausted)$/;
 
 /**
  * Whether an arm of a candidate with that many checks and rules can show the
@@ -1372,7 +1463,9 @@ function readCandidate(
     refuse("A candidate's exposed treatments must include every one that passed or failed and none that missed");
   }
   const listed = list(obj["issues"], 128);
-  const issues = listed.filter((i): i is string => issue(i, plan.checks.length, faults.length));
+  const issues = listed.filter(
+    (i): i is string => issue(i, plan.checks.length, faults.length) && (i !== "diverged" || plan.script !== null),
+  );
   if (new Set(issues).size !== listed.length || (issues.length > 0) === (verdict === "passed")) {
     refuse("A candidate lists the issues of its arms that did not pass");
   }
@@ -1504,7 +1597,7 @@ export function readExplorationDocument(document: JsonObject): Exploration {
   const design = fields(
     obj["design"],
     "apiVersion name target hypothesis seed trials faults checks max_calls deadline_ms",
-    "facts profile sampling tolerance confidence domains",
+    "facts profile sampling tolerance confidence domains script",
   );
   const plan = Experiment.parse(design, { custom: new Set(kinds) });
   if (plan.sampling === "independent") refuse(SAMPLED);
