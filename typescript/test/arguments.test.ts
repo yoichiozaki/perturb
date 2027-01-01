@@ -5,11 +5,21 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 
+import { SCAFFOLDS } from "../src/arguments.js";
 import { SDK_VERSION } from "../src/model.js";
 import { ROOT } from "./support.js";
 
@@ -76,6 +86,36 @@ describe("one grammar for the three command lines", () => {
       VECTORS.validate.order.map((name) => `Valid: ${join(place, name)}`),
     );
   });
+
+  for (const agent of SCAFFOLDS) {
+    test(`init --agent ${agent} writes a toy agent and its host, and overwrites neither`, () => {
+      const [toy, host] = ["toy-agent.mts", "perturb-host.mts"] as const;
+      const place = folder();
+      const read = (name: string): string => readFileSync(join(place, name), "utf8");
+      const written = perturb(["init", "--agent", agent], place);
+      assert.equal(written.status, 0, written.stderr);
+      assert.deepEqual(written.stdout.split(/\r?\n/), [
+        `Created ${toy}`,
+        `Created ${host}`,
+        `Next: node ${host} explore`,
+        "",
+      ]);
+      assert.deepEqual(readdirSync(place).sort(), [host, toy]);
+      const runs = read(host);
+      assert.ok(runs.includes('await runHost(support, { variants: ["main", "broken"] })'), runs);
+      assert.ok(read(toy).includes(`perturb init --agent ${agent}.`), read(toy));
+      assert.ok(read(toy).includes('harness.case("refund", "Please refund order-1.");'), read(toy));
+      // Nothing is overwritten, and nothing is written when one file exists.
+      unlinkSync(join(place, toy));
+      const again = perturb(["init", "--agent", agent], place);
+      assert.deepEqual(
+        [again.status, again.stdout, again.stderr.trimEnd()],
+        [2, "", `perturb: ${host} exists; run init --agent in another folder`],
+      );
+      assert.deepEqual(readdirSync(place), [host]);
+      assert.equal(read(host), runs);
+    });
+  }
 
   test("explore stops on a stop file", () => {
     const place = folder();

@@ -1,5 +1,6 @@
 # The gate of a Perturb host as one step of a team's workflow (ADR 0057). The host is the program that
-# `perturb init --agent` writes, or any program that calls perturb.host.main or PerturbHost.RunAsync:
+# `perturb init --agent` writes, or any program that calls perturb.host.main, PerturbHost.RunAsync or
+# TypeScript's runHost:
 #
 #   - uses: yoichiozaki/perturb/.github/actions/gate@<commit>
 #     with:
@@ -14,8 +15,9 @@ description: >-
 inputs:
   command:
     description: >-
-      The host's command line without its subcommand, such as `python perturb_host.py` or
-      `dotnet run --project tests/PerturbHost --`. It is the workflow's own text and runs in bash.
+      The host's command line without its subcommand, such as `python perturb_host.py`,
+      `dotnet run --project tests/PerturbHost --` or `node perturb-host.mts`. It is the workflow's own text and
+      runs in bash.
     required: true
   baseline:
     description: The folder that the host's accept command wrote, kept in the repository.

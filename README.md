@@ -233,7 +233,7 @@ The guarded policy, which only tells the model to check the change's status befo
 
 [`reference/delegation`](reference/delegation) is a buyer that delegates a purchase approval over A2A to an approvals agent, which debits a ledger served over MCP, in Python, C# and TypeScript with each language's official SDKs. When the approvals agent's task reads as canceled, or as waiting for input, after it debited, the naive buyer starts a fresh task and pays twice, and the verified one, which reads the ledger in a new MCP session first, pays once. A task that failed before it reached the agent passes both.
 
-To run a harness from the command line and in CI, a program of your own hands it to `perturb.host.main`, `PerturbHost.RunAsync` or TypeScript's `runHost`, which add `explore`, `accept`, `gate` and `reproduce`; the [gate action](.github/actions/gate/action.yml) fails a pull request on a new finding. In Python and C#, `perturb init --agent plain` writes a toy agent and such a program to start from ([guide](docs/guide/attach.md#a-command-line-for-the-harness)).
+To run a harness from the command line and in CI, a program of your own hands it to `perturb.host.main`, `PerturbHost.RunAsync` or TypeScript's `runHost`, which add `explore`, `accept`, `gate` and `reproduce`; the [gate action](.github/actions/gate/action.yml) fails a pull request on a new finding. In each language, `perturb init --agent plain` writes a toy agent and such a program to start from ([guide](docs/guide/attach.md#a-command-line-for-the-harness)).
 
 ## Put your own agent under test
 

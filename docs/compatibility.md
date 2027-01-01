@@ -54,7 +54,7 @@ The unreleased TypeScript `perturb-agents/tools` subpath adds tool definition in
 
 The unreleased TypeScript `perturb-agents/scripted` subpath adds `ScriptedModel`, an offline model for the OpenAI SDKs. It changes no record or definition format, and the Python and C# models keep their behaviour, which the shared vectors in [`conformance/scripted-model.json`](../conformance/scripted-model.json) now pin ([ADR 0084](adr/0084-typescript-scripted-model.md)).
 
-The unreleased TypeScript attach harness (`attach` from `perturb-agents`, `wireModel` from `/fetch`, `wireTools` from `/tools` and `runHost` from `/host`) only adds names. It writes the definitions, records and summaries of the Python and C# harnesses, so a finding that one language wrote reproduces under the same harness in another ([ADR 0087](adr/0087-typescript-attach-harness.md)). `instrumentTools` now gives an instrumented function the name of the original, which a framework may read.
+The unreleased TypeScript attach harness (`attach` from `perturb-agents`, `wireModel` from `/fetch`, `wireTools` from `/tools` and `runHost` from `/host`) only adds names. It writes the definitions, records and summaries of the Python and C# harnesses, so a finding that one language wrote reproduces under the same harness in another ([ADR 0087](adr/0087-typescript-attach-harness.md)). `instrumentTools` now gives an instrumented function the name of the original, which a framework may read, and makes it as enumerable as the original, so a spread of the definition keeps it. The TypeScript `perturb init` takes `--agent` and then writes a toy agent and its host; without it, it does what it did ([ADR 0057](adr/0057-host-command-line.md#amendment-the-typescript-scaffold-89)).
 
 ## Contract versions
 

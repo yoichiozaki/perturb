@@ -29,6 +29,8 @@ export type InstrumentedTools<T extends Record<string, object>> = {
 };
 
 const wired = new WeakMap<object, { session: Session; name: string; method: string; execute: unknown }>();
+/** The instrumented methods, which a spread of a wired definition takes along. */
+const wrappers = new WeakSet<object>();
 
 function optionEntries(value: unknown, name: string): Map<string, unknown> {
   if (value === undefined) return new Map();
@@ -224,17 +226,20 @@ function copyTools<T extends Record<string, object>>(
     const definition = definitions[name] as object;
     const kind = session.operations.get(name);
     if (kind === undefined) refuse(new ValidationError(`Register tool '${name}' with the Perturb scenario`));
-    if (wired.has(definition)) refuse(new ValidationError(`Tool '${name}' is already instrumented`));
     const method = executor(name, definition as Record<string, unknown>);
     const original = (definition as Record<string, unknown>)[method];
+    if (wrappers.has(original as Function)) refuse(new ValidationError(`Tool '${name}' is already instrumented`));
     const probe = commits.get(name);
     if (kind === "write" && probe === undefined) refuse(new ValidationError(`Provide a commit probe for ${name}`));
     const fixture = fixtures.get(name) as Fixture | undefined;
-    const descriptors = Object.getOwnPropertyDescriptors(definition);
+    const descriptors = Object.getOwnPropertyDescriptors(definition) as PropertyDescriptorMap;
+    // As visible as the definition's own, so that tool({ name, ...definition }) keeps it.
+    const enumerable = descriptors[method]?.enumerable ?? false;
     delete descriptors[method];
     const copy = Object.create(Object.getPrototypeOf(definition), descriptors) as Record<string, unknown>;
     Object.defineProperty(copy, method, {
       configurable: true,
+      enumerable,
       writable: true,
       value: async (...args: unknown[]): Promise<unknown> => {
         let held = false;
@@ -329,6 +334,7 @@ function copyTools<T extends Record<string, object>>(
     // The OpenAI Agents SDK names a tool without a name after its function.
     Object.defineProperty(execute, "name", { value: (original as Function).name, configurable: true });
     wired.set(copy, { session, name, method, execute });
+    wrappers.add(execute);
     Object.defineProperty(copies, name, {
       value: copy,
       enumerable: Object.getOwnPropertyDescriptor(definitions, name)?.enumerable ?? false,

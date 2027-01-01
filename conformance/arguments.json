@@ -52,7 +52,12 @@
     {"name": "pool refuses a bound with a plus sign", "args": ["pool", "{refund}", "--bound", "+100"], "exit": 2, "error": "argument --bound: invalid integer: '+100'"},
     {"name": "a semantic search refuses a budget with a plus sign", "args": ["semantic", "explore", "{refund}", "--budget", "+1"], "exit": 2, "error": "argument --budget: invalid integer: '+1'"},
     {"name": "the version", "args": ["--version"], "exit": 0, "stdout": "perturb {version}"},
-    {"name": "the version after a command is unknown", "args": ["run", "{refund}", "--version", "--dry-run"], "exit": 2, "error": "unrecognized arguments: --version"}
+    {"name": "the version after a command is unknown", "args": ["run", "{refund}", "--version", "--dry-run"], "exit": 2, "error": "unrecognized arguments: --version"},
+    {"name": "init names an agent", "args": ["init", "--agent"], "exit": 2, "parser": "perturb init", "error": "argument --agent: expected one argument"},
+    {"name": "init names one agent", "args": ["init", "--agent", "plain", "--agent=plain"], "exit": 2, "parser": "perturb init", "error": "option --agent specified more than once"},
+    {"name": "init lists the agents it writes, the plain one first", "args": ["init", "--agent", "toy"], "exit": 2, "error": "argument --agent: invalid choice: 'toy' (choose from plain, "},
+    {"name": "init writes into the current folder", "args": ["init", "--agent", "plain", "here"], "exit": 2, "parser": "perturb", "error": "unrecognized arguments: here"},
+    {"name": "only init takes an agent", "args": ["validate", "{refund}", "--agent", "plain"], "exit": 2, "parser": "perturb", "error": "unrecognized arguments: --agent plain"}
   ],
   "validate": {
     "description": "validate <folder> reads every regular file whose name ends in .json, in the order of the names' code points, and prints Valid: <folder>/<name> for each. Each file named here holds a copy of experiments/refund.json; a name ending in / is a folder, which is not read.",

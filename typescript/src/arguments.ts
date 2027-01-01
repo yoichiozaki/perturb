@@ -9,6 +9,9 @@ import { closeSync, openSync, readSync } from "node:fs";
 
 import { ValidationError, checkManifest, ordered } from "./model.js";
 
+/** The toy agents init --agent writes, by framework (ADR 0057); each is a template in scaffold. */
+export const SCAFFOLDS: readonly string[] = ["plain", "openai", "openai-agents"];
+
 export interface Options {
   /** The positional arguments: none for init, before and path for compare, the records for pool, else path. */
   readonly positional: readonly string[];
@@ -26,6 +29,8 @@ export interface Options {
   readonly cases: readonly string[];
   /** A host's --baseline folder. */
   readonly baseline: string | null;
+  /** The toy agent init --agent writes. */
+  readonly agent: string | null;
   /** A campaign plan's --task aliases, in the order given. */
   readonly tasks: readonly string[];
   readonly replicates: string | null;
@@ -114,7 +119,7 @@ const REQUIRED: Readonly<Record<string, readonly string[]>> = {
  */
 export function parse(command: string, args: readonly string[], variants: readonly string[] | null = null): Options {
   const allowed: Record<string, readonly string[]> = {
-    init: [],
+    init: ["--agent"],
     validate: [],
     replay: [],
     distill: ["--trial", "--out", "--model"],
@@ -211,6 +216,9 @@ export function parse(command: string, args: readonly string[], variants: readon
         variants?.join(", ") ?? (command.startsWith("semantic ") ? "broken, fixed" : "fixed, broken");
       throw new UsageError(`argument --variant: invalid choice: '${text}' (choose from ${choices})`);
     }
+    if (name === "--agent" && !SCAFFOLDS.includes(text)) {
+      throw new UsageError(`argument --agent: invalid choice: '${text}' (choose from ${SCAFFOLDS.join(", ")})`);
+    }
     if (name === "--stop-file" && BLANK.test(text)) {
       throw new UsageError("argument --stop-file: an empty path names no file");
     }
@@ -271,6 +279,7 @@ export function parse(command: string, args: readonly string[], variants: readon
     alone: lists.get("--alone") ?? [],
     cases: lists.get("--case") ?? [],
     baseline: values.get("--baseline") ?? null,
+    agent: values.get("--agent") ?? null,
     tasks: lists.get("--task") ?? [],
     replicates: values.get("--replicates") ?? null,
     system: values.get("--system") ?? null,

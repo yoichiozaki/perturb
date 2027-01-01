@@ -746,3 +746,41 @@ python conformance\fitness.py
 ```
 
 **Next acceptance test.** A live run of the Node.js host on a recorded deployment, with its table row beside the Python and .NET hosts.
+
+## Slice 11: the scaffold of `perturb init --agent` (#89)
+
+**Decision** ([ADR 0057, amendment](../adr/0057-host-command-line.md#amendment-the-typescript-scaffold-89)).
+- The TypeScript command line writes a toy agent and its host as two `.mts` files that Node.js 22.18 or later runs without a build. An `.mts` file is an ES module whatever the folder's `package.json` says.
+- It offers `plain`, `openai` and `openai-agents`: the agents whose model and tools the harness wires on a real SDK in the tests. The Vercel AI SDK and LangChain are tested for tools only.
+- A wrapped tool method is as enumerable as the original, and an instrumented definition is known by its method ([ADR 0077](../adr/0077-typescript-tools.md)).
+
+**Real SDK paths and fixtures that ran.** `openai` 7.80.0 and `@openai/agents` 0.25.0, both on Chat Completions through `wireModel` and the scripted model. Each ran in the package's own build and from the packed tarball in an empty project with the two SDKs linked in. The shared fixtures are the cases of `init` in `arguments.json`. No live model ran, and the Responses API was not used.
+
+**Measured.** On the i7-12700K workstation, Node.js 22.23.2:
+- The plain host printed the same bytes as Python's for `capabilities`, `explore`, `accept`, `gate`, the broken gate and `reproduce`.
+- The three main variants passed `accept` and `gate`. The broken ones failed the gate with one new finding (`plain`) and two (on a model).
+- The new suite takes 9 seconds. It also passes on Node.js 24.22.1 and 26.15.1.
+
+**Findings.**
+- A tool built from a spread of its wired definition had no function. The capability report still called it wired, because discovery hands out the definitions themselves. The engine reported such a run as `Not Exercised`, not as a pass.
+
+**Negative controls.**
+- With the wrapper not enumerable, or with a second wiring let through, two tests of `tools.test.js` fail.
+- With the refusal to overwrite disabled, or `--agent` ignored, three tests of `arguments.test.js` fail.
+- A main variant that retries blindly, or whose refund is not idempotent, fails its test of `scaffold.test.js`.
+
+**Open risks.**
+- The scaffold's agents follow the two SDKs' current types. A new major version can break the strict type check before it breaks a run.
+- `install.py` links the SDKs from the repository. It does not show that npm can install them beside the package.
+
+**Commands.**
+
+```powershell
+npm run --prefix typescript build
+node --test typescript\dist\test\scaffold.test.js
+node --test typescript\dist\test\arguments.test.js
+node --test typescript\dist\test\tools.test.js
+python conformance\install.py --runtime python --runtime typescript
+```
+
+**Next acceptance test.** A live run of the Node.js host on a recorded deployment, with its table row beside the Python and .NET hosts.

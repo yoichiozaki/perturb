@@ -101,7 +101,7 @@ The host of an attached agent ([guide](attach.md#a-command-line-for-the-harness)
 ```yaml
       - uses: yoichiozaki/perturb/.github/actions/gate@<commit>
         with:
-          command: python perturb_host.py   # or: dotnet run --project tests/PerturbHost --
+          command: python perturb_host.py   # or `dotnet run --project tests/PerturbHost --`, or `node perturb-host.mts`
           baseline: perturb-baseline        # the default
           # out: perturb-gate, variant: the host's first, working-directory: ., artifact: perturb-gate
 ```

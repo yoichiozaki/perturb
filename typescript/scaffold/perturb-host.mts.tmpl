@@ -1,0 +1,18 @@
+/**
+ * Explore, accept, gate and reproduce the toy agent's cases with Perturb:
+ *
+ *     node perturb-host.mts capabilities
+ *     node perturb-host.mts explore
+ *     node perturb-host.mts accept --baseline perturb-baseline
+ *     node perturb-host.mts gate --baseline perturb-baseline
+ *     node perturb-host.mts gate --baseline perturb-baseline --variant broken
+ *
+ * Node.js 22.18 or later runs this file as it is. Written by perturb init.
+ * Keep the baseline in the repository and run gate in CI.
+ */
+
+import { runHost } from "perturb-agents/host";
+
+import { support } from "./toy-agent.mts";
+
+process.exitCode = await runHost(support, { variants: ["main", "broken"] });

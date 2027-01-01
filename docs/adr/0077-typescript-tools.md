@@ -39,6 +39,15 @@ Commit probes and fixtures must be plain objects. Every own string-keyed
 value is checked, including non-enumerable properties; symbol keys and
 accessors are refused.
 
+A wrapped method is as enumerable as the definition's own, because an SDK's
+tool is often built from a spread, `tool({ name, ...definition })`. A wrapper
+that was not enumerable disappeared from it: the SDK's tool had nothing to run,
+while the harness's discovery, which hands out the definitions themselves, still
+reported it wired. A spread is a new object, so the adapter knows an
+instrumented definition by its method, and refuses to instrument one again,
+which would record each call twice. `assertWiredTools` still accepts only the
+returned definitions.
+
 The engine cannot observe an arbitrary JavaScript call through an original
 function: such a call never enters the session or adapter. The check cannot
 detect tools omitted from the supplied map, alternative entry points, captured

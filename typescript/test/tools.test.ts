@@ -282,6 +282,43 @@ test("OpenAI Agents executes instrumented options constructed before its tool", 
   assert.ok(result.results[1]?.events.some((event) => event.kind === "commit"));
 });
 
+test("a framework's tool built from a spread of a wired definition runs its wired method", async () => {
+  const outputs: unknown[] = [];
+  const result = await run(experiment, async (session) => {
+    let ledger = 0;
+    const options = {
+      description: "refund",
+      parameters: { type: "object", properties: {}, additionalProperties: false, required: [] },
+      execute: async () => String(++ledger),
+    };
+    const wired = instrumentTools(session, { refund: options }, { commits: { refund: () => ledger } });
+    const tool = agentTool({ name: "refund", ...wired.refund });
+    outputs.push(await tool.invoke(new RunContext(), "{}"));
+    return { done: 1, writes: ledger };
+  }, { target: "tools", operations: { refund: "write" } });
+  assert.deepEqual(result.results.map((row) => row.outcome), ["Passed", "Passed"]);
+  assert.deepEqual(outputs, ["1", "An error occurred while running the tool."]);
+  assert.ok(result.results[1]?.events.some((event) => event.kind === "inject"));
+  assert.ok(result.results[1]?.events.some((event) => event.kind === "commit"));
+});
+
+test("a spread of a wired definition is refused rather than recorded twice", async () => {
+  const refusals: unknown[] = [];
+  const result = await run(experiment, async (session) => {
+    const commits = { refund: () => 0 };
+    const wired = instrumentTools(session, { refund: { execute: async () => 1 } }, { commits });
+    try {
+      instrumentTools(session, { refund: { ...wired.refund } }, { commits });
+    } catch (error) {
+      refusals.push((error as { cause?: Error }).cause?.message ?? String(error));
+    }
+    return { done: 1, writes: 0 };
+  }, { target: "tools", operations: { refund: "write" } });
+  assert.equal(refusals.length, 1);
+  assert.match(String(refusals[0]), /Tool 'refund' is already instrumented/);
+  assert.equal(result.results[0]?.outcome, "Infrastructure Error");
+});
+
 test("a read replacement receives the arguments and skips the real read", async () => {
   const plan = Experiment.parse({
     apiVersion: "perturb.dev/v1",

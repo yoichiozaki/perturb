@@ -10326,6 +10326,44 @@ HARNESS_TYPESCRIPT = [
         '!(variants ?? ["fixed", "broken"]).includes(text)',
         '!(variants ?? ["fixed", "broken"]).some((v) => text.startsWith(v))',
     ),
+    # init --agent writes the toy agent it was asked for, overwrites nothing, and
+    # what it writes runs: a main variant with no finding, a broken one gated out.
+    ("arguments.ts", '    init: ["--agent"],\n', "    init: [],\n"),
+    (
+        "arguments.ts",
+        'if (name === "--agent" && !SCAFFOLDS.includes(text)) {',
+        'if (name === "--agent" && !SCAFFOLDS.includes(text) && false) {',
+    ),
+    (
+        "cli.ts",
+        "if (args.agent !== null) return scaffold(args.agent);",
+        'if (args.agent === "") return scaffold(args.agent);',
+    ),
+    (
+        "cli.ts",
+        "    if (existsSync(name)) throw new ValidationError(",
+        "    if (existsSync(name) && false) throw new ValidationError(",
+    ),
+    (
+        "../scaffold/plain.mts.tmpl",
+        "if (!this.careful) continue;",
+        "if (this.careful) continue;",
+    ),
+    (
+        "../scaffold/openai.mts.tmpl",
+        "!ledger.refunds.includes(order)",
+        "ledger.refunds.length < 2",
+    ),
+    (
+        "../scaffold/openai-agents.mts.tmpl",
+        "!ledger.refunds.includes(order(input))",
+        "ledger.refunds.length < 2",
+    ),
+    (
+        "../scaffold/perturb-host.mts.tmpl",
+        'variants: ["main", "broken"]',
+        'variants: ["main"]',
+    ),
 ]
 
 
@@ -10413,9 +10451,11 @@ TYPESCRIPT = [
     ),
     (
         "tools.ts",
-        "if (wired.has(definition)) refuse(",
-        "if (wired.has(definition) && false) refuse(",
+        "if (wrappers.has(original as Function)) refuse(",
+        "if (wrappers.has(original as Function) && false) refuse(",
     ),
+    # A spread of a wired definition keeps the method an SDK's tool() runs.
+    ("tools.ts", "descriptors[method]?.enumerable ?? false;", "false;"),
     (
         "tools.ts",
         "if (prototype !== Object.prototype && prototype !== null) {\n"
@@ -15280,6 +15320,11 @@ def check_typescript():
         # The shared report template, copied into the package by its build.
         "../../python/perturb/explore.html": "dist/test/explore-page.test.js",
         "../../python/perturb/changes.html": "dist/test/changes-page.test.js",
+        # What init --agent writes, run as a team runs it.
+        "../scaffold/plain.mts.tmpl": "dist/test/scaffold.test.js",
+        "../scaffold/openai.mts.tmpl": "dist/test/scaffold.test.js",
+        "../scaffold/openai-agents.mts.tmpl": "dist/test/scaffold.test.js",
+        "../scaffold/perturb-host.mts.tmpl": "dist/test/scaffold.test.js",
     }
     # A core mutation runs these suites first and the others only when they all
     # pass: one failing test catches it, and a caught mutation then skips the

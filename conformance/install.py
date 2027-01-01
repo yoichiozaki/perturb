@@ -30,7 +30,30 @@ SHIPPED = (
     "changes.html",
     "semantic.html",
     "refund.json",
+    "scaffold/plain.mts.tmpl",
+    "scaffold/openai.mts.tmpl",
+    "scaffold/openai-agents.mts.tmpl",
+    "scaffold/perturb-host.mts.tmpl",
 )
+# The toy agents each command line writes from its package alone, or on an SDK
+# this consumer has; conformance/adapters.py runs Python's other frameworks.
+AGENTS = {
+    "python": ("plain",),
+    "dotnet": ("plain", "extensions-ai"),
+    "typescript": ("plain", "openai", "openai-agents"),
+}
+# Link the SDKs that the TypeScript toy agents need into the consumer, which has
+# no registry to install them from: argv is the installed folder and the consumer's.
+LINK = """
+const { mkdirSync, symlinkSync } = require("node:fs");
+const { dirname, join } = require("node:path");
+const [installed, consumer] = process.argv.slice(1);
+for (const name of ["openai", "@openai/agents"]) {
+  const link = join(consumer, name);
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(join(installed, name), link, "junction");
+}
+"""
 CONSUMER = """<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -127,20 +150,26 @@ def packed_typescript():
 
 def scaffolds(runtime, cli, scripts, root, check):
     """``perturb init --agent`` from the installed command line, then the host it
-    writes: the plain toy agent's lines, which both languages must print alike,
-    and in .NET the Microsoft.Extensions.AI one against the packaged adapter. The
-    main variant is accepted and gated; the broken one fails the gate with its new
-    findings, the first of which reproduces (ADR 0057). On the model seam the
-    broken agent also refunds twice when its model asks for the refund twice in
-    one answer, which the main one's idempotent refund absorbs."""
-    agents = ("plain",) if runtime == "python" else ("plain", "extensions-ai")
+    writes: the plain toy agent's lines, which every language must print alike, in
+    .NET the Microsoft.Extensions.AI one against the packaged adapter, and in
+    TypeScript those on the OpenAI SDK and the OpenAI Agents SDK. The main variant
+    is accepted and gated; the broken one fails the gate with its new findings,
+    the first of which reproduces (ADR 0057). On the model seam the broken agent
+    also refunds twice when its model asks for the refund twice in one answer,
+    which the main one's idempotent refund absorbs."""
+    if runtime == "typescript":
+        sdks = ROOT / "typescript/node_modules"
+        assert sdks.is_dir(), "Run npm ci --prefix typescript --ignore-scripts first"
+        check("node", "-e", LINK, sdks, root / "node_modules")
     printed = []
-    for agent in agents:
+    for agent in AGENTS[runtime]:
         folder = root / f"host-{agent}"
         folder.mkdir()
         check(cli, "init", "--agent", agent, cwd=folder)
         if runtime == "python":
             host = [scripts / "python", "perturb_host.py"]
+        elif runtime == "typescript":
+            host = ["node", "perturb-host.mts"]
         else:
             (folder / "nuget.config").write_text(isolated_config(), encoding="utf-8")
             check("dotnet", "build", "-o", "out", cwd=folder)
@@ -396,11 +425,11 @@ def main():
             elapsed = time.monotonic() - start
             print(runtime, "clean install to comparison (s)", round(elapsed, 2))
             assert elapsed < 300
-            if runtime != "typescript":
-                hosted[runtime] = scaffolds(runtime, cli, scripts, root, check)
-        if "python" in hosted and "dotnet" in hosted:
-            # One toy agent and one host in both languages print the same lines.
-            assert hosted["python"] == hosted["dotnet"], hosted
+            hosted[runtime] = scaffolds(runtime, cli, scripts, root, check)
+        if len(hosted) > 1:
+            # One toy agent and one host in every language print the same lines.
+            plain, *others = hosted.values()
+            assert all(lines == plain for lines in others), hosted
             print("Scaffolded host parity passed")
         if set(runtimes) != set(RUNTIMES):
             return

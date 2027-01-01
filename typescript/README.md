@@ -13,8 +13,8 @@ tool calls and A2A messages over `fetch`, pools and comparisons, a
 package that installs offline, the `perturb.dev/v2` semantic envelope
 with its `semantic` commands, tool definitions, scripted and recorded models,
 an agent host, and the harness that attaches to an existing agent. Every
-command and record of the Python and .NET SDKs is supported, except
-`init --agent`. It is not published to npm.
+command and record of the Python and .NET SDKs is supported. It is not
+published to npm.
 
 ## Install from a clone
 
@@ -231,6 +231,9 @@ Searched 15 candidates of up to 2 faults; complete.
   ```ts
   process.exitCode = await runHost((variant) => refunds(variant === "fixed"), { variants: ["broken", "fixed"] });
   ```
+
+  `perturb init --agent plain` writes an agent and such a program to start from;
+  `openai` and `openai-agents` write one on that SDK.
 
 [`reference/support/typescript`](../reference/support/typescript) attaches an
 agent on the OpenAI SDK, and prints the same summaries as its Python and C#
@@ -502,7 +505,10 @@ This slice supports Vercel AI SDK tool definitions and the tested LangChain
 exposes `invoke`, not its `execute` function, and may consume execution errors
 before returning; it is refused rather than reporting an unobserved write.
 For that SDK, instrument the options object before passing it to `tool(...)`,
-then pass the resulting SDK tool to the agent.
+then pass the resulting SDK tool to the agent. A spread of the returned
+options, as in `tool({ name, ...options })`, keeps the wrapped function; the
+adapter refuses to instrument such a spread again, which would record each call
+twice.
 The host must supply the entire map and actually use the checked snapshot.
 Calls through other objects, alternative entry points or captured originals
 are invisible to this adapter. In a [harness](#attach-the-agent-you-already-have),
@@ -840,6 +846,10 @@ runtimes wrote. The built-in targets are `refund`, `rag`, `grounded-policy`,
 `delivery`, `parallel`, `refund.v1`, `policy.v1` and `authority.v1`.
 
 `init` writes `experiments/refund.json` and refuses to overwrite it.
+`init --agent plain|openai|openai-agents` writes a toy refund agent,
+`toy-agent.mts`, and its host, `perturb-host.mts`, instead, and overwrites
+neither. Node.js 22.18 or later runs `node perturb-host.mts explore` as it is
+([guide](../docs/guide/attach.md#a-command-line-for-the-harness)).
 `compare BEFORE AFTER` prints the before statistics and the change, then
 writes the after record's files with `comparison.json`. `pool` sums records of
 one definition that differ only in their seed, pairs them with `--before`

@@ -85,6 +85,9 @@ after any command prints this text, and --version prints the version.
       run, explore: [--variant {broken,fixed}] [--out DIR] [--stop-file PATH]
       explore: [--budget N]
   init                   write experiments/refund.json to start from
+      [--agent {plain,openai,openai-agents}]
+                         or a toy agent on this framework and the host that
+                         explores, accepts, gates and reproduces it
   validate PATH          check definitions in a file or directory
   run PATH               run a definition against a built-in simulation
       [--variant {fixed,broken}] [--dry-run] [--stop-file PATH]
@@ -164,6 +167,28 @@ function sortedKeys(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortedKeys);
   if (!isObject(value)) return value;
   return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortedKeys(value[key])]));
+}
+
+/**
+ * Write a toy agent on agent's framework and the host that explores, accepts,
+ * gates and reproduces it, refusing before writing either if one exists (ADR
+ * 0057). Both are .mts files: Node.js runs them as they are, as ES modules
+ * whatever the folder's package.json says.
+ */
+function scaffold(agent: string): number {
+  const files = [
+    ["toy-agent.mts", `${agent}.mts.tmpl`],
+    ["perturb-host.mts", "perturb-host.mts.tmpl"],
+  ] as const;
+  for (const [name] of files) {
+    if (existsSync(name)) throw new ValidationError(`${name} exists; run init --agent in another folder`);
+  }
+  for (const [name, template] of files) {
+    writeFileSync(name, readFileSync(new URL(`./scaffold/${template}`, import.meta.url)), { flag: "wx" });
+    print(`Created ${name}`);
+  }
+  print("Next: node perturb-host.mts explore");
+  return 0;
 }
 
 function withSeed(plan: Experiment, seed: number): Experiment {
@@ -510,6 +535,7 @@ async function main(argv: readonly string[]): Promise<number> {
     }
     const args = parse(command, rest);
     if (command === "init") {
+      if (args.agent !== null) return scaffold(args.agent);
       const directory = "experiments";
       const path = child(directory, "refund.json");
       if (!existsSync(directory) || !statSync(directory).isDirectory()) mkdirSync(directory);

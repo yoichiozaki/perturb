@@ -2599,12 +2599,30 @@ Some survived at first, and each showed a gap in the tests or dead code:
 - the test that an instrumented function keeps its name asserted inside the scenario, where the engine turns a failed assertion into the arm's outcome, and nobody read that outcome;
 - a flag in the key that groups findings could not matter (R-OUT-6), and was removed.
 
-Remaining for #89:
-- `perturb init --agent` for TypeScript;
+Remaining for #89 after these slices, besides `perturb init --agent`, which [the next one](#a-typescript-scaffold-89) adds:
 - constructed OpenAI Agents tools;
 - a raw function under the name of a registered tool, which `wireModel` cannot tell from the wired one (`assertWiredTools` checks a map);
 - running the parallel tool calls of one answer as a gather, so that a search can reorder them with `defer`;
 - a live run of the Node.js host, and hosts on other JavaScript frameworks.
+
+### A TypeScript scaffold (#89)
+
+Decision ([ADR 0057, amendment](adr/0057-host-command-line.md#amendment-the-typescript-scaffold-89)): `perturb init --agent plain|openai|openai-agents` in the TypeScript command line writes `toy-agent.mts` and `perturb-host.mts`, which Node.js runs as they are. `plain` is the agent of the other two languages. `openai` is a tool loop on the official OpenAI SDK, and `openai-agents` is an agent of the OpenAI Agents SDK, both on the scripted model. The files are `.mts` because npm 12 writes `"type": "commonjs"`, under which a `.ts` file with an `import` does not load.
+
+Measured on the workstation:
+- The plain agent printed Python's lines for `capabilities` and for `explore` of both variants (22, 7 and 21 lines). From the packed tarball and the wheel, `install.py --runtime python --runtime typescript` then required the same bytes for all six commands, and ran the other two agents on the linked `openai` 7.80.0 and `@openai/agents` 0.25.0. It took 40 seconds.
+- The main variants have no finding in 17 candidates (`plain`) and 59 (on a model). The broken ones have `response_loss on issue_refund #1` in 11 and 53, and on a model `repeated_call on model #2` first, as in Python and C#.
+- The new suite has six tests and takes 9 seconds. It, the argument suite (57 tests) and the tools suite (39) also pass on Node.js 24.22.1 and 26.15.1.
+
+What the scaffold found: `instrumentTools` defined the wrapped `execute` as not enumerable. `tool({ name, ...options })`, the usual way to name a tool of the OpenAI Agents SDK, then built a tool with nothing to run. Discovery hands out the definitions themselves, so the capability report still called the tool wired, and the control failed in every arm. The wrapper is now as enumerable as the original. A spread therefore carries it along, so the adapter knows an instrumented definition by its function and refuses to wire one twice ([ADR 0077](adr/0077-typescript-tools.md)).
+
+Mutation controls, each run by hand and caught by its suite: two in the grammar, two in the command line, four in the templates and two in `tools.ts`. One did not compile at first, because TypeScript does not narrow a type in a branch that cannot run, and was reworded.
+
+Remaining for #89:
+- constructed OpenAI Agents tools;
+- a raw function under the name of a registered tool, which `wireModel` cannot tell from the wired one;
+- running the parallel tool calls of one answer as a gather, so that a search can reorder them with `defer`;
+- a live run of the Node.js host, and hosts and scaffolds on other JavaScript frameworks.
 
 ## Resume here
 

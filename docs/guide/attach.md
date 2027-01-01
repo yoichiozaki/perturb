@@ -182,7 +182,15 @@ process.exitCode = await runHost(support, { variants: ["main"] });
 
 The harness must state the same `workload` (an argument of `attach` in Python, `HarnessOptions.Workload` in C#, an option of `attach` in TypeScript) as the saved search ([explore](explore.md)). Perturb compares that workload but cannot verify it, so `accept --resume` trusts your statement that the saved arms ran this agent; a finished search with the same workload, prompt and manifest becomes the baseline without running the agent again. `gate` refuses `--resume` (exit 2): it must judge arms of the current agent, and a saved search cannot prove that its arms are. Every command takes `--variant`, one of the program's variants, the first by default. The grammar and the exit codes are the command line's ([CI](ci.md#exit-codes-and-ci)): 0 passed, 1 a violation or a new finding, 2 invalid input, 3 incomplete. Every ten candidates the host prints a line such as `perturb-host: refund: 10 candidates` on standard error, with `, 4.2 minutes left` under `--minutes`; the first Ctrl+C stops the search at the next operation and keeps it, the second cancels it.
 
-`perturb init --agent NAME` writes a toy refund agent with one invariant and one goal, and its host, into the current folder, with the variants `main` and `broken`: the main agent checks a refund's status before it tries again, and the broken one retries blindly, so a lost reply refunds twice. Python writes `toy_agent.py` and `perturb_host.py` for `plain`, `agent-framework`, `openai-agents` or `langgraph`; C# writes `PerturbHost.csproj`, `Program.cs` and `ToyAgent.cs` for `plain` or `extensions-ai`, pinned to the SDK's version. Neither overwrites a file, and C# refuses a folder that holds any `.cs` or `.csproj`, which its project would compile. `python perturb_host.py accept --baseline perturb-baseline` (`dotnet run -- accept ...`) then writes the baseline, and `gate --baseline perturb-baseline --variant broken` exits 1 after printing:
+`perturb init --agent NAME` writes a toy refund agent with one invariant and one goal, and its host, into the current folder, with the variants `main` and `broken`: the main agent checks a refund's status before it tries again, and the broken one retries blindly, so a lost reply refunds twice.
+
+| Command line | `NAME` | Files |
+|---|---|---|
+| Python | `plain`, `agent-framework`, `openai-agents`, `langgraph` | `toy_agent.py` and `perturb_host.py` |
+| C# | `plain`, `extensions-ai` | `PerturbHost.csproj`, `Program.cs` and `ToyAgent.cs`, pinned to the SDK's version |
+| TypeScript | `plain`, `openai` (a tool loop on the OpenAI SDK), `openai-agents` (the OpenAI Agents SDK) | `toy-agent.mts` and `perturb-host.mts`, which Node.js 22.18 or later runs as they are |
+
+None overwrites a file, and C# refuses a folder that holds any `.cs` or `.csproj`, which its project would compile. `python perturb_host.py accept --baseline perturb-baseline` (`dotnet run -- accept ...`, `node perturb-host.mts accept ...`) then writes the baseline, and `gate --baseline perturb-baseline --variant broken` exits 1 after printing:
 
 ```text
 refund main to broken: violation; 1 new, 0 persisting, 0 moved, 0 masked, 0 unsearched, 0 fixed, 0 unresolved, 0 lost
@@ -192,7 +200,7 @@ perturb-gate/changes
 
 The agents on a framework call their model through the model seam, so the search also asks for the refund twice in one model answer (`repeated_call`), and the framework runs both calls before the model can check anything. Their main variant's refund is idempotent, as a payment service's is under an idempotency key, and the broken one's gate prints a second new finding first: `new finding-1: repeated_call on model #2 by refunds`, then `new finding-2: response_loss on issue_refund #1 by refunds`.
 
-The TypeScript command line does not write a toy agent yet; start from [`typescript/examples/attach-agent.ts`](../../typescript/examples/attach-agent.ts).
+To type-check the TypeScript files with the rest of a project, set `allowImportingTsExtensions` or `rewriteRelativeImportExtensions` in its `tsconfig.json`: Node.js needs the `.mts` extension in the host's import.
 
 ## Retry filters
 

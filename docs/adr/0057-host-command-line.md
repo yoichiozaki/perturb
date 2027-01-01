@@ -74,7 +74,8 @@ writes a toy agent with its host to start from
   `perturb_host.py`; C# offers `plain` and `extensions-ai`, and writes
   `PerturbHost.csproj`, `Program.cs` and `ToyAgent.cs`, which pin the SDK's
   own version. Neither overwrites a file, and C# refuses a folder that holds
-  any `.cs` or `.csproj`, which its project would compile.
+  any `.cs` or `.csproj`, which its project would compile. TypeScript's
+  scaffold is in the [amendment](#amendment-the-typescript-scaffold-89).
 
 ## Consequences
 
@@ -96,9 +97,7 @@ writes a toy agent with its host to start from
   C# `Harness.MaxMinutes` (Python `perturb.harness.MAX_MINUTES`) states the
   longest time budget.
 - The TypeScript host came with the TypeScript attach harness
-  ([ADR 0087](0087-typescript-attach-harness.md)). `init --agent` does not
-  write a TypeScript agent yet
-  ([#89](https://github.com/yoichiozaki/perturb/issues/89)).
+  ([ADR 0087](0087-typescript-attach-harness.md)).
 - The reference hosts in `integrations/agents` keep their own command lines.
   They run the shared experiment files on many frameworks and compare the
   records across hosts, with options such as `--sessions` that no harness
@@ -119,3 +118,35 @@ writes a toy agent with its host to start from
 - **Stop with an exception.** A search that raised on its time budget would
   write nothing; a cooperative stop writes an incomplete search whose
   findings are still evidence.
+
+## Amendment: the TypeScript scaffold (#89)
+
+The TypeScript command line has `init --agent` too
+([#89](https://github.com/yoichiozaki/perturb/issues/89)). It writes
+`toy-agent.mts` and `perturb-host.mts` and refuses, before it writes either,
+when one exists.
+
+- **Agents.** `plain` is the Python and C# agent of that name. `openai` is a
+  tool loop on the official OpenAI SDK, and `openai-agents` is an agent of the
+  OpenAI Agents SDK. These are the agents whose model and tools the TypeScript
+  harness wires on a real SDK in its tests. The Vercel AI SDK and LangChain are
+  tested for tools only, so they have no scaffold.
+- **Two files that run as they are.** Node.js strips the types from 22.18, so
+  the scaffold needs no build and no `tsconfig.json`. It uses only syntax that
+  can be stripped.
+- **`.mts`, not `.ts`.** `perturb-agents` is an ES module. Node.js reads a
+  `.ts` file as the nearest `package.json` says, and npm 12 writes
+  `"type": "commonjs"`, under which the import fails. An `.mts` file is an ES
+  module everywhere.
+- **The SDK is the team's to install.** The header of each file names its
+  packages. The command line installs nothing and adds no dependency.
+
+Consequences:
+
+- `typescript/test/scaffold.test.ts` type-checks each scaffold strictly against
+  the real SDKs, and runs `capabilities`, `accept`, `gate`, the broken gate and
+  `reproduce`. `conformance/install.py` runs the three from the packed tarball,
+  with the SDKs linked into a consumer that has no registry, and requires the
+  plain host of every language to print the same bytes for every command.
+- Writing the `openai-agents` agent showed that a spread of a wired tool lost
+  its function ([ADR 0077](0077-typescript-tools.md)). It no longer does.

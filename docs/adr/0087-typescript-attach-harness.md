@@ -87,7 +87,8 @@ No definition, record or rule of the contract changes.
   moved from the command line into a module that both import
   ([ADR 0046](0046-one-command-line.md)). The shared cases of
   `conformance/host.json` run in the three suites, and one of them now holds
-  the whole capability report.
+  the whole capability report. `perturb init --agent` writes such a program
+  ([ADR 0057](0057-host-command-line.md#amendment-the-typescript-scaffold-89)).
 - **Reference application A.** The Node.js copy runs its own tool loop on the
   official OpenAI SDK, one call after another, and a tool parses its arguments
   itself. An agent framework would have been another application: the OpenAI
@@ -125,4 +126,3 @@ No definition, record or rule of the contract changes.
 - An agent that reaches its model without `wireModel` is not checked. The
   capability report then says that the model is not wired.
 - MCP and A2A seams are not wired by the harness, as in the other runtimes.
-- `perturb init --agent` does not write a TypeScript agent yet.
