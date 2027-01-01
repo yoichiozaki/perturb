@@ -1,0 +1,39 @@
+{
+  "name": "claims",
+  "operations": {"mode": "read", "post": "write", "spare": "write"},
+  "steps": [
+    {"read": "mode", "value": "plain", "into": "mode"},
+    {"attempt": "none"},
+    {"try": [{"write": "post", "key": "a", "commit": "fresh", "inside": [{"attempt": "first"}]}], "catch": []},
+    {"if": "mode", "is": "plain", "then": [
+      {"try": [{"write": "post", "key": "b", "commit": "fresh", "inside": [{"attempt": "second"}]}], "catch": []}
+    ]},
+    {"if": "mode", "is": "unsure", "then": [
+      {"write": "post", "key": "b", "commit": "unknown", "inside": [{"attempt": "second"}]},
+      {"write": "spare", "key": "c", "commit": "unknown"}
+    ]},
+    {"if": "mode", "is": "stale", "then": [
+      {"write": "post", "key": "b", "commit": "never", "inside": [{"attempt": "second"}]},
+      {"write": "spare", "key": "c", "commit": "fresh"}
+    ]},
+    {"if": "mode", "is": "crossed", "then": [
+      {"write": "spare", "key": "c", "commit": "fresh", "inside": [{"attempt": "second"}]},
+      {"write": "spare", "key": "d", "commit": "unknown"}
+    ]},
+    {"if": "mode", "is": "strayed", "then": [
+      {"write": "spare", "key": "c", "commit": "unknown", "inside": [{"attempt": "second"}]}
+    ]},
+    {"if": "mode", "is": "beside", "then": [
+      {"write": "post", "key": "b", "commit": "fresh", "inside": [{"attempt": "second"}]},
+      {"count": "second"}
+    ]},
+    {"if": "mode", "is": "silent", "then": [{"omit": "second"}, {"omit": "none"}]},
+    {"mark": "claimed"},
+    {"mark": "done"}
+  ],
+  "metrics": {
+    "first": {"count": "first"},
+    "second": {"count": "second"},
+    "none": {"count": "none"}
+  }
+}

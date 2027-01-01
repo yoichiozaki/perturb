@@ -36,6 +36,15 @@ FACT = (
     "anchor",
     "call",
 )
+ASSURANCE = (
+    "bound",
+    "confidence",
+    "evaluated",
+    "failed",
+    "required",
+    "verdict",
+    "reason",
+)
 SCRIPTS = {
     script["name"]: script
     for script in (
@@ -82,6 +91,11 @@ FORGERIES = [(case, rule) for case in CASES for rule in case["forgeries"]]
         {"read": "x", "value": "a", "unchanged": True, "inside": []},
         {"spawn": "x"},
         {"spawn": "x", "steps": [{"call": "y"}]},
+        {"attempt": 1},
+        {"attempt": "x", "agent": "y"},
+        {"omit": ["x"]},
+        {"read": "x", "value": "a", "inside": [{"attempt": "y"}]},
+        {"call": "x", "inside": [{"omit": "y"}]},
     ],
 )
 def test_script_rejects_invalid_steps_before_running(step):
@@ -126,9 +140,10 @@ def test_script_rejects_builtin_custom_handlers():
         [{"join": "x"}],
         [{"spawn": "x", "steps": []}, {"spawn": "x", "steps": []}],
         [{"spawn": "x", "steps": []}, {"wait": 1}, {"join": "x"}],
+        [{"omit": "x"}],
     ],
 )
-def test_the_oracle_rejects_tasks_it_cannot_order(steps):
+def test_the_oracle_rejects_tasks_and_metrics_it_cannot_place(steps):
     script = {"name": "test", "operations": {}, "steps": steps, "metrics": {}}
     with pytest.raises(ValueError):
         validate(script)
@@ -140,9 +155,9 @@ def test_the_oracle_rejects_checks_it_does_not_decide():
         "trials": 1,
         "seed": 0,
         "faults": [],
-        "checks": [{"kind": "agrees", "metric": "a", "reference": "b"}],
+        "checks": [{"kind": "evaluator", "name": "bounded"}],
     }
-    with pytest.raises(ValueError, match="agrees"):
+    with pytest.raises(ValueError, match="evaluator"):
         Oracle(definition)
 
 
@@ -189,7 +204,12 @@ def _compact(document: dict[str, Any]) -> dict[str, Any]:
                 for d in row["decisions"]
             ]
         rows.append(compact)
-    return {"verdict": document["verdict"], "results": rows}
+    stated = document.get("assurance")
+    return {
+        "verdict": document["verdict"],
+        **({} if stated is None else {"assurance": [stated[k] for k in ASSURANCE]}),
+        "results": rows,
+    }
 
 
 def _expand(document: dict[str, Any], forged: dict[str, Any]) -> dict[str, Any]:
@@ -231,7 +251,11 @@ def _expand(document: dict[str, Any], forged: dict[str, Any]) -> dict[str, Any]:
                 for passed, reason, fact, reference in row["decisions"]
             ]
         rows.append(expanded)
-    return {**document, "verdict": forged["verdict"], "results": rows}
+    expected = {**document, "verdict": forged["verdict"], "results": rows}
+    expected.pop("assurance", None)
+    if "assurance" in forged:
+        expected["assurance"] = dict(zip(ASSURANCE, forged["assurance"], strict=True))
+    return expected
 
 
 def _accepted(document: dict[str, Any]) -> bool:

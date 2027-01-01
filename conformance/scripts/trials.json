@@ -1,0 +1,16 @@
+{
+  "name": "trials",
+  "operations": {"work": "call"},
+  "steps": [
+    {"try": [{"call": "work"}], "catch": [{"count": "early"}, {"omit": "steady"}]},
+    {"try": [{"call": "work"}], "catch": [
+      {"try": [{"call": "work"}], "catch": []},
+      {"try": [{"call": "work"}], "catch": []}
+    ]},
+    {"mark": "halfway"},
+    {"call": "work"},
+    {"try": [{"call": "work"}], "catch": []},
+    {"mark": "done"}
+  ],
+  "metrics": {"early": {"count": "early"}, "steady": {"count": "steady"}}
+}

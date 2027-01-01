@@ -1,0 +1,20 @@
+{
+  "name": "relations",
+  "operations": {"mode": "read", "deliver": "call"},
+  "steps": [
+    {"read": "mode", "value": "plain", "into": "mode"},
+    {"count": "healthy"},
+    {"try": [{"call": "deliver"}, {"count": "delivered"}], "catch": [{"count": "lost"}]},
+    {"mark": "tried"},
+    {"if": "mode", "is": "blind", "then": [{"omit": "delivered"}]},
+    {"if": "mode", "is": "adrift", "then": [{"omit": "healthy"}]},
+    {"if": "mode", "is": "dark", "then": [{"omit": "delivered"}, {"omit": "healthy"}]},
+    {"mark": "done"}
+  ],
+  "metrics": {
+    "delivered": {"count": "delivered"},
+    "healthy": {"count": "healthy"},
+    "lost": {"count": "lost"},
+    "none": {"count": "none"}
+  }
+}

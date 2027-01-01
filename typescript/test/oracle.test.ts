@@ -30,6 +30,7 @@ interface Row {
 }
 interface Record_ {
   verdict: string;
+  assurance?: Compact;
   results: Row[];
 }
 interface Case {
@@ -83,6 +84,11 @@ test("script rejects invalid steps before running", () => {
     { read: "x", value: "a", unchanged: true, inside: [] },
     { spawn: "x" },
     { spawn: "x", steps: [{ call: "y" }] },
+    { attempt: 1 },
+    { attempt: "x", agent: "y" },
+    { omit: ["x"] },
+    { read: "x", value: "a", inside: [{ attempt: "y" }] },
+    { call: "x", inside: [{ omit: "y" }] },
   ]) {
     assert.throws(() => scenario({ name: "test", operations: {}, steps: [step], metrics: {} }));
   }
@@ -117,6 +123,7 @@ async function record(definition: Json, name: string): Promise<Json> {
 
 const FACT = ["role", "subject", "value", "revision", "actor", "unit", "source", "complete", "anchor", "call"];
 const DECISION = ["passed", "reason", "fact", "reference"];
+const ASSURANCE = ["bound", "confidence", "evaluated", "failed", "required", "verdict", "reason"];
 
 /** A row's facts or decisions as the values of their fields, null for the passed that an unknown decision omits. */
 function values(items: unknown, keys: readonly string[]): Compact[] {
@@ -150,7 +157,12 @@ function compact(document: Json): Record_ {
       ...("decisions" in row ? { decisions: values(row["decisions"], DECISION) } : {}),
     };
   });
-  return { verdict: document["verdict"] as string, results: rows };
+  const stated = document["assurance"] as Json | undefined;
+  return {
+    verdict: document["verdict"] as string,
+    ...(stated === undefined ? {} : { assurance: ASSURANCE.map((key) => stated[key]) }),
+    results: rows,
+  };
 }
 
 function expand(document: Json, forged: Record_): Json {
@@ -182,7 +194,16 @@ function expand(document: Json, forged: Record_): Json {
       ...(row.decisions !== undefined ? { decisions: objects(row.decisions, DECISION) } : {}),
     };
   });
-  return { ...document, verdict: forged.verdict, results: rows };
+  const { assurance: _, ...rest } = document;
+  const stated = forged.assurance;
+  return {
+    ...rest,
+    verdict: forged.verdict,
+    ...(stated === undefined
+      ? {}
+      : { assurance: Object.fromEntries(ASSURANCE.map((key, index) => [key, stated[index]])) }),
+    results: rows,
+  };
 }
 
 describe("the SDK writes the record the oracle computes", () => {

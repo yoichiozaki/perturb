@@ -17,6 +17,7 @@ internal sealed class Script : IScenario
         public HashSet<string> Ledger { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, string> Vars { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, int> Counters { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> Omitted { get; } = new(StringComparer.Ordinal);
         public List<(int Attempt, int Rule)> Pending { get; } = [];
         // The arm's trial, which a custom handler is not given.
         public Trial? Trial { get; private set; }
@@ -27,6 +28,7 @@ internal sealed class Script : IScenario
             Ledger.Clear();
             Vars.Clear();
             Counters.Clear();
+            Omitted.Clear();
             Pending.Clear();
             Trial = trial;
             Tasks.Clear();
@@ -106,6 +108,8 @@ internal sealed class Script : IScenario
         ["observe"] = (["observe"], [.. Slots, "complete", "times", "states"]),
         ["spawn"] = (["spawn", "steps"], []),
         ["join"] = (["join"], []),
+        ["attempt"] = (["attempt"], []),
+        ["omit"] = (["omit"], []),
         ["set"] = (["set", "to"], []),
         ["count"] = (["count"], []),
         ["if"] = (["if", "is", "then"], ["else"]),
@@ -146,10 +150,12 @@ internal sealed class Script : IScenario
                 throw new ArgumentException("A wait needs a nonnegative duration.");
             if (kind == "expose" && (string?)step["expose"] is not ("applied" or "ineffective"))
                 throw new ArgumentException("An exposure report is applied or ineffective.");
+            if (kind is "attempt" or "omit" && !Is<string>(step[kind]))
+                throw new ArgumentException($"{kind} names a counter or a metric.");
             if (kind == "read" && step.ContainsKey("inside") && step.ContainsKey("unchanged"))
                 throw new ArgumentException("An unchanged read has no inside.");
             if (kind == "read") ValidateInside(step["inside"], "observe");
-            else if (kind is "write" or "call") ValidateInside(step["inside"], "observe", "spawn", "join", "settle");
+            else if (kind is "write" or "call") ValidateInside(step["inside"], "observe", "attempt", "spawn", "join", "settle");
             else if (kind == "spawn") ValidateInside(step["steps"], "observe", "settle");
             else if (kind == "observe" && (!Is<string>(step["observe"]) || Slots.Any(slot => step.ContainsKey(slot) && !Is<int>(step[slot]))
                 || step.ContainsKey("complete") && !Is<bool>(step["complete"])
@@ -208,7 +214,7 @@ internal sealed class Script : IScenario
         state.Reset(trial);
         await BlockAsync(trial, state, script["steps"]!.AsArray(), cancellationToken);
         var metrics = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var (name, spec) in script["metrics"]!.AsObject())
+        foreach (var (name, spec) in script["metrics"]!.AsObject().Where(pair => !state.Omitted.Contains(pair.Key)))
             metrics[name] = spec!["size"] is not null ? state.Ledger.Count : state.Counters.GetValueOrDefault((string)spec["count"]!);
         return metrics;
     }
@@ -298,6 +304,8 @@ internal sealed class Script : IScenario
                 await task.Work;
             }
         }
+        else if (step["attempt"] is { } attempt) state.Counters[(string)attempt!] = trial.Attempt ?? 0;
+        else if (step["omit"] is { } omitted) state.Omitted.Add((string)omitted!);
         else if (step["set"] is { } set) state.Vars[(string)set!] = (string)step["to"]!;
         else if (step["count"] is { } count)
             state.Counters[(string)count!] = state.Counters.GetValueOrDefault((string)count!) + 1;

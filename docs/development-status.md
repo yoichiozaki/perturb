@@ -2208,10 +2208,27 @@ What was tested:
 - The gate also needs `compare.py` to stay green under all seven at once. A scratch copy of the Python engine with these edits gave the same result as the plain engine in 95 runs, replays, searches and reader checks of the definitions with facts that `compare.py` uses. The gate itself has not run yet: the hosted `checks` job runs it.
 - Two local sweeps passed in the three suites: 1,000 sampled cases over every workload with 938 forgeries, and 1,500 over the fact workloads alone with 1,318. The release sweep of 10,000 runs in the hosted `checks` job.
 
-Remaining for #94:
-- the rule groups `R-REL` (`agrees`, `changed`, `committed`, `calls`), `R-SAMPLE`, `R-SEARCH`, `late` and same-site placement;
-- `conformance/search_oracle.py`;
-- `generate.py --sweep` over custom kinds: it samples fact declarations and checks since this slice, but faults of the built-in kinds only.
+What remains for #94 follows slice 5, below.
+
+### Reference rules for relations and sampling (#94, slice 3)
+
+The [contract](../spec/contract.md#numbered-rules) numbers 19 more rules ([ADR 0089](adr/0089-reference-rules-relations-sampling.md)), and `conformance/oracle.py` computes from them the decisions, outcomes and assurance that the three engines must record:
+- `R-REL-1` to `-10`: `agrees` and `changed` in a control and a treatment, absent operands, goals, the claims of `committed`, the calls that `calls` counts, and what an arm that the call cap stopped records;
+- `R-SAMPLE-1` to `-9`: a declaration changes no arm, which runs have an assurance, its bound and the treatments it needs, which treatments it evaluates and fails, its verdict and reason, and the record's verdict.
+
+Decisions:
+- `exhausted` is in `R-REL`, because only a broken `calls` check gives it. The chance draw stays `R-SCHED-5`. `evaluator` and `attested` checks run host or SDK code and stay out, as do pools and comparisons, which are made from records.
+- Workloads gain two steps. `attempt` stores the running operation's call, which a metric can claim for `committed`, and `omit` leaves a metric out of what the arm returns, which a treatment can miss only after its control supplied it.
+- No engine or reader changed, and no engine disagreed with the contract or with another. The contract called `agrees`, `changed` and `evaluator` checks "v1 only" although `v3alpha1` accepts them, and it did not say that a declaration changes no draw and adds no trial, or that a reader accepts an `Aborted` arm that broke a budget at the cap. It now does.
+
+What was tested:
+- 98 new cases (68 curated, 30 sampled) over four new workloads, and 88 new forged records. `conformance/oracle.json` now holds 473 cases and 300 forgeries; its 375 earlier cases are unchanged. Python, C# and TypeScript wrote every expected record on the first run, and their readers refused every forgery.
+- Six of the cases join this slice to slice 5: calls that an outage ended spend a budget and exhaust an arm, a late and a redelivered request claim their own call in `committed`, one that stays held claims none, and an outage that failed a call counts as applied in the assurance.
+- Each of the 19 rules was broken in one engine at a time, 57 runs in all, and again after slices 4 and 5 were merged, through the 61 controls behind these rules. Each run failed that engine's oracle test.
+- 49 more wrong clauses were applied to the Python engine. The first vectors missed four: another operation's unknown effect, a failure without a tolerance, `required` in floating point (a tolerance of 7000 at a confidence of 9100 needs two treatments, and floating point asks for three), and one that changes nothing. New cases catch the first three.
+- `conformance/mutations.py` gains 41 controls, so that each of the 19 rules has one in each engine, and six `COMMON_MODE` entries: `R-REL-2`, `-4`, `-6` and `-10`, and `R-SAMPLE-3` and `-5`. Each of the 19 entries that `COMMON_MODE` now holds was applied to each engine alone, and all 19 at once to each engine: the named cases failed every time, with 97 failures in each engine for all 19.
+- The gate also needs `compare.py` to stay green. A copy of the Python engine that logs each decision where one of these mistakes would differ stood in for the three command lines, and every function of `compare.py` but `verify_record_bounds` ran against it, one at a time. It never logged one of the six. That was before slices 4 and 5 were merged, which changed neither `compare.py` nor these decisions. The gate itself has not run yet: the hosted `checks` job runs it.
+- Two local sweeps of 1,500 sampled cases each, with 3,771 forgeries, passed in the three suites. A quarter of the other workloads' definitions now relate metrics, bound calls or declare sampling, so 843 of the 3,000 cases reach the new rules, over all 35 workloads, 190 of them beside late, redelivered or failed calls.
 
 ### A report waits out a brief hold on Windows
 
@@ -2279,7 +2296,7 @@ What was tested on Windows:
 | R-REDELIVER-4 | `delivery-receipts/c3/v3` | 2 | 2 | 2 |
 | R-OUTAGE-8 | `outage-points/c7/v3` | 2 | 2 | 2 |
 
-Remaining for #94: integrate the separate relation and sampling work. Hosted CI still has to check the full sweep, mutation matrix and that the ordinary comparison stays green under the combined mistakes. These scripts use local handlers, not SDK wire adapters or live models. They do not model real deadlines or cancellation.
+Remaining for #94: hosted CI still has to check the full sweep, mutation matrix and that the ordinary comparison stays green under the combined mistakes. These scripts use local handlers, not SDK wire adapters or live models. They do not model real deadlines or cancellation.
 
 ### Progress on the 2.0 issues
 Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, [#48](https://github.com/yoichiozaki/perturb/issues/48) in `ba7f9bb`, [#56](https://github.com/yoichiozaki/perturb/issues/56) in `768c022`, [#55](https://github.com/yoichiozaki/perturb/issues/55) in `fd438d7`, [#57](https://github.com/yoichiozaki/perturb/issues/57) in `057560e`, [#58](https://github.com/yoichiozaki/perturb/issues/58) in `66f485d`, [#59](https://github.com/yoichiozaki/perturb/issues/59) in `5d91009`, [#61](https://github.com/yoichiozaki/perturb/issues/61) in `3383737`, [#62](https://github.com/yoichiozaki/perturb/issues/62) in `ebe3815`, [#63](https://github.com/yoichiozaki/perturb/issues/63) in `a7bf7a3`, [#65](https://github.com/yoichiozaki/perturb/issues/65) in `f8b377e`, [#66](https://github.com/yoichiozaki/perturb/issues/66) in `caeb190`, [#67](https://github.com/yoichiozaki/perturb/issues/67) in `3eac927`, [#68](https://github.com/yoichiozaki/perturb/issues/68) in `a356814`, [#69](https://github.com/yoichiozaki/perturb/issues/69) in `98d0732`, [#71](https://github.com/yoichiozaki/perturb/issues/71) in `ce32160`, the delegated [#92](https://github.com/yoichiozaki/perturb/issues/92) in `dd36914` (pull request #99), the delegated [#64](https://github.com/yoichiozaki/perturb/issues/64) in `cf73ca3` (pull request #101) and the delegated [#60](https://github.com/yoichiozaki/perturb/issues/60) in `5385920` (pull request #98), the delegated [#70](https://github.com/yoichiozaki/perturb/issues/70) in `578f445` (pull request #100; its six C# mutation controls were caught by hand after the merge, and `Check.Arm` from #72 passes through the factory because nulls are not written).

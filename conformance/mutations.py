@@ -656,6 +656,139 @@ COMMON_MODE = [
             ),
         ],
     ),
+    # A treatment whose changed metric stayed equal fails instead of missing evidence.
+    (
+        "R-REL-2",
+        "relations/c2/v3",
+        [
+            (
+                "python/perturb/engine.py",
+                "return None if equal else True",
+                "return not equal",
+            ),
+            (
+                "dotnet/Perturb/Runner.cs",
+                "return actual == reference ? null : true;",
+                "return actual != reference;",
+            ),
+            (
+                "typescript/src/engine.ts",
+                "return equal ? null : true;",
+                "return !equal;",
+            ),
+        ],
+    ),
+    # A goal misses a treatment that does not supply its metric.
+    (
+        "R-REL-4",
+        "relations/c12/v3",
+        [
+            (
+                "python/perturb/engine.py",
+                "        # misses it (ADR 0053).\n        return True\n",
+                "        # misses it (ADR 0053).\n        return True if c.metric in metrics else None\n",
+            ),
+            (
+                "dotnet/Perturb/Runner.cs",
+                'if (check.Arm == "control" && observation.Arm == "treatment") return true;',
+                'if (check.Arm == "control" && observation.Arm == "treatment") return observation.Metrics.ContainsKey(check.Metric!) ? true : null;',
+            ),
+            (
+                "typescript/src/engine.ts",
+                'if (c.arm === "control" && treatment) return true;',
+                'if (c.arm === "control" && treatment) return metrics.has(c.metric as string) ? true : null;',
+            ),
+        ],
+    ),
+    # A claim that no call committed passes beside an unknown effect.
+    (
+        "R-REL-6",
+        "claims/c1/v3",
+        [
+            (
+                "python/perturb/engine.py",
+                "return None if unknown and not calls else not calls",
+                "return not calls",
+            ),
+            (
+                "dotnet/Perturb/Runner.cs",
+                "return calls.Length == 0 && unknown.Length != 0 ? null : calls.Length == 0;",
+                "return calls.Length == 0;",
+            ),
+            (
+                "typescript/src/engine.ts",
+                "return unknown.size > 0 && calls.size === 0 ? null : calls.size === 0;",
+                "return calls.size === 0;",
+            ),
+        ],
+    ),
+    # A capped arm that latched a defect is exhausted instead of aborted.
+    (
+        "R-REL-10",
+        "budget/c5/v3",
+        [
+            (
+                "python/perturb/engine.py",
+                'session._capped and session._failure is None and issues == ("aborted",)',
+                'session._capped and issues == ("aborted",)',
+            ),
+            (
+                "dotnet/Perturb/Runner.cs",
+                'else if (trial.Capped && trial.Failure is null && result.Issues is ["aborted"]',
+                'else if (trial.Capped && result.Issues is ["aborted"]',
+            ),
+            (
+                "typescript/src/engine.ts",
+                "} else if (latched === null && session.capped() && ",
+                "} else if (session.capped() && ",
+            ),
+        ],
+    ),
+    # A confidence that the required treatments meet exactly needs one more.
+    (
+        "R-SAMPLE-3",
+        "trials/c1/v3",
+        [
+            (
+                "python/perturb/engine.py",
+                "while survive * 10000 > (10000 - confidence) * scale:",
+                "while survive * 10000 >= (10000 - confidence) * scale:",
+            ),
+            (
+                "dotnet/Perturb/Statistics.cs",
+                "while (survive * 10000 > (10000 - confidence) * scale)",
+                "while (survive * 10000 >= (10000 - confidence) * scale)",
+            ),
+            (
+                "typescript/src/engine.ts",
+                "while (survive * 10000n > BigInt(10000 - confidence) * scale) {",
+                "while (survive * 10000n >= BigInt(10000 - confidence) * scale) {",
+            ),
+        ],
+    ),
+    # A treatment that ended on an unhandled fault is evaluated although a rule
+    # never applied.
+    (
+        "R-SAMPLE-5",
+        "trials/c13/v3",
+        [
+            (
+                "python/perturb/engine.py",
+                "return len(applied) == len(run.design.faults)",
+                "return True",
+            ),
+            (
+                "dotnet/Perturb/Statistics.cs",
+                '.Count() == run.Design.GetProperty("faults").GetArrayLength()',
+                ".Count() >= 0",
+            ),
+            (
+                "typescript/src/engine.ts",
+                "return applied.size === run.design.faults.length;",
+                "return applied.size >= 0;",
+            ),
+        ],
+    ),
 ]
 
 
@@ -1973,6 +2106,70 @@ def check():
         ("model.py", 'obj.get("confidence", 9500)', 'obj.get("confidence", 9000)'),
         ("scenarios.py", '"big") % 10 == 0', '"big") % 10 == 1'),
         ("reporting.py", '"error" if gate else "skipped"', '"skipped"'),
+        # The numbered rules of relations, claims and assurances that no control
+        # above breaks (#94): an unequal agrees fails, an equal changed misses a
+        # treatment and an absent operand misses both; a claim of no call beside an
+        # unknown effect is open and one of a call that committed nothing fails.
+        # Independent trials keep their own draws, only their runs have an
+        # assurance, and it counts, judges and replaces the arms' verdict.
+        (
+            "engine.py",
+            '        return equal\n    if c.kind == "calls":',
+            '        return equal or None\n    if c.kind == "calls":',
+        ),
+        ("engine.py", "return None if equal else True", "return not equal"),
+        (
+            "engine.py",
+            "c.reference not in metrics:\n            return None\n",
+            "c.reference not in metrics:\n            return False\n",
+        ),
+        (
+            "engine.py",
+            "return None if unknown and not calls else not calls",
+            "return not calls",
+        ),
+        (
+            "engine.py",
+            "        if value:\n            return False\n",
+            "        if value:\n            return None\n",
+        ),
+        (
+            "engine.py",
+            "        self._seed = plan.seed\n        self._trial = trial\n",
+            "        self._seed = plan.seed\n"
+            '        self._trial = 1 if plan.sampling == "independent" else trial\n',
+        ),
+        (
+            "engine.py",
+            'if plan.sampling != "independent":',
+            "if plan.sampling is None:",
+        ),
+        (
+            "engine.py",
+            "while survive * 10000 > (10000 - confidence) * scale:",
+            "while survive * 10000 >= (10000 - confidence) * scale:",
+        ),
+        (
+            "engine.py",
+            'row.outcome in ("Passed", "Failed") and all(',
+            'row.outcome in ("Passed", "Failed") or all(',
+        ),
+        (
+            "engine.py",
+            'sum(row.outcome == "Failed" for row in rows),',
+            'sum(row.outcome == "Failed" for row in self.results),',
+        ),
+        (
+            "engine.py",
+            'if verdict == "violation" or failed > 0:',
+            "if failed > 0:",
+        ),
+        ("engine.py", 'reason = "attrition"', 'reason = "too_few"'),
+        (
+            "engine.py",
+            'return _arms(self) if assurance is None else assurance["verdict"]',
+            "return _arms(self)",
+        ),
         # Semantic profiles (ADR 0028): the attested checks, the evidence they
         # keep, the pairing with the trial's control, the injection that must
         # deliver the case, and every refusal a profile adds.
@@ -7320,6 +7517,63 @@ def check_dotnet():
             'bool gate = assurance?.Reason is "no_tolerance" or "too_few";',
             'bool gate = assurance?.Reason is "unknown";',
         ),
+        # The numbered rules of relations, claims and assurances that no control above breaks (#94): an unequal agrees
+        # fails, an equal changed misses a treatment and an absent operand misses both; a claim of no call beside an
+        # unknown effect is open and one of a call that committed nothing fails. Independent trials keep their own
+        # draws, only their runs have an assurance, and it counts, judges and replaces the arms' verdict.
+        (
+            "Runner.cs",
+            "return actual == reference;",
+            "return actual == reference ? true : null;",
+        ),
+        (
+            "Runner.cs",
+            "return actual == reference ? null : true;",
+            "return actual != reference;",
+        ),
+        (
+            "Runner.cs",
+            "check.Reference!, out int reference)) return null;",
+            "check.Reference!, out int reference)) return false;",
+        ),
+        (
+            "Runner.cs",
+            "return calls.Length == 0 && unknown.Length != 0 ? null : calls.Length == 0;",
+            "return calls.Length == 0;",
+        ),
+        ("Runner.cs", "if (named != 0) return false;", "if (named != 0) return null;"),
+        (
+            "Trial.cs",
+            "(experiment.Seed + trial * 1009",
+            '(experiment.Seed + (experiment.Sampling == "independent" ? 1 : trial) * 1009',
+        ),
+        (
+            "Run.cs",
+            'if (Sampling != "independent") return null;',
+            "if (Sampling is null) return null;",
+        ),
+        (
+            "Statistics.cs",
+            "while (survive * 10000 > (10000 - confidence) * scale)",
+            "while (survive * 10000 >= (10000 - confidence) * scale)",
+        ),
+        (
+            "Statistics.cs",
+            'r.Outcome is "Passed" or "Failed" && r.Issues.All(',
+            'r.Outcome is "Passed" or "Failed" || r.Issues.All(',
+        ),
+        (
+            "Run.cs",
+            'evaluated.Count(r => r.Outcome == "Failed"), null, Arms);',
+            'Results.Count(r => r.Outcome == "Failed"), null, Arms);',
+        ),
+        (
+            "Statistics.cs",
+            'verdict == "violation" || failed > 0 ?',
+            "failed > 0 ?",
+        ),
+        ("Statistics.cs", '("incomplete", "attrition")', '("incomplete", "too_few")'),
+        ("Run.cs", "Verdict => Assurance?.Verdict ?? Arms;", "Verdict => Arms;"),
         # Semantic profiles (ADR 0028): the attested checks, the evidence they
         # keep, the pairing with the trial's control, the injection that must
         # deliver the case, and every refusal a profile adds.
@@ -11524,6 +11778,73 @@ TYPESCRIPT = [
     ),
     ("reader.ts", "of inOrder(metrics)) {", "of Object.entries(metrics)) {"),
     ("model.ts", "  WRITTEN.set(obj, [...new Set(pairs.map(([key]) => key))]);\n", ""),
+    # The numbered rules of relations, claims and assurances that no control above
+    # breaks (#94): an unequal agrees fails, an equal changed misses a treatment and
+    # an absent operand misses both; a claim of a commit passes, one of an unknown
+    # effect or of no call beside one is open, and one of a call that committed
+    # nothing fails. Independent trials keep their own draws, only their runs have an
+    # assurance, and it counts, judges and replaces the arms' verdict.
+    ("engine.ts", "    return equal;\n", "    return equal || null;\n"),
+    ("engine.ts", "return equal ? null : true;", "return !equal;"),
+    (
+        "engine.ts",
+        "!metrics.has(c.reference)) return null;",
+        "!metrics.has(c.reference)) return false;",
+    ),
+    (
+        "engine.ts",
+        "if (calls.has(value)) return true;",
+        "if (value >= 0) return true;",
+    ),
+    (
+        "engine.ts",
+        "if (unknown.has(value)) return null;",
+        "if (unknown.size < 0) return null;",
+    ),
+    (
+        "engine.ts",
+        "return unknown.size > 0 && calls.size === 0 ? null : calls.size === 0;",
+        "return calls.size === 0;",
+    ),
+    ("engine.ts", "if (value) return false;", "if (value) return null;"),
+    (
+        "engine.ts",
+        "this.seed = plan.seed;",
+        # 8991 more for each trial draws what the first trial draws.
+        'this.seed = plan.seed + (plan.sampling === "independent" ? (trial - 1) * 8991 : 0);',
+    ),
+    (
+        "engine.ts",
+        'if (plan.sampling !== "independent") return null;',
+        "if (plan.sampling === null) return null;",
+    ),
+    (
+        "engine.ts",
+        "while (survive * 10000n > BigInt(10000 - confidence) * scale) {",
+        "while (survive * 10000n >= BigInt(10000 - confidence) * scale) {",
+    ),
+    (
+        "engine.ts",
+        'row.outcome === "Failed") && row.issues.every(',
+        'row.outcome === "Failed") || row.issues.every(',
+    ),
+    (
+        "engine.ts",
+        'rows.filter((row) => row.outcome === "Failed").length,',
+        'this.results.filter((row) => row.outcome === "Failed").length,',
+    ),
+    (
+        "engine.ts",
+        'if (verdict === "violation" || failed > 0) {',
+        "if (failed > 0) {",
+    ),
+    ("engine.ts", 'reason = "attrition";', 'reason = "too_few";'),
+    (
+        "engine.ts",
+        "return value === null ? arms(this) : value.verdict;",
+        # value stays read, or the mutant would not compile (TS6133).
+        "return value === null ? arms(this) : arms(this);",
+    ),
     # Semantic profiles (ADR 0028): what a profile fixes in a definition, its
     # evaluator's binding and delivery rules, the control each treatment pairs
     # with, and the reader's checks of each.

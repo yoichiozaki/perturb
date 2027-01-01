@@ -86,7 +86,9 @@ ends early. Three engines that share a mistake there agree with each other, and
   the readers do with it, not that it is true.
 - No script ends an arm `exhausted` or completes a late request. The budget
   tests of each SDK and [`late.json`](../../conformance/late.json) cover what
-  such arms keep and the call such facts name.
+  such arms keep and the call such facts name. Since
+  [ADR 0089](0089-reference-rules-relations-sampling.md) the workload `budget`
+  ends arms `exhausted`, one of them after it reported a fact.
 - A profile's SDK evaluator admits and decides its facts
   ([ADR 0028](0028-semantic-profiles.md)); profiles stay outside the
   interpreter.

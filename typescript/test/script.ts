@@ -34,6 +34,7 @@ class State {
   readonly ledger = new Set<string>();
   readonly vars = new Map<string, string>();
   readonly counters = new Map<string, number>();
+  readonly omitted = new Set<string>();
   readonly pending: Array<{ attempt: number; rule: number }> = [];
   /** The arm's session, which a custom handler is not given. */
   session: Session | null = null;
@@ -43,6 +44,7 @@ class State {
     this.ledger.clear();
     this.vars.clear();
     this.counters.clear();
+    this.omitted.clear();
     this.pending.length = 0;
     this.session = session;
     this.tasks.clear();
@@ -98,6 +100,7 @@ export function scenario(
     await block(s, state, script.steps);
     const metrics = new Map<string, number>();
     for (const [name, spec] of Object.entries(script.metrics)) {
+      if (state.omitted.has(name)) continue;
       metrics.set(
         name,
         spec.size !== undefined ? state.ledger.size : (state.counters.get(spec.count as string) ?? 0),
@@ -125,6 +128,8 @@ const shapes: Record<string, readonly [readonly string[], readonly string[]]> = 
   observe: [["observe"], [...slots, "complete", "times", "states"]],
   spawn: [["spawn", "steps"], []],
   join: [["join"], []],
+  attempt: [["attempt"], []],
+  omit: [["omit"], []],
   set: [["set", "to"], []],
   count: [["count"], []],
   if: [["if", "is", "then"], ["else"]],
@@ -174,12 +179,15 @@ function validateSteps(steps: readonly Step[]): void {
       }
     }
     if (kind === "settle" && step["settle"] !== true) throw new Error("A settle step states true");
+    if ((kind === "attempt" || kind === "omit") && typeof step[kind] !== "string") {
+      throw new Error(`${kind} names a counter or a metric`);
+    }
     if (kind === "read" && has(step, "inside") && has(step, "unchanged")) {
       throw new Error("An unchanged read has no inside");
     }
     if (kind === "read" || kind === "write" || kind === "call") {
-      const tasks = kind === "read" ? [] : ["spawn", "join", "settle"];
-      validateInside((step["inside"] as Step[] | undefined) ?? [], ["observe", ...tasks]);
+      const more = kind === "read" ? [] : ["attempt", "spawn", "join", "settle"];
+      validateInside((step["inside"] as Step[] | undefined) ?? [], ["observe", ...more]);
     } else if (kind === "spawn") {
       validateInside(step["steps"] as Step[], ["observe", "settle"]);
     } else if (kind === "observe") {
@@ -308,6 +316,10 @@ async function perform(s: Session, state: State, step: Step): Promise<void> {
       task.release();
       await task.work;
     }
+  } else if (has(step, "attempt")) {
+    state.counters.set(step["attempt"] as string, s.attempt ?? 0);
+  } else if (has(step, "omit")) {
+    state.omitted.add(step["omit"] as string);
   } else if (has(step, "set")) {
     state.vars.set(step["set"] as string, step["to"] as string);
   } else if (has(step, "count")) {

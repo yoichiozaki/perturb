@@ -1,0 +1,23 @@
+{
+  "name": "budget",
+  "operations": {"mode": "read", "search": "call", "answer": "call"},
+  "steps": [
+    {"observe": "asked"},
+    {"read": "mode", "value": "plain", "into": "mode"},
+    {"if": "mode", "is": "broken", "then": [{"try": [{"call": "ghost"}], "catch": [], "all": true}]},
+    {"try": [{"call": "search", "agent": "helper"}], "catch": []},
+    {"set": "found", "to": "no"},
+    {"try": [{"call": "search"}, {"set": "found", "to": "yes"}], "catch": []},
+    {"if": "found", "is": "no", "then": [{"try": [{"call": "search"}, {"set": "found", "to": "yes"}], "catch": []}]},
+    {"if": "found", "is": "no", "then": [{"try": [{"call": "search"}, {"set": "found", "to": "yes"}], "catch": []}]},
+    {"if": "found", "is": "no", "then": [{"try": [{"call": "search"}, {"set": "found", "to": "yes"}], "catch": []}]},
+    {"if": "found", "is": "no", "then": [{"try": [{"call": "search"}, {"set": "found", "to": "yes"}], "catch": []}]},
+    {"mark": "searched"},
+    {"if": "found", "is": "yes", "then": [{"call": "answer"}, {"count": "answers"}, {"mark": "answered"}]},
+    {"if": "mode", "is": "together", "then": [
+      {"gather": [[{"try": [{"call": "search"}], "catch": []}], [{"try": [{"call": "search"}], "catch": []}]]}
+    ]},
+    {"mark": "done"}
+  ],
+  "metrics": {"answers": {"count": "answers"}, "none": {"count": "none"}}
+}

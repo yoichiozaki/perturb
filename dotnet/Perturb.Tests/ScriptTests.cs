@@ -40,6 +40,11 @@ public sealed class ScriptTests
     [InlineData("""{"read":"x","value":"a","unchanged":true,"inside":[]}""")]
     [InlineData("""{"spawn":"x"}""")]
     [InlineData("""{"spawn":"x","steps":[{"call":"y"}]}""")]
+    [InlineData("""{"attempt":1}""")]
+    [InlineData("""{"attempt":"x","agent":"y"}""")]
+    [InlineData("""{"omit":["x"]}""")]
+    [InlineData("""{"read":"x","value":"a","inside":[{"attempt":"y"}]}""")]
+    [InlineData("""{"call":"x","inside":[{"omit":"y"}]}""")]
     public void RejectsInvalidStepsBeforeRunning(string json)
     {
         var script = new JsonObject
@@ -130,6 +135,8 @@ public sealed class ScriptTests
     private static readonly string[] FactFields =
         ["role", "subject", "value", "revision", "actor", "unit", "source", "complete", "anchor", "call"];
     private static readonly string[] DecisionFields = ["passed", "reason", "fact", "reference"];
+    private static readonly string[] AssuranceFields =
+        ["bound", "confidence", "evaluated", "failed", "required", "verdict", "reason"];
 
     // A row's facts or decisions as the values of their fields, null for the passed that an unknown decision omits.
     private static JsonArray Values(JsonArray items, string[] fields) =>
@@ -173,7 +180,10 @@ public sealed class ScriptTests
             if (row["decisions"] is { } decisions) compact["decisions"] = Values(decisions.AsArray(), DecisionFields);
             rows.Add(compact);
         }
-        return new JsonObject { ["verdict"] = record["verdict"]!.DeepClone(), ["results"] = rows };
+        var compacted = new JsonObject { ["verdict"] = record["verdict"]!.DeepClone(), ["results"] = rows };
+        if (record["assurance"] is { } assurance)
+            compacted["assurance"] = new JsonArray([.. AssuranceFields.Select(field => assurance[field]?.DeepClone())]);
+        return compacted;
     }
 
     private static JsonObject Expand(JsonObject record, JsonObject forged)
@@ -228,6 +238,11 @@ public sealed class ScriptTests
         var result = record.DeepClone().AsObject();
         result["verdict"] = forged["verdict"]!.DeepClone();
         result["results"] = rows;
+        result.Remove("assurance");
+        // Unlike a row's, an assurance states its null fields.
+        if (forged["assurance"] is { } assurance)
+            result["assurance"] = new JsonObject(AssuranceFields.Zip(assurance.AsArray())
+                .Select(pair => KeyValuePair.Create(pair.First, pair.Second?.DeepClone())));
         return result;
     }
 

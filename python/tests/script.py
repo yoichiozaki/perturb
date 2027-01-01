@@ -21,6 +21,7 @@ class _State:
         self.ledger: set[str] = set()
         self.vars: dict[str, str] = {}
         self.counters: dict[str, int] = {}
+        self.omitted: set[str] = set()
         self.pending_exposures: list[tuple[int, int]] = []
         # The arm's session, which a custom handler is not given.
         self.session: Session | None = None
@@ -30,6 +31,7 @@ class _State:
         self.ledger.clear()
         self.vars.clear()
         self.counters.clear()
+        self.omitted.clear()
         self.pending_exposures.clear()
         self.session = session
         self.tasks.clear()
@@ -104,6 +106,7 @@ def scenario(
             if "size" in spec
             else state.counters.get(spec["count"], 0)
             for name, spec in script["metrics"].items()
+            if name not in state.omitted
         }
 
     return body
@@ -119,6 +122,8 @@ _SHAPES = {
     "observe": ({"observe"}, {*_SLOTS, "complete", "times", "states"}),
     "spawn": ({"spawn", "steps"}, set()),
     "join": ({"join"}, set()),
+    "attempt": ({"attempt"}, set()),
+    "omit": ({"omit"}, set()),
     "set": ({"set", "to"}, set()),
     "count": ({"count"}, set()),
     "if": ({"if", "is", "then"}, {"else"}),
@@ -168,11 +173,13 @@ def _validate_steps(steps: list[dict[str, Any]]) -> None:
             raise ValueError("A wait needs a nonnegative integer duration")
         if kind == "expose" and step["expose"] not in ("applied", "ineffective"):
             raise ValueError("An exposure report is applied or ineffective")
+        if kind in ("attempt", "omit") and not isinstance(step[kind], str):
+            raise ValueError(f"{kind} names a counter or a metric")
         if kind == "read" and "inside" in step and "unchanged" in step:
             raise ValueError("An unchanged read has no inside")
         if kind in ("read", "write", "call"):
-            tasks = set() if kind == "read" else {"spawn", "join", "settle"}
-            _validate_inside(step.get("inside", []), {"observe", *tasks})
+            more = set() if kind == "read" else {"attempt", "spawn", "join", "settle"}
+            _validate_inside(step.get("inside", []), {"observe", *more})
         elif kind == "spawn":
             _validate_inside(step["steps"], {"observe", "settle"})
         elif kind == "observe" and (
@@ -295,6 +302,10 @@ async def _step(s: Session, state: _State, step: dict[str, Any]) -> None:
             release, task = state.tasks.pop(step["join"])
             release.set()
             await task
+    elif "attempt" in step:
+        state.counters[step["attempt"]] = s.attempt or 0
+    elif "omit" in step:
+        state.omitted.add(step["omit"])
     elif "set" in step:
         state.vars[step["set"]] = step["to"]
     elif "count" in step:

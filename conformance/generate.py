@@ -18,7 +18,8 @@ mutant's records that every reader must refuse. Events are compact:
 call, stop and exposure or a commit's or unknown effect's call, and ``"gather"``
 for a call made in a gather. A row whose definition declares facts also has
 ``facts``, each the values of a record's fact in order, and ``decisions``, each
-``[passed or null, reason, fact, reference]``.
+``[passed or null, reason, fact, reference]``. A run whose definition declares
+independent sampling also has ``assurance``, the values of the record's in order.
 """
 
 from __future__ import annotations
@@ -67,6 +68,8 @@ READER = (
     *(f"R-REDELIVER-{n}" for n in (1, 3, 4)),
     *(f"R-OUTAGE-{n}" for n in range(1, 10)),
     *(f"R-FACT-{n}" for n in range(1, 18) if n != 2),
+    *(f"R-REL-{n}" for n in range(1, 11)),
+    *(f"R-SAMPLE-{n}" for n in range(1, 10)),
     "R-OUT-1",
     "R-OUT-2",
     "R-OUT-3",
@@ -110,12 +113,14 @@ def vocabulary(script: dict[str, Any]) -> dict[str, Any]:
         if "is" in step:
             labels.add(step["is"])
     return {
+        "script": script,
         "operations": script["operations"],
         "agents": {op: sorted(names) for op, names in agents.items()},
         "marks": marks,
         "labels": sorted(labels),
         "metrics": sorted(script["metrics"]),
         "facts": FACTS.get(script["name"], []),
+        "related": script["name"] in RELATED,
     }
 
 
@@ -148,6 +153,10 @@ FACTS: dict[str, list[dict[str, Any]]] = {
     ],
     "fact-tasks": [{"role": "seen", "actor": [1, 5]}, *SEALS],
 }
+
+# The scripts whose sampled definitions relate metrics, commits and calls, and
+# declare their sampling.
+RELATED = ("budget", "claims", "relations", "trials")
 
 
 KINDS = {
@@ -262,6 +271,82 @@ def sample_fact_checks(rng: Lcg, vocab: dict[str, Any]) -> list[dict[str, Any]]:
     return checks
 
 
+def sample_relation(
+    rng: Lcg, vocab: dict[str, Any], events: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """A check that reads an arm's metrics, commits or calls. A budget is near
+    the calls of the control's ``events``."""
+    operations = vocab["operations"]
+    writes = [op for op, kind in operations.items() if kind == "write"]
+    metrics = [*vocab["metrics"], *vocab["metrics"], "absent"]
+    kinds = ["agrees", "changed", "goal", "calls", "calls"]
+    kind = rng.pick([*kinds, *(["committed"] * 3 if writes else [])])
+    if kind in ("agrees", "changed"):
+        metric = rng.pick(metrics)
+        reference = rng.pick([name for name in metrics if name != metric])
+        return _relation(kind, metric, reference)
+    if kind == "goal":
+        return _goal(rng.pick(["max", "min"]), rng.pick(metrics), rng.below(3))
+    if kind == "committed":
+        return _committed(rng.pick(writes), rng.pick(metrics))
+    operation = rng.pick(sorted(operations))
+    made = sum(e["kind"] == "call" and e["name"] == operation for e in events)
+    check = _calls(operation, max(0, made - 1 + rng.below(3)))
+    if rng.chance(40):
+        check["agent"] = rng.pick([*vocab["agents"][operation], "nobody"])
+    return check
+
+
+def sample_reach(
+    rng: Lcg, vocab: dict[str, Any], faults: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Faults that mostly reach a call, for an unreached rule leaves little to
+    relate: up to two without filters, or one behind a read that picks a branch."""
+    reads = [op for op, kind in vocab["operations"].items() if kind == "read"]
+    if rng.chance(60):
+        stated = ("kind", "operation", "value", "ms", "chance", "limit")
+        faults = [{k: f[k] for k in stated if k in f} for f in faults[:2]]
+    if reads and rng.chance(50):
+        branch = _f("replace", rng.pick(reads), value=rng.pick(vocab["labels"]))
+        faults = [branch, *faults[:1]]
+    return faults
+
+
+def sample_relations(
+    rng: Lcg, vocab: dict[str, Any], options: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """One to three checks that the control mostly passes, for a failed one ends
+    its trial, and now and then a cap near the calls that it makes."""
+
+    def control(check: dict[str, Any]) -> dict[str, Any]:
+        stated, _ = forms(vocab["script"], [check], {**options, "trials": 1})
+        doc = definition("control", "", V3, [], [check], **stated)
+        row: dict[str, Any] = Oracle(doc).run(vocab["script"])["results"][0]
+        return row
+
+    events = control(_max("absent", 0))["events"]
+    if rng.chance(40):
+        made = sum(e["kind"] == "call" for e in events)
+        options["max_calls"] = max(1, made) + rng.below(3)
+    drawn = [sample_relation(rng, vocab, events) for _ in range(6)]
+    if rng.chance(85):
+        drawn = [c for c in drawn if control(c)["outcome"] == "Passed"] or drawn
+    return drawn[: 1 + rng.below(3)]
+
+
+def sample_sampling(rng: Lcg) -> dict[str, Any]:
+    """A declaration of scripted or independent trials, with or without a
+    tolerance that few trials can meet."""
+    if rng.chance(20):
+        return {"sampling": "scripted"}
+    declared: dict[str, Any] = {"sampling": "independent"}
+    if rng.chance(75):
+        declared["tolerance"] = rng.pick([5000, 7500, 9000, 9999])
+        if rng.chance(60):
+            declared["confidence"] = rng.pick([5000, 7500, 9000, 9900, 9999])
+    return declared
+
+
 def definition(
     name: str,
     target: str,
@@ -274,6 +359,9 @@ def definition(
     domains: dict[str, list[str]] | None = None,
     deadline_ms: int | None = None,
     facts: list[dict[str, Any]] | None = None,
+    sampling: str | None = None,
+    tolerance: int | None = None,
+    confidence: int | None = None,
 ) -> dict[str, Any]:
     doc: dict[str, Any] = {
         "apiVersion": version,
@@ -293,6 +381,8 @@ def definition(
         doc["deadline_ms"] = deadline_ms
     if domains is not None:
         doc["domains"] = domains
+    declared = {"sampling": sampling, "tolerance": tolerance, "confidence": confidence}
+    doc.update({k: v for k, v in declared.items() if v is not None})
     return doc
 
 
@@ -301,6 +391,10 @@ def _f(kind: str, op: str, **options: Any) -> dict[str, Any]:
     if kind == "delay":
         fault.setdefault("ms", 1)
     return fault
+
+
+def _outage(domain: str, **options: Any) -> dict[str, Any]:
+    return {"kind": "outage", "domain": domain, **options}
 
 
 def _count(role: str, closed: str | None = None, **bounds: Any) -> dict[str, Any]:
@@ -321,6 +415,37 @@ def _reconciled(role: str, operation: str, closed: str | None = None) -> dict[st
 
 def _closed(check: dict[str, Any], seal: str | None) -> dict[str, Any]:
     return check if seal is None else {**check, "closed": seal}
+
+
+def _relation(kind: str, metric: str, reference: str) -> dict[str, Any]:
+    return {"kind": kind, "metric": metric, "reference": reference}
+
+
+def _goal(kind: str, metric: str, limit: int) -> dict[str, Any]:
+    return {"kind": kind, "metric": metric, "limit": limit, "arm": "control"}
+
+
+def _committed(operation: str, metric: str) -> dict[str, Any]:
+    return {"kind": "committed", "operation": operation, "metric": metric}
+
+
+def _calls(operation: str, most: int, **options: Any) -> dict[str, Any]:
+    return {"kind": "calls", "operation": operation, "max": most, **options}
+
+
+def _max(metric: str, limit: int) -> dict[str, Any]:
+    return {"kind": "max", "metric": metric, "limit": limit}
+
+
+def _independent(
+    tolerance: int | None = 9999, confidence: int | None = 9999, **options: Any
+) -> dict[str, Any]:
+    declared = {"tolerance": tolerance, "confidence": confidence}
+    stated = {k: v for k, v in declared.items() if v is not None}
+    return {"sampling": "independent", **stated, **options}
+
+
+DONE = [{"kind": "require", "event": "done"}]
 
 
 REFUND = load(ROOT / "experiments" / "refund.json")
@@ -720,6 +845,306 @@ CURATED: dict[
             {"facts": FACTS["fact-ledger"]},
         ),
     ],
+    # Each way the operands of a relation can stand, in a control and in a
+    # treatment: the delivery fails, is late, or its report is lost.
+    "relations": [
+        (
+            [_f("fail", "deliver")],
+            [_relation("changed", "delivered", "healthy"), *DONE],
+            {},
+        ),
+        ([_f("delay", "deliver")], [_relation("changed", "delivered", "healthy")], {}),
+        (
+            [_f("fail", "deliver")],
+            [
+                _relation("agrees", "delivered", "healthy"),
+                _relation("agrees", "lost", "none"),
+                _relation("changed", "lost", "none"),
+            ],
+            {},
+        ),
+        (
+            [_f("delay", "deliver")],
+            [
+                _relation("agrees", "delivered", "healthy"),
+                _relation("agrees", "none", "lost"),
+            ],
+            {},
+        ),
+        # A control that differs, and one that cannot tell.
+        ([_f("fail", "deliver")], [_relation("changed", "delivered", "none")], {}),
+        ([_f("fail", "deliver")], [_relation("agrees", "delivered", "none")], {}),
+        (
+            [_f("fail", "deliver")],
+            [
+                _relation("agrees", "none", "absent"),
+                _relation("changed", "absent", "none"),
+                _relation("agrees", "absent", "missing"),
+            ],
+            {},
+        ),
+        # A treatment without one operand, the other, or both.
+        *(
+            (
+                [_f("replace", "mode", value=mode)],
+                [
+                    _relation("agrees", "delivered", "healthy"),
+                    _relation("changed", "delivered", "healthy"),
+                    _relation("changed", "healthy", "delivered"),
+                ],
+                {},
+            )
+            for mode in ("blind", "adrift", "dark")
+        ),
+        # A goal judges the control and no treatment, whatever its metric is, and
+        # keeps its number.
+        (
+            [_f("fail", "deliver")],
+            [
+                _goal("min", "delivered", 1),
+                _goal("max", "lost", 0),
+                _max("lost", 0),
+            ],
+            {},
+        ),
+        (
+            [_f("replace", "mode", value="blind")],
+            [_goal("min", "delivered", 1), _goal("max", "delivered", 1), *DONE],
+            {},
+        ),
+        (
+            [_f("fail", "deliver")],
+            [_goal("min", "delivered", 2), _goal("max", "healthy", 0)],
+            {},
+        ),
+        ([_f("fail", "deliver")], [_goal("max", "absent", 1)], {}),
+    ],
+    # Claims about which call changed state: the last of two commits, a call
+    # that committed nothing, another operation's commit and its unknown effect,
+    # the commit's own event, an unknown effect, none at all, and no claim.
+    "claims": [
+        *(
+            (
+                [_f("replace", "mode", value=mode)],
+                [
+                    _committed("post", "first"),
+                    _committed("post", "second"),
+                    _committed("spare", "none"),
+                ],
+                {},
+            )
+            for mode in ("unsure", "stale", "crossed", "strayed", "beside", "silent")
+        ),
+        (
+            [_f("fail", "post", invocation=1)],
+            [_committed("post", "first"), _committed("post", "second")],
+            {},
+        ),
+        (
+            [_f("response_loss", "post", invocation=2)],
+            [_committed("post", "first"), _committed("post", "second")],
+            {},
+        ),
+        (
+            [_f("fail", "post")],
+            [_committed("spare", "first"), _committed("post", "absent")],
+            {},
+        ),
+        # A held request claims its own call once it completes and none while it
+        # is held, and a redelivered one claims one call for both deliveries.
+        *(
+            (
+                [fault],
+                [_committed("post", "first"), _committed("post", "second")],
+                {},
+            )
+            for fault in (
+                _f("late", "post", invocation=1),
+                _f("late", "post", invocation=2, calls=9),
+                _f("redeliver", "post", invocation=1),
+            )
+        ),
+    ],
+    "budget": [
+        # A budget met exactly and passed by one, for every agent, for one and
+        # for one that never calls; a call that the fault ended counts.
+        (
+            [_f("fail", "search", agent="agent", limit=2)],
+            [
+                _calls("search", 3, agent="agent"),
+                _calls("search", 3),
+                _calls("search", 1, agent="helper"),
+                _calls("answer", 1),
+                _calls("search", 0, agent="nobody"),
+            ],
+            {},
+        ),
+        # The cap stops a loop that broke two budgets of four: the other checks
+        # are not judged, and the next trial runs.
+        (
+            [_f("fail", "search", agent="agent", limit=9)],
+            [
+                _calls("search", 5),
+                _calls("search", 4),
+                {"kind": "require", "event": "searched"},
+                _calls("search", 9),
+                _calls("search", 3, agent="agent"),
+                _goal("min", "answers", 1),
+            ],
+            {"max_calls": 6, "trials": 2},
+        ),
+        # A rule that never applied is no issue of an exhausted arm.
+        (
+            [
+                _f("fail", "search", agent="agent", limit=9),
+                _f("fail", "answer"),
+            ],
+            [_calls("search", 4)],
+            {"max_calls": 6, "trials": 2},
+        ),
+        # The same cap within every budget, and with a defect that the scenario
+        # caught, aborts the arm and ends the run.
+        (
+            [_f("fail", "search", agent="agent", limit=9)],
+            [_calls("search", 5), *DONE],
+            {"max_calls": 6, "trials": 2},
+        ),
+        (
+            [
+                _f("replace", "mode", value="broken"),
+                _f("fail", "search", agent="agent", limit=9),
+            ],
+            [_calls("search", 3)],
+            {"max_calls": 6, "trials": 2},
+        ),
+        # Controls that break a budget, by a check and by the cap.
+        ([_f("fail", "search")], [_calls("search", 0)], {"trials": 2}),
+        (
+            [_f("fail", "search")],
+            [_calls("search", 1), _calls("mode", 0)],
+            {"max_calls": 3, "trials": 2},
+        ),
+        # The cap refuses the second of two calls of a gather.
+        (
+            [_f("replace", "mode", value="together")],
+            [_calls("search", 2)],
+            {"max_calls": 5},
+        ),
+        # An exhausted arm keeps no facts and no decisions.
+        (
+            [_f("fail", "search", agent="agent", limit=9)],
+            [_count("asked", max=1), _calls("search", 4)],
+            {"max_calls": 6, "facts": [{"role": "asked"}]},
+        ),
+        # The calls that an outage ended count too, before the cap and at it.
+        (
+            [_outage("web", limit=2)],
+            [_calls("search", 2), _calls("search", 1, agent="helper")],
+            {"domains": {"web": ["search"]}},
+        ),
+        (
+            [_outage("web")],
+            [_calls("search", 4)],
+            {"domains": {"web": ["search"]}, "max_calls": 6},
+        ),
+    ],
+    # The fault strikes one of four calls: the first breaks a check and hides a
+    # metric, the second is tried twice more, the third is unhandled and the
+    # fourth is harmless. With seed 1100 a chance of half strikes the fourth and
+    # then the first, and with seed 5900 the first and then the second.
+    "trials": [
+        # Two trials rule out seven failures in ten at 91% exactly, where floating
+        # point asks for three; four do not rule out every second one at the
+        # default 95%, and one without a tolerance rules out nothing.
+        (
+            [_f("fail", "work", invocation=4)],
+            [_max("early", 0)],
+            _independent(7000, 9100, trials=2),
+        ),
+        ([_f("delay", "work")], DONE, _independent(5000, None, trials=4)),
+        ([_f("delay", "work")], DONE, _independent(None, None)),
+        # The same draws and rows under scripted and under independent trials.
+        *(
+            (
+                [_f("fail", "work", chance=5000)],
+                [_max("early", 0)],
+                {**declared, "trials": 2, "seed": 1100},
+            )
+            for declared in ({"sampling": "scripted"}, _independent(9000, 5000))
+        ),
+        ([_f("delay", "work")], DONE, {"sampling": "scripted"}),
+        # A trial without its injection, with a tolerance and without one.
+        *(
+            (
+                [_f("fail", "work", invocation=1, chance=5000)],
+                DONE,
+                _independent(*declared, trials=2, seed=6000),
+            )
+            for declared in ((5000, None), (None, None))
+        ),
+        # Failures that no count shows: a missing metric, a missed rule and one
+        # that changed nothing stand beside the broken check.
+        (
+            [_f("fail", "work", invocation=1)],
+            [_max("early", 0), _max("steady", 0)],
+            _independent(),
+        ),
+        (
+            [_f("fail", "work", invocation=1), _f("fail", "work", invocation=9)],
+            [_max("early", 0)],
+            _independent(),
+        ),
+        (
+            [_f("defer", "work", invocation=2), _f("fail", "work", invocation=1)],
+            [_max("early", 0)],
+            _independent(),
+        ),
+        # An unhandled fault counts only after every rule applied.
+        *(
+            (
+                [_f(kind, "work", invocation=n), _f("fail", "work", invocation=3)],
+                DONE,
+                _independent(),
+            )
+            for kind, n in (("delay", 1), ("defer", 1), ("fail", 9))
+        ),
+        # So does an exhausted arm.
+        (
+            [_f("fail", "work", chance=5000)],
+            [_calls("work", 4)],
+            _independent(max_calls=5, trials=2, seed=5900),
+        ),
+        (
+            [_f("fail", "work", invocation=2), _f("fail", "work", invocation=9)],
+            [_calls("work", 4)],
+            _independent(max_calls=5),
+        ),
+        # The second of three trials is aborted.
+        (
+            [_f("fail", "work", chance=5000)],
+            DONE,
+            _independent(max_calls=5, trials=3, seed=5900),
+        ),
+        # A failure needs no tolerance to be a violation.
+        (
+            [_f("fail", "work", invocation=1)],
+            [_max("early", 0)],
+            _independent(None, None),
+        ),
+        # A control that fails and one that cannot tell leave no treatment.
+        (
+            [_f("delay", "work")],
+            [{"kind": "min", "metric": "early", "limit": 1}],
+            _independent(trials=2),
+        ),
+        ([_f("delay", "work")], [_max("absent", 0)], _independent(None, None)),
+        # An outage that failed the unprotected call applied its rule.
+        (
+            [_outage("web", start=3, limit=1)],
+            DONE,
+            _independent(domains={"web": ["work"]}),
+        ),
+    ],
     "fact-tasks": [
         (
             [_f("delay", "work")],
@@ -748,10 +1173,6 @@ CURATED: dict[
 }
 
 
-def _outage(domain: str, **options: Any) -> dict[str, Any]:
-    return {"kind": "outage", "domain": domain, **options}
-
-
 LATE = load(ROOT / "experiments/late/refund.json")
 DELIVERY = load(ROOT / "experiments/delivery/refund.json")
 RECONCILE = load(ROOT / "experiments/domains/reconcile.json")
@@ -762,7 +1183,6 @@ POINTS = {
 }
 ORDER = {"domains": {"finish": ["finish"]}}
 CLOCK = {"domains": {"status": ["status"]}}
-DONE = [{"kind": "require", "event": "done"}]
 PAUSE = _f("delay", "post", agent="first", ms=5)
 EFFECTS = {
     **{
@@ -939,7 +1359,10 @@ def compact(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def answer(run: dict[str, Any]) -> dict[str, Any]:
-    return {"verdict": run["verdict"], "results": [compact(r) for r in run["results"]]}
+    out: dict[str, Any] = {"verdict": run["verdict"]}
+    if "assurance" in run:
+        out["assurance"] = list(run["assurance"].values())
+    return {**out, "results": [compact(r) for r in run["results"]]}
 
 
 def evaluate(script: dict[str, Any], doc: dict[str, Any]) -> dict[str, Any]:
@@ -948,7 +1371,16 @@ def evaluate(script: dict[str, Any], doc: dict[str, Any]) -> dict[str, Any]:
     rejects: dict[str, dict[str, Any]] = {}
     for rule in RULES:
         if (
-            rule.startswith(("R-FACT-", "R-LATE-", "R-REDELIVER-", "R-OUTAGE-"))
+            rule.startswith(
+                (
+                    "R-FACT-",
+                    "R-LATE-",
+                    "R-REDELIVER-",
+                    "R-OUTAGE-",
+                    "R-REL-",
+                    "R-SAMPLE-",
+                )
+            )
             and rule not in oracle.tags
         ):
             # Its mutant acts only where the rule decides.
@@ -980,6 +1412,13 @@ def sample_plan(
         options["facts"] = vocab["facts"]
         decided = sample_fact_checks(rng, vocab)
         checks = [*decided, *checks] if rng.chance(40) else decided
+    if vocab["related"]:
+        options["trials"] = 1 + rng.below(3)
+        faults = sample_reach(rng, vocab, faults)
+        decided = sample_relations(rng, vocab, options)
+        checks = [*decided, *checks] if rng.chance(25) else decided
+        if rng.chance(50):
+            options.update(sample_sampling(rng))
     return faults, checks, options
 
 
@@ -1062,12 +1501,12 @@ def sample_effect(name: str, rng: Lcg) -> tuple[list[dict], list[dict], dict]:
 
 
 def forms(
-    script: dict[str, Any], options: dict[str, Any]
+    script: dict[str, Any], checks: list[dict[str, Any]], options: dict[str, Any]
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
     """The options and contract versions a script's plans run with: a time
     script needs the clock domain and a deadline past its waits, and custom
-    handlers, the time rules, an unchanged replace and declared facts are
-    v3alpha1 only."""
+    handlers, the time rules, an unchanged replace, declared facts or sampling,
+    goals, committed and calls checks are v3alpha1 only."""
     name = script["name"]
     if name.startswith("time-"):
         options = {
@@ -1081,6 +1520,9 @@ def forms(
         or name.startswith("time-")
         or name == "custom-unchanged"
         or "facts" in options
+        or "domains" in options
+        or "sampling" in options
+        or any(c["kind"] in ("committed", "calls") or "arm" in c for c in checks)
     )
     return options, (V3,) if v3_only else (V1, V3)
 
@@ -1091,7 +1533,12 @@ def candidates() -> list[dict[str, Any]]:
     # cases before it. Earlier vector lines remain byte-identical.
     paths = sorted(
         SCRIPTS.glob("*.json"),
-        key=lambda p: (p.stem in EFFECTS, p.stem in FACTS, p.name),
+        key=lambda p: (
+            p.stem in RELATED,
+            p.stem in EFFECTS,
+            p.stem in FACTS,
+            p.name,
+        ),
     )
     for path in paths:
         script = load(path)
@@ -1110,7 +1557,7 @@ def candidates() -> list[dict[str, Any]]:
             if plan is not None:
                 plans.append((f"s{n}", *plan))
         for tag, faults, checks, stated in plans:
-            options, versions = forms(script, stated)
+            options, versions = forms(script, checks, stated)
             for version in versions:
                 short = "v1" if version == V1 else "v3"
                 doc = definition(
@@ -1185,6 +1632,10 @@ def refutable(rule: str, mutated: dict[str, Any]) -> bool:
         return any(_quiet(events) for events in rows)
     if rule in ("R-FACT-7", "R-FACT-8", "R-FACT-9"):
         return any(_misplaced(row) for row in mutated["results"])
+    if rule == "R-REL-8":
+        # A host may stop an arm at any call, so nothing in an Aborted arm shows
+        # that the call cap stopped it after it broke a budget.
+        return all(row["outcome"] != "Aborted" for row in mutated["results"])
     return True
 
 
@@ -1598,8 +2049,9 @@ def searches(check: bool) -> int:
 
 def sweep(count: int) -> list[dict[str, Any]]:
     """``count`` sampled cases, cycling through the scripts and the versions
-    each runs in, with up to ``SWEPT_FORGERIES`` forgeries per rule. The release
-    gate runs the three SDKs over 10,000 of them."""
+    each runs in, with up to ``SWEPT_FORGERIES`` forgeries per rule. A quarter of
+    those of the other scripts relate metrics and calls and declare sampling too.
+    The release gate runs the three SDKs over 10,000 of them."""
     scripts = [load(path) for path in sorted(SCRIPTS.glob("*.json"))]
     vocabs = [vocabulary(script) for script in scripts]
     rngs = [Lcg(SWEEP_SEED + n) for n in range(len(scripts))]
@@ -1609,14 +2061,24 @@ def sweep(count: int) -> list[dict[str, Any]]:
         script, vocab, rng = (x[n % len(scripts)] for x in (scripts, vocabs, rngs))
         n += 1
         name = script["name"]
-        plan = sample_effect(name, rng) if name in EFFECTS else sample_plan(rng, vocab)
+        related = vocab["related"] or rng.chance(25)
+        if name in EFFECTS:
+            plan = sample_effect(name, rng)
+            if related:
+                faults, _, stated = plan
+                checks = sample_relations(rng, vocab, stated)
+                if rng.chance(50):
+                    stated.update(sample_sampling(rng))
+                plan = faults, checks, stated
+        else:
+            plan = sample_plan(rng, {**vocab, "related": related})
         if plan is None:
             continue
         faults, checks, stated = plan
         if script.get("handlers") and name not in EFFECTS and rng.chance(60):
             kind = rng.pick(sorted(script["handlers"]))
             faults = [_f(kind, rng.pick(sorted(script["operations"])), invocation=1)]
-        options, versions = forms(script, stated)
+        options, versions = forms(script, checks, stated)
         for version in versions[: count - len(out)]:
             short = "v1" if version == V1 else "v3"
             doc = definition(

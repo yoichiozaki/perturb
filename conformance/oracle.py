@@ -29,6 +29,9 @@ Scripts
 - ``{"observe": role, slot?: n, ..., "complete"?: bool, "times"?: n,
   "states"?: "anchor"|"call"}``: the host reports a fact, ``times`` times. With
   ``states`` it also states that field, as 1, which only the runtime may.
+- ``{"attempt": counter}``: sets the counter to the number of the running
+  operation's call, or to 0 outside one.
+- ``{"omit": metric}``: the scenario leaves the metric out of what it returns.
 - ``{"spawn": name, "steps": [observe, ...]}``, ``{"join": name}``: a task that
   waits until it is joined, then runs its steps to their end before the joiner
   goes on. A join of a task that was never spawned does nothing.
@@ -40,10 +43,10 @@ Scripts
 - ``{"gather": [[...], ...]}``: every member starts with an operation, or a try
   that starts with one, so no mark depends on timing.
 
-A ``read``, ``write`` or ``call`` may state ``inside``: ``observe``, ``spawn`` and
-``join`` steps that its action runs after it read or posted and before it
-returns. Those of a read are ``observe`` steps, which the replacement of a
-replaced read runs too. A handler may state ``inside`` with ``observe`` steps,
+A ``read``, ``write`` or ``call`` may state ``inside``: ``observe``, ``attempt``,
+``spawn``, ``join`` and ``settle`` steps that its action runs after it read or posted and
+before it returns. Those of a read are ``observe`` steps, which the replacement of
+a replaced read runs too. A handler may state ``inside`` with ``observe`` steps,
 which it runs before it answers. An operation the script does not register, or
 calls through another capability, is a host defect, and so is a task that
 nothing joins.
@@ -66,6 +69,7 @@ SLOTS = ("subject", "value", "revision", "actor", "unit", "source")
 FACT_LIMIT = 64
 CHECKS = ("max", "min", "require", "before", "within")
 FACT_CHECKS = ("count", "permits", "reconciled")
+RELATION_CHECKS = ("agrees", "changed", "committed", "calls")
 
 # Each rule and the wrong rule its mutant implements instead.
 RULES = {
@@ -138,6 +142,16 @@ RULES = {
     "R-FACT-15": "a fact may name a call that committed nothing",
     "R-FACT-16": "an unknown effect leaves no decision open",
     "R-FACT-17": "an unknown decision is no issue",
+    "R-REL-1": "an unequal agrees is missing evidence, not a failure",
+    "R-REL-2": "an equal changed fails a treatment",
+    "R-REL-3": "an absent operand of a relation counts as zero",
+    "R-REL-4": "a goal misses a treatment without its metric",
+    "R-REL-5": "committed passes only for the last commit",
+    "R-REL-6": "an unknown effect leaves no claim of zero open",
+    "R-REL-7": "a claimed call that committed nothing is missing evidence",
+    "R-REL-8": "calls leaves out the calls that an injection ended",
+    "R-REL-9": "an exhausted arm names only the first calls check it broke",
+    "R-REL-10": "an exhausted arm ends the run",
     "R-OUT-1": "before ignores its reset mark",
     "R-OUT-2": "within counts notes",
     "R-OUT-3": "max passes only below its limit",
@@ -147,6 +161,15 @@ RULES = {
     "R-OUT-7": "a defect that the scenario caught is forgotten",
     "R-OUT-8": "a treatment runs after a control that did not pass",
     "R-OUT-9": "a Failed control does not make the run a violation",
+    "R-SAMPLE-1": "every independent trial repeats the first trial's draws",
+    "R-SAMPLE-2": "a scripted definition's record has an assurance",
+    "R-SAMPLE-3": "a confidence that n treatments meet exactly needs one more",
+    "R-SAMPLE-4": "a Failed treatment is evaluated whatever else it misses",
+    "R-SAMPLE-5": "a stopped treatment is evaluated without every rule applied",
+    "R-SAMPLE-6": "failed counts every Failed arm",
+    "R-SAMPLE-7": "a failure outside the evaluated treatments is no violation",
+    "R-SAMPLE-8": "too few treatments outrank attrition",
+    "R-SAMPLE-9": "the record's verdict is what its arms decide",
 }
 
 
@@ -231,8 +254,13 @@ class Definition:
         ]
         self.checks: list[dict[str, Any]] = doc["checks"]
         self.facts = {d["role"]: d for d in doc.get("facts", [])}
+        self.sampling = doc.get("sampling")
+        self.tolerance = doc.get("tolerance")
+        self.confidence = doc.get(
+            "confidence", None if self.tolerance is None else 9500
+        )
         for check in self.checks:
-            if check["kind"] not in (*CHECKS, *FACT_CHECKS):
+            if check["kind"] not in (*CHECKS, *FACT_CHECKS, *RELATION_CHECKS):
                 raise ValueError(f"The oracle does not decide {check['kind']!r} checks")
 
 
@@ -309,6 +337,8 @@ def validate(script: dict[str, Any]) -> None:
         raise ValueError("Spawn each task once, and join only tasks a step spawns")
     if spawned and any("wait" in step for step in steps):
         raise ValueError("A script that spawns a task cannot wait on the clock")
+    if {step["omit"] for step in steps if "omit" in step} - set(script["metrics"]):
+        raise ValueError("Omit only metrics of the script")
 
 
 def walk(steps: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
@@ -331,6 +361,8 @@ SHAPES = {
     "observe": ({"observe"}, {*SLOTS, "complete", "times", "states"}),
     "spawn": ({"spawn", "steps"}, set()),
     "join": ({"join"}, set()),
+    "attempt": ({"attempt"}, set()),
+    "omit": ({"omit"}, set()),
     "set": ({"set", "to"}, set()),
     "count": ({"count"}, set()),
     "if": ({"if", "is", "then"}, {"else"}),
@@ -384,11 +416,13 @@ def _steps(steps: list[dict[str, Any]], member: bool) -> None:
             raise ValueError("An exposure report is applied or ineffective")
         if kind == "observe":
             _observation(step)
+        if kind in ("attempt", "omit") and not isinstance(step[kind], str):
+            raise ValueError(f"{kind} names a counter or a metric")
         if kind == "read" and "inside" in step and "unchanged" in step:
             raise ValueError("An unchanged replacement and its read would both report")
         if kind in ("read", "write", "call"):
-            tasks = set() if kind == "read" else {"spawn", "join", "settle"}
-            _inside(step.get("inside", []), {"observe", *tasks})
+            more = set() if kind == "read" else {"attempt", "spawn", "join", "settle"}
+            _inside(step.get("inside", []), {"observe", *more})
         elif kind == "spawn":
             _inside(step["steps"], {"observe", "settle"})
         if kind == "if":
@@ -483,6 +517,9 @@ class _Arm:
         self.ledger: set[str] = set()
         self.vars: dict[str, str] = {}
         self.counters: dict[str, int] = {}
+        self.omitted: set[str] = set()
+        # The call cap stopped the arm.
+        self.capped = False
         self.facts: list[dict[str, Any]] = []
         self.decisions: list[dict[str, Any]] = []
         # The calls whose operation has not returned, and the tasks that wait to
@@ -546,8 +583,13 @@ class _Arm:
             end = f.end - 1 if self.m == "R-SCHED-4" else f.end
             inside = f.start <= self.calls <= end
             rank = j - 1 if self.m == "R-SCHED-5" else j
+            trial = self.trial
+            if self.d.sampling is not None and f.chance != 10000:
+                self.tags.add("R-SAMPLE-1")
+                if self.m == "R-SAMPLE-1" and self.d.sampling == "independent":
+                    trial = 1
             draw = (
-                self.d.seed + self.trial * 1009 + rank * 9176 + self.calls * 7919
+                self.d.seed + trial * 1009 + rank * 9176 + self.calls * 7919
             ) % 10000
             sampled = draw < f.chance
             if self.m != "R-SCHED-3" or (inside and sampled):
@@ -754,6 +796,7 @@ class _Arm:
         cap = self.d.max_calls + (1 if self.m == "R-SCHED-10" else 0)
         if self.calls >= cap or len(self.events) > 2028:
             self.tags.add("R-SCHED-10")
+            self.capped = True
             raise Stop
         if self.held and self.outages:
             self.tags.add("R-LATE-9")
@@ -1007,8 +1050,10 @@ class _Arm:
                 self.tags.add("R-TIME-4")
                 if self.m == "R-TIME-4":
                     raise Stop
-        elif kind in ("observe", "spawn", "join"):
+        elif kind in ("observe", "attempt", "spawn", "join"):
             self.inside([step], 0)
+        elif kind == "omit":
+            self.omitted.add(step["omit"])
         elif kind == "expose":
             self.tags.update(("R-CUSTOM-4", "R-CUSTOM-5"))
             if len(self.pending_exposures) > 1:
@@ -1036,6 +1081,8 @@ class _Arm:
                     self.observe(step, call)
             elif kind == "settle":
                 self.settle(True)
+            elif kind == "attempt":
+                self.counters[step["attempt"]] = call
             elif kind == "spawn":
                 self.tasks[step["spawn"]] = step["steps"], call
             elif step["join"] in self.tasks:
@@ -1178,12 +1225,18 @@ class _Arm:
         self.tags.add("R-FACT-14")
         return _decision(True, "ok") if closed else _decision(None, "open", seal)
 
-    # R-FACT-15 and 16.
-    def reconciled(self, c: dict[str, Any], closed: bool, seal: int) -> dict[str, Any]:
+    def effects(self, operation: str) -> dict[str, set[int]]:
+        """The calls of ``operation`` that committed and those whose effect is
+        unknown."""
         effects: dict[str, set[int]] = {"commit": set(), "unknown": set()}
         for event in self.events:
-            if event["kind"] in effects and event["name"] == c["operation"]:
+            if event["kind"] in effects and event["name"] == operation:
                 effects[event["kind"]].add(event["call"])
+        return effects
+
+    # R-FACT-15 and 16.
+    def reconciled(self, c: dict[str, Any], closed: bool, seal: int) -> dict[str, Any]:
+        effects = self.effects(c["operation"])
         named = set()
         for n, fact in enumerate(self.facts, 1):
             if fact["role"] != c["role"]:
@@ -1206,6 +1259,55 @@ class _Arm:
         if not closed or (effects["unknown"] and self.m != "R-FACT-16"):
             return _decision(None, "open", seal)
         return _decision(True, "ok")
+
+    # R-REL-1..3.
+    def relation(self, c: dict[str, Any], metrics: dict[str, int]) -> bool | None:
+        if c["metric"] not in metrics or c["reference"] not in metrics:
+            self.tags.add("R-REL-3")
+            if self.m != "R-REL-3":
+                return None
+        equal = metrics.get(c["metric"], 0) == metrics.get(c["reference"], 0)
+        if c["kind"] == "changed":
+            self.tags.add("R-REL-2")
+            if self.treatment:
+                return not equal or (False if self.m == "R-REL-2" else None)
+            return equal
+        self.tags.add("R-REL-1")
+        return equal or (None if self.m == "R-REL-1" else False)
+
+    # R-REL-5..7.
+    def committed(self, c: dict[str, Any], metrics: dict[str, int]) -> bool | None:
+        effects = self.effects(c["operation"])
+        commits, unknown = effects["commit"], effects["unknown"]
+        named = metrics.get(c["metric"])
+        if named is None:
+            self.tags.add("R-REL-6")
+            return None
+        if named in commits or not (named or commits or unknown):
+            self.tags.add("R-REL-5")
+            return self.m != "R-REL-5" or not commits or named == max(commits)
+        if named in unknown or not (named or commits):
+            self.tags.add("R-REL-6")
+            return True if self.m == "R-REL-6" and not named else None
+        self.tags.add("R-REL-7")
+        return None if self.m == "R-REL-7" and named else False
+
+    # R-REL-8.
+    def made(self, c: dict[str, Any]) -> int:
+        """The calls that a calls check counts."""
+        self.tags.add("R-REL-8")
+        ended = {
+            e["call"]
+            for e in self.events
+            if self.m == "R-REL-8" and e["kind"] == "inject" and e["stop"]
+        }
+        return sum(
+            e["kind"] == "call"
+            and e["name"] == c["operation"]
+            and c.get("agent") in (None, e["agent"])
+            and e["seq"] not in ended
+            for e in self.events
+        )
 
     def _advance_clock(self, ms: int) -> None:
         if not self.d.timed:
@@ -1312,6 +1414,8 @@ class _Arm:
     def metrics(self) -> dict[str, int]:
         out = {}
         for name, spec in self.script["metrics"].items():
+            if name in self.omitted:
+                continue
             out[name] = (
                 len(self.ledger)
                 if "size" in spec
@@ -1336,8 +1440,21 @@ class _Arm:
             metrics = self.metrics()
             outcome, issues = self.evaluate(metrics)
         except Stop:
-            self.tags.add("R-OUT-7")
-            outcome, issues, metrics = "Aborted", ["aborted"], {}
+            # R-REL-9 and 10: what a capped arm that broke a calls check shows.
+            broken = [
+                f"check-{n}"
+                for n, c in enumerate(self.d.checks, 1)
+                if c["kind"] == "calls" and self.capped and self.made(c) > c["max"]
+            ]
+            metrics = {}
+            if broken:
+                self.tags.add("R-REL-10" if self.failure else "R-REL-9")
+            if broken and not self.failure:
+                named = broken[:1] if self.m == "R-REL-9" else broken
+                outcome, issues = "Failed", [*named, "exhausted"]
+            else:
+                self.tags.add("R-OUT-7")
+                outcome, issues = "Aborted", ["aborted"]
         except Injected:
             self.tags.add("R-OUT-6")
             if self.m == "R-OUT-6":
@@ -1365,9 +1482,10 @@ class _Arm:
         }
         if self.d.facts:
             self.tags.add("R-FACT-1")
-            decided = outcome not in ("Aborted", "Infrastructure Error") and issues != [
-                "unhandled"
-            ]
+            decided = outcome not in (
+                "Aborted",
+                "Infrastructure Error",
+            ) and issues[-1:] not in (["unhandled"], ["exhausted"])
             kept = decided or self.m == "R-FACT-1"
             row["facts"] = self.facts if kept else []
             row["decisions"] = self.decisions if decided else []
@@ -1381,6 +1499,17 @@ class _Arm:
             passed = self.decide(c).get("passed")
             self.tags.add("R-FACT-17")
             return True if passed is None and self.m == "R-FACT-17" else passed
+        if kind in ("agrees", "changed"):
+            return self.relation(c, metrics)
+        if kind == "committed":
+            return self.committed(c, metrics)
+        if kind == "calls":
+            return self.made(c) <= c["max"]
+        if "arm" in c:
+            self.tags.add("R-REL-4")
+            if self.treatment:
+                seen = self.m != "R-REL-4" or c["metric"] in metrics
+                return True if seen else None
         if kind in ("max", "min"):
             if c["metric"] not in metrics:
                 self.tags.add("R-OUT-4")
@@ -1488,6 +1617,10 @@ class Oracle:
                 rows.append(row)
                 if row["outcome"] in ("Aborted", "Infrastructure Error"):
                     return rows
+                if row["issues"][-1:] == ["exhausted"]:
+                    self.tags.add("R-REL-10")
+                    if self.mutant == "R-REL-10":
+                        return rows
                 if not treatment and row["outcome"] != "Passed":
                     self.tags.add("R-OUT-8")
                     if self.mutant != "R-OUT-8":
@@ -1498,7 +1631,90 @@ class Oracle:
         self, script: dict[str, Any], *, second: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         rows = self.rows(script, second=second)
-        return {"verdict": self.verdict(rows), "results": rows}
+        verdict = self.verdict(rows)
+        sampling = self.definition.sampling
+        if sampling is not None:
+            self.tags.add("R-SAMPLE-2")
+        if sampling != "independent" and (
+            sampling is None or self.mutant != "R-SAMPLE-2"
+        ):
+            return {"verdict": verdict, "results": rows}
+        assurance = self.assurance(rows, verdict)
+        self.tags.add("R-SAMPLE-9")
+        if self.mutant != "R-SAMPLE-9":
+            verdict = assurance["verdict"]
+        return {"verdict": verdict, "assurance": assurance, "results": rows}
+
+    # R-SAMPLE-4 and 5: whether a treatment counts.
+    def evaluated(self, row: dict[str, Any]) -> bool:
+        if row["arm"] != "treatment":
+            return False
+        if row["issues"][-1:] in (["unhandled"], ["exhausted"]):
+            self.tags.add("R-SAMPLE-5")
+            applied = {
+                e["rule"]
+                for e in row["events"]
+                if e["kind"] == "inject" and e["exposure"] == "applied"
+            }
+            every = len(applied) == len(self.definition.faults)
+            return every or self.mutant == "R-SAMPLE-5"
+        if row["outcome"] not in ("Passed", "Failed"):
+            return False
+        self.tags.add("R-SAMPLE-4")
+        checks = all(issue.startswith("check-") for issue in row["issues"])
+        return checks or self.mutant == "R-SAMPLE-4"
+
+    # R-SAMPLE-3.
+    def required(self) -> int | None:
+        bound, confidence = self.definition.tolerance, self.definition.confidence
+        self.tags.add("R-SAMPLE-3")
+        if bound is None:
+            return None
+        n = 1
+        while True:
+            # The chance that n trials show no failure, against the chance left.
+            survive = (10000 - bound) ** n * 10000
+            left = (10000 - confidence) * 10000**n
+            if survive < left or (survive == left and self.mutant != "R-SAMPLE-3"):
+                return n
+            n += 1
+
+    # R-SAMPLE-6..8.
+    def assurance(self, rows: list[dict[str, Any]], arms: str) -> dict[str, Any]:
+        d = self.definition
+        counted = [row for row in rows if self.evaluated(row)]
+        self.tags.add("R-SAMPLE-6")
+        judged = rows if self.mutant == "R-SAMPLE-6" else counted
+        failed = sum(row["outcome"] == "Failed" for row in judged)
+        required = self.required()
+        few = required is not None and len(counted) < required
+        verdict: str
+        reason: str | None
+        if arms == "violation" and (failed or self.mutant != "R-SAMPLE-7"):
+            self.tags.add("R-SAMPLE-7")
+            verdict, reason = "violation", "failure"
+        else:
+            self.tags.add("R-SAMPLE-8")
+            verdict = "incomplete"
+            if few and self.mutant == "R-SAMPLE-8":
+                reason = "too_few"
+            elif arms != "passed":
+                reason = "attrition"
+            elif required is None:
+                reason = "no_tolerance"
+            elif few:
+                reason = "too_few"
+            else:
+                verdict, reason = "passed", None
+        return {
+            "bound": d.tolerance,
+            "confidence": d.confidence,
+            "evaluated": len(counted),
+            "failed": failed,
+            "required": required,
+            "verdict": verdict,
+            "reason": reason,
+        }
 
     def verdict(self, rows: list[dict[str, Any]]) -> str:
         self.tags.add("R-OUT-9")
