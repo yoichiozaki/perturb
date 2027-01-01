@@ -471,6 +471,25 @@ def sample_plan(
     return faults, sample_checks(rng, vocab), options
 
 
+def forms(
+    script: dict[str, Any], options: dict[str, Any]
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """The options and contract versions a script's plans run with: a time
+    script needs the clock domain and a deadline past its waits, and custom
+    handlers, the time rules and an unchanged replace are v3alpha1 only."""
+    name = script["name"]
+    if name.startswith("time-"):
+        options = {
+            **options,
+            "domains": {"clock": list(script["operations"])},
+            "deadline_ms": 300000,
+        }
+    v3_only = (
+        "handlers" in script or name.startswith("time-") or name == "custom-unchanged"
+    )
+    return options, (V3,) if v3_only else (V1, V3)
+
+
 def candidates() -> list[dict[str, Any]]:
     out = []
     for path in sorted(SCRIPTS.glob("*.json")):
@@ -487,20 +506,8 @@ def candidates() -> list[dict[str, Any]]:
             plan = sample_plan(rng, vocab)
             if plan is not None:
                 plans.append((f"s{n}", *plan))
-        for tag, faults, checks, options in plans:
-            if name.startswith("time-"):
-                options = {
-                    **options,
-                    "domains": {"clock": list(script["operations"])},
-                    "deadline_ms": 300000,
-                }
-            versions = (
-                (V3,)
-                if "handlers" in script
-                or name.startswith("time-")
-                or name == "custom-unchanged"
-                else (V1, V3)
-            )
+        for tag, faults, checks, stated in plans:
+            options, versions = forms(script, stated)
             for version in versions:
                 short = "v1" if version == V1 else "v3"
                 doc = definition(
@@ -630,9 +637,9 @@ def coverage(cases: list[dict[str, Any]]) -> list[str]:
 
 
 def sweep(count: int) -> list[dict[str, Any]]:
-    """``count`` sampled cases, cycling through the scripts and both versions,
-    with up to ``SWEPT_FORGERIES`` forgeries per rule. The release gate runs
-    the three SDKs over 10,000 of them."""
+    """``count`` sampled cases, cycling through the scripts and the versions
+    each runs in, with up to ``SWEPT_FORGERIES`` forgeries per rule. The release
+    gate runs the three SDKs over 10,000 of them."""
     scripts = [load(path) for path in sorted(SCRIPTS.glob("*.json"))]
     vocabs = [vocabulary(script) for script in scripts]
     rngs = [Lcg(SWEEP_SEED + n) for n in range(len(scripts))]
@@ -644,9 +651,10 @@ def sweep(count: int) -> list[dict[str, Any]]:
         plan = sample_plan(rng, vocab)
         if plan is None:
             continue
-        faults, checks, options = plan
+        faults, checks, stated = plan
         name = script["name"]
-        for version in (V1, V3)[: count - len(out)]:
+        options, versions = forms(script, stated)
+        for version in versions[: count - len(out)]:
             short = "v1" if version == V1 else "v3"
             doc = definition(
                 f"{name}-w{n}-{short}", name, version, faults, checks, **options
