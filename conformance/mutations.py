@@ -8083,6 +8083,158 @@ def check_dotnet():
 # The package compiles with noUnusedLocals and noUnusedParameters, so a mutant
 # keeps every symbol it disables referenced.
 TYPESCRIPT = [
+    (
+        "tools.ts",
+        'if (typeof value !== "object" || value === null) {',
+        'if (false && (typeof value !== "object" || value === null)) {',
+    ),
+    (
+        "tools.ts",
+        'if (descriptor === undefined || !("value" in descriptor)) {',
+        'if (false && (descriptor === undefined || !("value" in descriptor))) {',
+    ),
+    (
+        "tools.ts",
+        'if (type === "AsyncGeneratorFunction") refuse(',
+        'if (type === "AsyncGeneratorFunction" && false) refuse(',
+    ),
+    (
+        "tools.ts",
+        'typeof (result as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === "function")',
+        'typeof (result as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === "function" && false)',
+    ),
+    (
+        "tools.ts",
+        "heldWrite ? withArmSignal(args, method, session.signal) : args,",
+        "heldWrite && false ? withArmSignal(args, method, session.signal) : args,",
+    ),
+    (
+        "tools.ts",
+        "if (!held && signal instanceof AbortSignal) signal.throwIfAborted();",
+        "if (!held && signal instanceof AbortSignal) void signal.aborted;",
+    ),
+    (
+        "tools.ts",
+        "if (wired.has(definition)) refuse(",
+        "if (wired.has(definition) && false) refuse(",
+    ),
+    (
+        "tools.ts",
+        "if (prototype !== Object.prototype && prototype !== null) {\n"
+        "    throw new TypeError(`Tool ${name} must be a plain object`);",
+        "if (false && (prototype !== Object.prototype && prototype !== null)) {\n"
+        "    throw new TypeError(`Tool ${name} must be a plain object`);",
+    ),
+    (
+        "tools.ts",
+        "for (const key of Reflect.ownKeys(container)) {\n"
+        '    if (typeof key !== "string") throw new TypeError(`Tool ${name} keys must be strings`);',
+        "for (const key of Object.keys(container)) {\n"
+        '    if (typeof key !== "string") throw new TypeError(`Tool ${name} keys must be strings`);',
+    ),
+    (
+        "tools.ts",
+        'if (typeof key !== "string") throw new TypeError(`Tool ${name} keys must be strings`);',
+        'if (typeof key !== "string" && false) throw new TypeError(`Tool ${name} keys must be strings`);',
+    ),
+    (
+        "tools.ts",
+        "original as (...args: unknown[]) => unknown,\n"
+        "            definition,\n"
+        "            heldWrite ? withArmSignal",
+        "original as (...args: unknown[]) => unknown,\n"
+        "            copy,\n"
+        "            heldWrite ? withArmSignal",
+    ),
+    (
+        "engine.ts",
+        'throw this.raise("response_loss");',
+        'throw this.raise("timeout");',
+    ),
+    (
+        "engine.ts",
+        'throw this.raise("response_loss");',
+        "void this.schedule;",
+    ),
+    (
+        "engine.ts",
+        "        return result;\n      } finally {\n        this.running.delete(call);",
+        "        return (void result, undefined as unknown as T);\n      } finally {\n        this.running.delete(call);",
+    ),
+    (
+        "tools.ts",
+        "  for (const key of Reflect.ownKeys(definitions)) {\n    if (typeof key",
+        "  for (const key of Object.keys(definitions)) {\n    if (typeof key",
+    ),
+    (
+        "tools.ts",
+        "throw new ValidationError(`Tool '${key}' is not wired for this arm`);",
+        "void new ValidationError(`Tool '${key}' is not wired for this arm`);",
+    ),
+    (
+        "tools.ts",
+        "    if (kind === undefined) refuse(new ValidationError(`Register tool '${name}' with the Perturb scenario`));",
+        "    if (kind === undefined) { Object.defineProperty(copies, name, { value: definition, enumerable: true }); continue; }",
+    ),
+    (
+        "tools.ts",
+        'if (kind === "write" && probe === undefined)',
+        'if (kind === "write" && probe === undefined && false)',
+    ),
+    (
+        "tools.ts",
+        "const answer = fixture(value, args[0]);",
+        "const answer = (void fixture, value);",
+    ),
+    (
+        "tools.ts",
+        'typeof (answer as { then?: unknown }).then === "function"',
+        'typeof (answer as { then?: unknown }).then === "function" && false',
+    ),
+    (
+        "tools.ts",
+        "const dispatch = signal instanceof AbortSignal ? { agent, signal } : { agent };",
+        "const dispatch = { agent };",
+    ),
+    (
+        "tools.ts",
+        'signal = (details as Record<string, unknown>)["signal"];',
+        "signal = (void details, undefined);",
+    ),
+    (
+        "tools.ts",
+        'if (kind === "call") return port.call(name, invoke, dispatch);',
+        'if (kind === "call") return invoke();',
+    ),
+    (
+        "tools.ts",
+        "return new Receipt(result, !isDeepStrictEqual(await observe(), before));",
+        "return new Receipt(result, (await observe(), void before, false));",
+    ),
+    (
+        "tools.ts",
+        "        const observe = async (): Promise<unknown> => {\n"
+        "          try {\n"
+        "            return await (probe as Probe)();\n"
+        "          } catch (error) {\n"
+        "            if (cancelled(error)) throw error;\n"
+        "            throw port.defect(error);\n"
+        "          }\n"
+        "        };",
+        "        const observe = async (): Promise<unknown> => {\n"
+        "          try {\n"
+        "            return await (probe as Probe)();\n"
+        "          } catch (error) {\n"
+        "            if (cancelled(error)) throw error;\n"
+        "            throw error;\n"
+        "          }\n"
+        "        };",
+    ),
+    (
+        "tools.ts",
+        "if (!(error instanceof Error)) throw port.defect(error);",
+        "if (!(error instanceof Error)) throw error;",
+    ),
     # A fault meant for one agent applies to every agent, yet the parameter stays
     # read, as the compiler requires.
     (
@@ -12513,6 +12665,7 @@ def check_typescript():
         "fetch.ts": "dist/test/fetch.test.js",
         "mcp.ts": "dist/test/mcp.test.js",
         "a2a.ts": "dist/test/a2a.test.js",
+        "tools.ts": "dist/test/tools.test.js",
         # The shared report template, copied into the package by its build.
         "../../python/perturb/explore.html": "dist/test/explore-page.test.js",
         "../../python/perturb/changes.html": "dist/test/changes-page.test.js",

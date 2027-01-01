@@ -24,6 +24,10 @@
     "./a2a": {
       "types": "./dist/src/a2a.d.ts",
       "default": "./dist/src/a2a.js"
+    },
+    "./tools": {
+      "types": "./dist/src/tools.d.ts",
+      "default": "./dist/src/tools.js"
     }
   },
   "bin": {
@@ -38,8 +42,11 @@
   },
   "devDependencies": {
     "@a2a-js/sdk": "1.3.0",
+    "@langchain/core": "1.5.7",
     "@modelcontextprotocol/sdk": "1.32.3",
+    "@openai/agents": "0.25.0",
     "@types/node": "22.20.8",
+    "ai": "7.1.23",
     "openai": "7.80.0",
     "typescript": "7.1.2"
   }

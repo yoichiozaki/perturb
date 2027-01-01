@@ -420,6 +420,7 @@ TS_LAYERS = {
     "fetch": {"model", "engine", "obligations", "wire"},
     "mcp": {"model", "engine", "wire"},
     "a2a": {"model", "engine", "wire"},
+    "tools": {"model", "engine"},
     # perturb migrate (ADR 0083): a definition or a v2 plan in the current
     # contract, written as the report writer writes JSON; only the command
     # line imports it.
@@ -449,18 +450,20 @@ TS_LAYERS = {
     },
 }
 # The only packages the TypeScript engine has, all to build and test it: the
-# OpenAI SDK, the official MCP SDK and the A2A JavaScript SDK only for the
-# adapter tests to drive the fetch, MCP and A2A adapters, as the Python and .NET
-# adapter tests drive theirs; no source imports them.
+# OpenAI, MCP, A2A, Vercel AI, OpenAI Agents and LangChain SDKs only for
+# adapter tests; no source imports them.
 TS_TOOLS = {
     "typescript",
     "@types/node",
     "openai",
     "@modelcontextprotocol/sdk",
     "@a2a-js/sdk",
+    "ai",
+    "@openai/agents",
+    "@langchain/core",
 }
 # The package's entry points beside its root, each a module of typescript/src.
-TS_SUBPATHS = ("fetch", "mcp", "a2a")
+TS_SUBPATHS = ("fetch", "mcp", "a2a", "tools")
 TS_IMPORT = re.compile(
     r"""(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s+)["']([^"']+)["']""", re.MULTILINE
 )
@@ -676,6 +679,10 @@ def typescript_contract():
     assert ts_problems(
         manifest, lock, {**sources, "a2a": 'import { Client } from "@a2a-js/sdk";'}
     )
+    assert ts_problems(
+        manifest, lock, {**sources, "tools": 'import { tool } from "ai";'}
+    )
+    assert ts_problems(manifest, lock, {**sources, "tools": 'import "./mcp.js";'})
     # The wire module imports no adapter and no package, and the package
     # exports it neither from its root nor as a subpath.
     assert ts_problems(manifest, lock, {**sources, "wire": 'import "./mcp.js";'})
