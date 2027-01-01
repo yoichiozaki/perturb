@@ -399,8 +399,8 @@ def split(group, shard):
                 "--no-restore",
             ]
         if part in ("tests", "hosts"):
-            # The tests run the TypeScript command line, and the hosts the
-            # Node.js host that its build compiles.
+            # The tests run the TypeScript command line and harness, and the
+            # hosts the Node.js host that its build compiles.
             yield from TYPESCRIPT[:2]
         yield [
             PY,

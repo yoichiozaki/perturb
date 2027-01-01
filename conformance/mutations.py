@@ -5394,6 +5394,59 @@ def _check_reference_python(letter, folder, controls, python=sys.executable):
     _mutate(f"Python reference application {letter}", controls, worker)
 
 
+# Reference application A's controls (REFERENCE_PYTHON) in the TypeScript
+# application, caught by the tests that REFERENCE_TESTS selects in Python.
+REFERENCE_TYPESCRIPT = [
+    (
+        "src/agent.ts",
+        "key = `${conversation}/${request}/${args.customer_id}`;",
+        "key = `${conversation}/${request}/${args.customer_id}/${args.plan}`;",
+    ),
+    (
+        "src/agent.ts",
+        "return await agent.run(prompt, request, signal);",
+        'return await agent.run(prompt, "", signal);',
+    ),
+    (
+        "src/agent.ts",
+        '        agent.crm.handOff(request, "the agent failed", agent.conversation);\n',
+        "",
+    ),
+    (
+        "src/agent.ts",
+        "  agent.crm.answer(request, answer, agent.conversation);\n",
+        "",
+    ),
+    (
+        "src/crm.ts",
+        "      if (planned !== plan) {\n",
+        "      if (planned !== plan && false) {\n",
+    ),
+    (
+        "src/crm.ts",
+        "    if (this.tickets.some(([ticketed]) => ticketed === request)) return;\n",
+        "",
+    ),
+    (
+        "src/crm.ts",
+        'e.action === "answered" && e.detail === promise',
+        'e.action === "answered" && e.detail !== promise',
+    ),
+]
+
+
+def check_reference_typescript():
+    """Each control of REFERENCE_TYPESCRIPT must type-check and fail reference
+    application A's TypeScript tests of its chosen faults and its CRM, whose SDK
+    npm ci installs from the application's own lock file."""
+    _check_reference_typescript(
+        "A",
+        "support",
+        REFERENCE_TYPESCRIPT,
+        "one change per key|whatever its retry names|promised follow-up",
+    )
+
+
 # The same controls in the TypeScript application.
 APPROVAL_TYPESCRIPT = [
     (
@@ -5505,10 +5558,11 @@ def check_delegation_typescript():
     _check_reference_typescript("D", "delegation", DELEGATION_TYPESCRIPT)
 
 
-def _check_reference_typescript(letter, name, controls):
+def _check_reference_typescript(letter, name, controls, tests=""):
     """Each control, a path under the application's ``typescript`` folder with
     the text to replace, must type-check and fail the tests of the reference
-    application in ``reference/<name>``."""
+    application in ``reference/<name>``, or only those whose name matches the
+    pattern ``tests``."""
     npm = shutil.which("npm") or "npm"
     node = shutil.which("node") or "node"
     assert (ROOT / "typescript/node_modules").is_dir(), (
@@ -5548,6 +5602,9 @@ def _check_reference_typescript(letter, name, controls):
             )
             assert build.returncode == 0, (build.stdout, build.stderr)
             for part in ("typescript", "experiments", "expected"):
+                # Application A writes its definitions itself and has no experiments.
+                if part == "experiments" and name == "support":
+                    continue
                 shutil.copytree(
                     ROOT / "reference" / name / part,
                     root / "reference" / name / part,
@@ -5579,6 +5636,7 @@ def _check_reference_typescript(letter, name, controls):
                         node,
                         "--test",
                         "--test-reporter=tap",
+                        *([f"--test-name-pattern={tests}"] if tests else []),
                         app / "test" / f"{name}.test.ts",
                     ],
                     cwd=root,
@@ -15040,6 +15098,7 @@ def check_typescript():
             yield trial
 
     _mutate("TypeScript", TYPESCRIPT, worker)
+    check_reference_typescript()
     check_approval_typescript()
     check_retrieval_typescript()
     check_delegation_typescript()

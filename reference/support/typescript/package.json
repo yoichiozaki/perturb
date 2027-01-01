@@ -1,0 +1,11 @@
+{
+  "name": "telco-support",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Reference application A: a telecom support agent that changes a customer's plan, on the official OpenAI SDK.",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "openai": "7.80.0"
+  }
+}

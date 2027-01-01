@@ -9,6 +9,7 @@ import ast
 import html
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -423,17 +424,24 @@ CHANGES = (
     ("guarded", "naive", 1),
     ("enforced", "enforced", 0),
 )
+# The languages that wrote the searches, by their command lines' names.
+WRITERS = ("python", "dotnet", "typescript")
+# What a search may state differently in each: the manifest names the SDK, and
+# only the Python agent's framework runs the calls of one answer together, so
+# only its traces mark them as gathered.
+DIFFERENT = re.compile(rb'"manifest":\{[^{}]*\}|,"gather":true')
 
 
 def reference(python):
-    """The reference application's Perturb tests in both languages, the Python
-    ones with ``python``, an interpreter with the agents' locked stack. The
-    applications do not use Perturb; each language's tests must find the same
-    groups and print the summaries in reference/support/expected. Each also
-    writes its searches, which the three command lines then verify and compare
-    (``searched``)."""
+    """The reference application's Perturb tests in the three languages, the
+    Python ones with ``python``, an interpreter with the agents' locked stack.
+    The applications do not use Perturb; each language's tests must find the
+    same groups and print the summaries in reference/support/expected. Each also
+    writes its searches, which must be the same files (``alike``), and which the
+    three command lines then verify and compare (``searched``)."""
     with TemporaryDirectory() as scratch:
         tested(python, Path(scratch))
+        alike(Path(scratch))
         searched(Path(scratch))
 
 
@@ -495,13 +503,61 @@ def tested(python, out):
         check=True,
         timeout=900,
     )
+    # The TypeScript application pins its model SDK in a lock file of its own.
+    app = support / "typescript"
+    node = shutil.which("node") or "node"
+    subprocess.run(
+        [
+            shutil.which("npm") or "npm",
+            "ci",
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+        ],
+        cwd=app,
+        check=True,
+        timeout=600,
+    )
+    compiler = ROOT / "typescript/node_modules/typescript/bin/tsc"
+    subprocess.run([node, compiler, "-p", app], check=True)
+    subprocess.run(
+        [node, "--test", app / "test/support.test.ts"],
+        env=written,
+        check=True,
+        timeout=900,
+    )
+
+
+def alike(out):
+    """The languages' tests wrote the same files for every search in ``out``:
+    its record, its findings' definitions and its reports, byte for byte apart
+    from what DIFFERENT matches."""
+    compared = 0
+    for policy in SEARCHES:
+        folders = [out / writer / policy for writer in WRITERS]
+        names = [sorted(p.name for p in folder.iterdir()) for folder in folders]
+        assert names[0] == names[1] == names[2], (policy, names)
+        for name in names[0]:
+            first, *others = (
+                DIFFERENT.sub(b"", (folder / name).read_bytes()) for folder in folders
+            )
+            for writer, other in zip(WRITERS[1:], others, strict=True):
+                assert other == first, (policy, name, writer)
+            compared += 1
+    print(
+        "reference application A:",
+        compared,
+        "files alike in",
+        len(WRITERS),
+        "languages",
+    )
 
 
 def searched(out):
     """Every search the reference tests wrote in ``out`` verifies in the three
     command lines with its verdict's exit code, and compare-search judges each
-    change of policy alike in all three, within a language and across the two:
-    a search's definition is the harness's, whichever language ran it."""
+    change of policy alike in all three, within a language and across two: a
+    search's definition is the harness's, whichever language ran it."""
     node = shutil.which("node") or "node"
     cli = {
         "python": [sys.executable, "-m", "perturb.cli"],
@@ -518,7 +574,7 @@ def searched(out):
             raise RuntimeError(what, process.returncode, process.stdout[-2000:])
         return process.stdout.decode("utf-8").splitlines()
 
-    for writer in ("python", "dotnet"):
+    for writer in WRITERS:
         for policy, expected in SEARCHES.items():
             path = out / writer / policy / "explore.json"
             printed = [
@@ -528,11 +584,12 @@ def searched(out):
             assert printed[0] == printed[1] == printed[2], (writer, policy)
     pairs = [
         (writer, writer, before, after, expected)
-        for writer in ("python", "dotnet")
+        for writer in WRITERS
         for before, after, expected in CHANGES
     ]
     pairs += [("python", "dotnet", "naive", "guarded", 0)]
-    pairs += [("dotnet", "python", "guarded", "naive", 1)]
+    pairs += [("dotnet", "typescript", "guarded", "naive", 1)]
+    pairs += [("typescript", "python", "naive", "guarded", 0)]
     for first, second, before, after, expected in pairs:
         printed = []
         for name, command in cli.items():
@@ -554,7 +611,7 @@ def searched(out):
         assert printed[0] == printed[1] == printed[2], (first, before, second, after)
     print(
         "reference searches:",
-        2 * len(SEARCHES),
+        len(WRITERS) * len(SEARCHES),
         "verified and",
         len(pairs),
         "policy changes compared in three command lines",
@@ -565,8 +622,8 @@ def controls(python):
     """The adapters' mutation controls: the Python ones with ``python``, an
     interpreter with the agents' locked stack, beside the C# ones, each in
     scratch copies of their own. Reference application D's Python controls
-    need that stack too; its C# and TypeScript ones run with the other
-    reference applications' (conformance/mutations.py)."""
+    need that stack too; its C# and TypeScript ones, and A's TypeScript ones,
+    run with the other reference applications' (conformance/mutations.py)."""
     with ThreadPoolExecutor(2) as pool:
         halves = [
             pool.submit(
