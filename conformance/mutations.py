@@ -3124,6 +3124,13 @@ def check():
             "        bool(pending) or owed is not None or bool(queue) or bool(before) or owing\n",
             "        bool(pending) or owed is not None or bool(queue) or bool(before)\n",
         ),
+        # A signal that ends the arm does not excuse a sleeping call's owed
+        # injections: its gather waits for it (R-GATHER-4).
+        (
+            "reporting.py",
+            'if owing and row.issues == ("unhandled",):',
+            'if owing and row.issues == ("unhandled-",):',
+        ),
         (
             "scenarios.py",
             "            if fixed and token != current:",
@@ -8844,6 +8851,11 @@ def check_dotnet():
             "bool owing = false;",
         ),
         (
+            "Run.cs",
+            'if (owing && row.Issues is ["unhandled"])',
+            'if (owing && row.Issues is ["unhandled-"])',
+        ),
+        (
             "Additional.cs",
             "if (fenced && token != current) return",
             "if (fenced && token < 0) return",
@@ -10734,6 +10746,11 @@ TYPESCRIPT = [
         "reader.ts",
         "owed !== null || queue.length > 0 || before > 0 || owing]",
         "owed !== null || owing]",
+    ),
+    (
+        "reader.ts",
+        'if (owing && row.issues.length === 1 && row.issues[0] === "unhandled") {',
+        'if (owing && row.issues.length === 1 && row.issues[0] === "unhandled-") {',
     ),
     ("reader.ts", "floor = start + (fault.ms ?? 0);", "floor = start;"),
     (

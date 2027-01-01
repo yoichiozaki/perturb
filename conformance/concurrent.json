@@ -1712,6 +1712,53 @@
       ]
     },
     {
+      "name": "owed-injection-dropped-by-a-signal",
+      "run": "owed-injection-after-wake",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "events",
+            3
+          ],
+          "remove": true
+        },
+        {
+          "path": [
+            "results",
+            1,
+            "outcome"
+          ],
+          "value": "Failed"
+        },
+        {
+          "path": [
+            "results",
+            1,
+            "issues"
+          ],
+          "value": [
+            "unhandled"
+          ]
+        },
+        {
+          "path": [
+            "results",
+            1,
+            "metrics"
+          ],
+          "value": {}
+        },
+        {
+          "path": [
+            "verdict"
+          ],
+          "value": "violation"
+        }
+      ]
+    },
+    {
       "name": "delay-past-the-clock-not-aborted",
       "run": "delay-past-the-clock",
       "edits": [

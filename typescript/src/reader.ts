@@ -637,6 +637,12 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
     refuse("A delay past the clock's limit ends its arm as Aborted at the delay");
   }
   const owing = [...parked.values()].some(([, owes]) => owes.length > 0);
+  // A gather raises only after every member has finished (R-GATHER-4), so a
+  // call that a delay put to sleep wakes and records what it still owes even
+  // when another member's signal ends the arm.
+  if (owing && row.issues.length === 1 && row.issues[0] === "unhandled") {
+    refuse("A call a delay put to sleep records the injections it still owes before its gather raises");
+  }
   return [injected, pending.length > 0 || owed !== null || queue.length > 0 || before > 0 || owing];
 }
 

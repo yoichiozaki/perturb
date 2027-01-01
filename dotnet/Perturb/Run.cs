@@ -819,6 +819,11 @@ public sealed partial record Run(string ApiVersion, string Name, string Target, 
         if (beyond && row.Issues is not ["aborted"])
             throw new FormatException("A delay past the clock's limit ends its arm as Aborted at the delay.");
         bool owing = parked.Values.Any(p => p.Owes.Count != 0);
+        // A gather raises only after every member has finished (R-GATHER-4), so a
+        // call that a delay put to sleep wakes and records what it still owes even
+        // when another member's signal ends the arm.
+        if (owing && row.Issues is ["unhandled"])
+            throw new FormatException("A call a delay put to sleep records the injections it still owes before its gather raises.");
         return (injected, owing || pending.Count != 0 || owed != null || queue.Count != 0 || before != 0);
     }
 

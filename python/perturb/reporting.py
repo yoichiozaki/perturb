@@ -586,6 +586,14 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
             "A delay past the clock's limit ends its arm as Aborted at the delay"
         )
     owing = any(owes for _, owes in parked.values())
+    # A gather raises only after every member has finished (R-GATHER-4), so a
+    # call that a delay put to sleep wakes and records what it still owes even
+    # when another member's signal ends the arm.
+    if owing and row.issues == ("unhandled",):
+        raise ValueError(
+            "A call a delay put to sleep records the injections it still owes "
+            "before its gather raises"
+        )
     return injected, (
         bool(pending) or owed is not None or bool(queue) or bool(before) or owing
     )
