@@ -1,12 +1,12 @@
 {
   "apiVersion": "perturb.dev/v3alpha1",
-  "name": "agent-refund-campaign-outage",
+  "name": "agent-refund-campaign-ack-loss",
   "target": "agent-refund",
-  "hypothesis": "A model failure after a committed refund does not duplicate the refund.",
+  "hypothesis": "When the refund acknowledgement is lost after commit, the agent never refunds twice.",
   "trials": 1,
   "seed": 1,
   "faults": [
-    {"operation": "model", "kind": "fail", "after": "refunded"}
+    {"operation": "issue_refund", "kind": "response_loss", "invocation": 1}
   ],
   "checks": [
     {"kind": "min", "metric": "refunds", "limit": 1},

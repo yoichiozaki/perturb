@@ -80,7 +80,7 @@ SWAP = SemanticPlan(PROPOSALS["profile"], PROPOSALS["case"])
 
 def test_live_campaign_runs_only_declared_cells_offline(tmp_path):
     agents = Path(__file__).resolve().parent
-    definition = agents / "campaign-outage.json"
+    definition = agents / "campaign-ack-loss.json"
     design = Experiment.load(definition)
     plan = tmp_path / "plan.json"
     plan_campaign(
