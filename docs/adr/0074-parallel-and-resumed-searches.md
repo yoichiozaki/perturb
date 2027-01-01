@@ -40,8 +40,8 @@ A definition does not hold the prompt or the agent, so a harness could resume
 the search of another agent and report its verdict. `variant` is only a label.
 
 - The host states a `workload` where it builds the harness
-  (`attach(workload=)`, `HarnessOptions.Workload`): a text that names the
-  agent's code and variant, its model and settings, tools, starting data,
+  (`attach(workload=)`, `HarnessOptions.Workload`, `attach`'s `workload` option
+  in TypeScript): a text that names the agent's code and variant, its model and settings, tools, starting data,
   measures and custom faults. Without it, `resume` is refused.
 - Its searches record the fingerprints of the workload and the prompt as
   `harness.workload` and `harness.prompt`. A manifest that sets either is

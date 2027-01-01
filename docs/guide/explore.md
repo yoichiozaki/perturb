@@ -30,10 +30,10 @@ To resume a harness search, state a `workload` where you build the harness:
 harness = attach(build, environment=Shop, send=send, workload=f"refund-agent@{commit}/enforced")
 ```
 
-In C# it is `HarnessOptions.Workload`. It must name everything that decides what
-an arm does: the agent's code and variant, model and settings, tools, starting
-data and measures. Perturb trusts it and only compares it, so change it whenever
-one of them changes. A resume is refused without a workload, or when the
+In C# it is `HarnessOptions.Workload`, and in TypeScript the `workload` option.
+It must name everything that decides what an arm does: the agent's code and
+variant, model and settings, tools, starting data and measures. Perturb trusts
+it and only compares it, so change it whenever one of them changes. A resume is refused without a workload, or when the
 workload, prompt or a manifest entry differs from the saved search. The record
 holds fingerprints of the workload and prompt, not their text. `gate` does not
 accept `--resume`.

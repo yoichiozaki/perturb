@@ -42,6 +42,8 @@ accessors are refused.
 The engine cannot observe an arbitrary JavaScript call through an original
 function: such a call never enters the session or adapter. The check cannot
 detect tools omitted from the supplied map, alternative entry points, captured
-originals, or changes made after checking. Automatic discovery and an owned
-construction boundary remain for the TypeScript harness slice. SDK-specific
-tests are offline and do not claim live service interoperability.
+originals, or changes made after checking. In the attach harness
+([ADR 0087](0087-typescript-attach-harness.md)), `wireTools` offers the map
+while the harness discovers the agent, and `wireModel` refuses a request that
+offers the model any other tool. SDK-specific tests are offline and do not
+claim live service interoperability.

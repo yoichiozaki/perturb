@@ -189,7 +189,7 @@ flowchart LR
     before ~~~ after
 ```
 
-[`reference/support`](reference/support) is a telecom support agent on Microsoft Agent Framework, written once in Python and once in C#, with three policies. The application imports nothing from Perturb; [its tests](reference/support/python/tests/test_support.py) attach it, in outline:
+[`reference/support`](reference/support) is a telecom support agent, written in Python and C# on Microsoft Agent Framework and in TypeScript on the official OpenAI SDK, with three policies. The application imports nothing from Perturb; [its tests](reference/support/python/tests/test_support.py) attach it, in outline:
 
 ```python
 from perturb.adapters.agent_framework import attach
@@ -214,7 +214,7 @@ print(search.summary())
 search.write("perturb-findings")  # finding-N.json: rerun with harness.reproduce(...)
 ```
 
-In C#, the factory wires the handler and the chat client with `wiring.Model(handler)` and `wiring.Chat(client)` and passes them to `Harness.Attach`. With a scripted model, the naive policy's summary begins as below, and both languages print [the same summary](reference/support/expected/naive.txt), byte for byte:
+In C#, the factory wires the handler and the chat client with `wiring.Model(handler)` and `wiring.Chat(client)` and passes them to `Harness.Attach`. In TypeScript, it wires the SDK's `fetch` with `wireModel(wiring, fetch)` and the tool definitions with `wireTools(wiring, tools)`, and passes them to `attach`. With a scripted model, the naive policy's summary begins as below, and the three languages print [the same summary](reference/support/expected/naive.txt), byte for byte:
 
 ```text
 Perturb found 22 findings in support (naive), in 4 groups.
@@ -233,7 +233,7 @@ The guarded policy, which only tells the model to check the change's status befo
 
 [`reference/delegation`](reference/delegation) is a buyer that delegates a purchase approval over A2A to an approvals agent, which debits a ledger served over MCP, in Python, C# and TypeScript with each language's official SDKs. When the approvals agent's task reads as canceled, or as waiting for input, after it debited, the naive buyer starts a fresh task and pays twice, and the verified one, which reads the ledger in a new MCP session first, pays once. A task that failed before it reached the agent passes both.
 
-To run a harness from the command line and in CI, a program of your own hands it to `perturb.host.main` or `PerturbHost.RunAsync`, which add `explore`, `accept`, `gate` and `reproduce`; the [gate action](.github/actions/gate/action.yml) fails a pull request on a new finding. `perturb init --agent plain` writes a toy agent and such a program to start from ([guide](docs/guide/attach.md#a-command-line-for-the-harness)).
+To run a harness from the command line and in CI, a program of your own hands it to `perturb.host.main`, `PerturbHost.RunAsync` or TypeScript's `runHost`, which add `explore`, `accept`, `gate` and `reproduce`; the [gate action](.github/actions/gate/action.yml) fails a pull request on a new finding. In Python and C#, `perturb init --agent plain` writes a toy agent and such a program to start from ([guide](docs/guide/attach.md#a-command-line-for-the-harness)).
 
 ## Put your own agent under test
 

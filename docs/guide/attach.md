@@ -1,16 +1,10 @@
 # Attach an existing agent
 
-TypeScript does not yet have this attach harness. Its
-`perturb-agents/tools` subpath can instrument registered tool definitions
-directly inside a `run` scenario; see the [TypeScript README](../../typescript/README.md#tool-definitions).
-`assertWiredTools` refuses unwired entries in the supplied map, but cannot
-detect a call made through an original definition outside that map.
-
-When the agent already exists, you do not write the scenario: the harness writes it from the production factory ([ADR 0037](../adr/0037-attach-an-existing-agent.md)). You give it three things:
+When the agent already exists, you do not write the scenario: the harness writes it from the production factory ([ADR 0037](../adr/0037-attach-an-existing-agent.md)). Python, C# and TypeScript ([ADR 0087](../adr/0087-typescript-attach-harness.md)) have the same harness and print the same text. You give it three things:
 
 - `agent(environment, wiring)`: the factory that production uses, which builds the agent on the arm's fresh environment and builds the model client and tools through `wiring`;
-- `environment()`: a function that builds a fresh system of record, such as an in-memory CRM. It may be a context manager, or have `aclose`/`close` (`IDisposable`/`IAsyncDisposable` in C#); the harness closes it after each arm. The harness follows each environment's and agent's identity and refuses one an earlier arm used; it refuses before any arm one whose identity it cannot follow: in Python a `dict`, a `list`, `None` or an instance with `__slots__` and no `__weakref__`, in C# `null` or a value type. Return an instance of a class of your own that holds it ([ADR 0047](../adr/0047-reproduce-what-is-stated.md));
-- `send(agent, prompt)`: the host's request handler.
+- `environment()`: a function that builds a fresh system of record, such as an in-memory CRM. It may be a context manager, or have `aclose`/`close` (`IDisposable`/`IAsyncDisposable` in C#; `Symbol.asyncDispose`, `Symbol.dispose` or `close` in TypeScript); the harness closes it after each arm. The harness follows each environment's and agent's identity and refuses one an earlier arm used; it refuses before any arm one whose identity it cannot follow: in Python a `dict`, a `list`, `None` or an instance with `__slots__` and no `__weakref__`, in C# `null` or a value type, in TypeScript `null`, `undefined` or a primitive. Return an instance of a class of your own that holds it ([ADR 0047](../adr/0047-reproduce-what-is-stated.md));
+- `send(agent, prompt)`: the host's request handler. C# also passes the arm's `CancellationToken`, and TypeScript its `AbortSignal`; hand it on, so that no request outlives its arm.
 
 In Python `send` runs on the arm's event loop and returns an awaitable. If your
 handler is synchronous, opt in to a worker thread with
@@ -33,6 +27,10 @@ in `environment()`, therefore fails in a synchronous tool. Open it with
 `check_same_thread=False`, or keep the database's path in the environment and
 open a connection for each use.
 
+In TypeScript `send` may return a value or a promise. One that returns a generator
+ends the arm as Infrastructure Error, because a generator runs nothing until
+someone consumes it: consume it within `send`.
+
 Then you register the tools and state the rules:
 
 | Option | Meaning |
@@ -41,11 +39,13 @@ Then you register the tools and state the rules:
 | `reads` / `Reads` | Tools that only read. |
 | `stale` / `Stale` | A read's stale answer, in the tool's own shape, returned under a `replace` fault. |
 | `calls` / `Calls` | Tools that are opaque calls. |
-| `invariant(text, measure)` | A rule that holds in every arm. `measure` reads the environment, never the answer, and returns a boolean, or with `at_most`/`at_least` a count; `None` makes the arm Inconclusive, and a count without a bound makes it Infrastructure Error. |
+| `invariant(text, measure)` | A rule that holds in every arm. `measure` reads the environment, never the answer, and returns a boolean, or with `at_most`/`at_least` (`atMost`/`atLeast`) a count; `None` (`null`) makes the arm Inconclusive, and a count without a bound makes it Infrastructure Error. |
 | `goal(text, measure)` | A rule that every control must satisfy, such as "the plan changes". Treatments are not judged by it, so an agent that stops safely under a fault is not penalized. |
-| `limit(tool, at_most)` | A call budget: every arm calls the tool at most `at_most` times, from 0 to 256 (`Limit(tool, atMost)` in C#). The rule reads "search is called at most 3 times", and an agent that loops until the call cap stops it fails the rule instead of ending the search ([ADR 0062](../adr/0062-call-budgets.md)). |
+| `limit(tool, at_most)` | A call budget: every arm calls the tool at most `at_most` times, from 0 to 256 (`Limit(tool, atMost)` in C#, `limit(tool, { atMost })` in TypeScript). The rule reads "search is called at most 3 times", and an agent that loops until the call cap stops it fails the rule instead of ending the search ([ADR 0062](../adr/0062-call-budgets.md)). |
 | `id` | A rule's id names its metric. By default it is the text's ASCII words, `[A-Za-z0-9]+`, with only ASCII letters lowered, joined by hyphens up to 48 characters, with `rule-` before a leading digit; every other character, such as `İ` or the Kelvin sign, separates words. A text without an ASCII word needs an `id`. |
 | `answers` / `Answers` | On by default: every arm must also satisfy "The request gets an answer", that is, `send` returns rather than raises. A request handler that raises its own exception after a fault, however its framework wraps the fault, is then a finding with the exception's type; turn it off for a handler that may raise by design. |
+
+TypeScript takes these options, `name` and `framework` in one object, and the rules' bounds and ids in another: `invariant(text, measure, { atMost: 1, id: "one-charge" })`. It refuses an option it does not know.
 
 A tool is a `write` when it has a commit probe, a `read` when it is in `reads` or has a stale fixture, a `call` when it is in `calls`, a `read` when the framework's metadata says it only reads, and otherwise an opaque `call`. `capabilities()` builds one agent outside any arm and reports each tool, how it was registered, the faults that can reach it, and the gaps, such as a tool that may write but has no probe.
 
@@ -53,18 +53,20 @@ A tool is a `write` when it has a commit probe, a `read` when it is in `reads` o
 
 How the factory wires the agent:
 
-| | Python | C# |
-|---|---|---|
-| Model over HTTP | `wire_model(wiring, transport)` from `perturb.adapters.transport`, for httpx or httpx2 | `wiring.Model(handler)` from `Perturb.Adapters` |
-| Agent Framework tools | `perturb.adapters.agent_framework.attach`, which reads the agent's function tools and adds its middleware | `wiring.Chat(client)` from `Perturb.Extensions.AI`, which also serves any Microsoft.Extensions.AI pipeline |
-| Plain tool functions | `wire_tools(wiring, functions)` from `perturb.adapters.tools` | `wiring.Tool(name, call)` |
-| Offline model | `ScriptedModel(script)` from `perturb.adapters.scripted` | `ScriptedModel(script)` from `Perturb.Adapters` |
+| | Python | C# | TypeScript |
+|---|---|---|---|
+| Model over HTTP | `wire_model(wiring, transport)` from `perturb.adapters.transport`, for httpx or httpx2 | `wiring.Model(handler)` from `Perturb.Adapters` | `wireModel(wiring, fetch)` from `perturb-agents/fetch`, as the SDK's `fetch` option |
+| Agent Framework tools | `perturb.adapters.agent_framework.attach`, which reads the agent's function tools and adds its middleware | `wiring.Chat(client)` from `Perturb.Extensions.AI`, which also serves any Microsoft.Extensions.AI pipeline | |
+| Plain tool functions | `wire_tools(wiring, functions)` from `perturb.adapters.tools` | `wiring.Tool(name, call)` | `wireTools(wiring, definitions)` from `perturb-agents/tools`, for [definitions](../../typescript/README.md#tool-definitions) with `execute` or LangChain's `_call` |
+| Offline model | `ScriptedModel(script)` from `perturb.adapters.scripted` | `ScriptedModel(script)` from `Perturb.Adapters` | `new ScriptedModel(script).fetch` from `perturb-agents/scripted` |
 
 `wiring.discovering` is true while the harness builds the agent to find its tools; there is no session then, and the wired dependencies pass through. In every arm `wiring.faulted(operation)` is true and the adapters wrap their seams. In C#, discovery sends one request, which the chat client stops before it reaches the model. A tool that the agent did not offer during discovery ends any arm that calls it as Infrastructure Error.
 
+A JavaScript framework calls the function it was given, so Perturb cannot see a call of one you forgot to wire. TypeScript checks the other end: `wireModel` reads each Chat Completions or Responses request, and one that offers the model a tool the harness did not register ends the arm as Infrastructure Error before it is sent. Wire the tool with `wireTools`, or state one that needs no fault with `wiring.offer([{ name: "web_lookup" }])`, which registers it as an opaque call. A raw function under the name of a registered tool is not detected; `assertWiredTools` in the `instrument` option checks the map your agent holds.
+
 When the model asks for several tool calls in one answer and the framework runs them at once, the Agent Framework adapter and `wiring.Chat(client, c => c.AllowConcurrentInvocation = true)` run them as one gather in the model's order, so a search can make one call wait for the others with `defer` ([ADR 0067](../adr/0067-parallel-tool-calls.md)). `capabilities()` says whether the adapter groups them, and a script can answer with several calls: `[ToolCall("release", {"order": 2}), ToolCall("hold", {"order": 1})]`, or an array of `ToolCall` in C#.
 
-A tool that another agent of the host calls, such as a billing agent's `charge`, names it: `wire_tools(wiring, functions, agent="billing")` or `wiring.Tool("charge", call, agent: "billing")`, or `Tool(..., agent="billing")` for an adapter of your own ([ADR 0056](../adr/0056-harness-cases.md)). Its calls are recorded under that agent, so a fault names that agent's call; `capabilities()` shows `by billing` beside the tool, and a finding's trigger says `response_loss on charge #1 by billing`. The name is a label, like an operation's.
+A tool that another agent of the host calls, such as a billing agent's `charge`, names it: `wire_tools(wiring, functions, agent="billing")`, `wiring.Tool("charge", call, agent: "billing")` or `wireTools(wiring, definitions, { agent: "billing" })`, or `Tool(..., agent="billing")` for an adapter of your own ([ADR 0056](../adr/0056-harness-cases.md)). Its calls are recorded under that agent, so a fault names that agent's call; `capabilities()` shows `by billing` beside the tool, and a finding's trigger says `response_loss on charge #1 by billing`. The name is a label, like an operation's.
 
 ## Explore and reproduce
 
@@ -72,9 +74,9 @@ A tool that another agent of the host calls, such as a billing agent's `charge`,
 
 When the request fails without faults, nothing is explored, and the summary says why from the first failing control: the rules it broke, its last steps and its exception with the message, ending with "Run the prompt without faults to debug it." The message appears only in that text, never in a written file. `write(directory)` writes `explore.json`, `explore.html`, `junit.xml` and `finding-N.json`, a `perturb.dev/v3alpha1` definition, for each finding, which `reproduce(path, prompt)` runs again as a regression test: it fails while the defect is there and passes once the agent handles the fault. A goal is a `min` check that judges only controls ([ADR 0053](../adr/0053-checks-that-judge-only-controls.md)), so `perturb verify-search` re-verifies a harness search and `perturb compare-search` compares two of them in a pull request ([guide](explore.md#compare-two-searches-in-a-pull-request)).
 
-Before any request, `reproduce` refuses a definition that judges a rule otherwise than the harness states it, such as a weaker bound, a rule or goal it omits, a check no rule states or a different `answers`, naming the rule; `historical=True` (`historical: true`) judges the definition's checks as saved instead. A `perturb.dev/v1` finding written before 2.0, whose goal is the host's evaluator, runs only that way. C# reads the file as the command line reads a definition, at most 64 KiB of UTF-8 without a byte order mark. A finding's steps name the call each injection belongs to, so the lost reply of a deferred write is the write's. `run(prompt, faults=...)` runs chosen faults. `assert_passed()` (`AssertPassed()`) raises unless the verdict is passed.
+Before any request, `reproduce` refuses a definition that judges a rule otherwise than the harness states it, such as a weaker bound, a rule or goal it omits, a check no rule states or a different `answers`, naming the rule; `historical=True` (`historical: true` in C# and TypeScript) judges the definition's checks as saved instead. A `perturb.dev/v1` finding written before 2.0, whose goal is the host's evaluator, runs only that way. C# and TypeScript read the file as the command line reads a definition, at most 64 KiB of UTF-8 without a byte order mark. A finding's steps name the call each injection belongs to, so the lost reply of a deferred write is the write's. `run(prompt, faults=...)` runs chosen faults. `assert_passed()` (`AssertPassed()`, `assertPassed()`) raises unless the verdict is passed.
 
-`attach(..., manifest={"model": "gpt-4.1"})` (`HarnessOptions.Manifest`) labels every run and exploration of the harness with what produced it, such as the model deployment or the prompt revision ([ADR 0052](../adr/0052-what-a-record-registered.md)). The harness validates it when it is attached, as the core does.
+`attach(..., manifest={"model": "gpt-4.1"})` (`HarnessOptions.Manifest`, the `manifest` option in TypeScript) labels every run and exploration of the harness with what produced it, such as the model deployment or the prompt revision ([ADR 0052](../adr/0052-what-a-record-registered.md)). The harness validates it when it is attached, as the core does.
 
 ## Cases
 
@@ -109,9 +111,31 @@ Console.WriteLine(search.Summary());
 search.Write("perturb-findings");
 ```
 
-[`reference/support`](../../reference/support) is the complete example in both languages, offline, with three policies; both languages print the same summaries, which [`reference/support/expected`](../../reference/support/expected) holds.
+```ts
+const harness = attach<Environment, SupportAgent>(
+  (env, wiring) => {
+    const client = new OpenAI({ fetch: wireModel(wiring, fetch) });
+    const decorate = (tools: SupportTools) => wireTools(wiring, tools);
+    return createSupportAgent(client, "gpt", env.crm, { policy, decorate });
+  },
+  {
+    environment: () => new Environment(),
+    send: (agent, prompt, signal) => handle(agent, prompt, policy, signal),
+    name: "support",
+    reads: ["get_customer", "get_current_plan", "check_eligibility"],
+    commits: { change_plan: (env) => env.crm.audit.length },
+  },
+);
+harness.invariant("A request changes the plan at most once", (env) => env.crm.changes("cust-1"), { atMost: 1 });
+harness.goal("The plan changes to Unlimited", (env) => env.crm.customer("cust-1").plan === "unlimited");
+const search = await harness.explore("Please move me to the Unlimited plan.");
+console.log(search.summary());
+search.write("perturb-findings");
+```
 
-In code, `explore` also takes `cases` (only these cases), `stop` (a function polled before each candidate and operation), `minutes` (a time budget above 0 and at most 1,440), `manifest` (labels added to the harness's for this search) and `progress` (called with the case's name and the number of candidates recorded). A stop or the time budget ends the search at the next operation, incomplete; when it ends a control, the summary says `the search was stopped before the control finished` rather than blaming the agent ([ADR 0057](../adr/0057-host-command-line.md)).
+[`reference/support`](../../reference/support) is the complete example in Python, C# and TypeScript, offline, with three policies; the three languages print the same summaries, which [`reference/support/expected`](../../reference/support/expected) holds, and write the same search records. [`typescript/examples/attach-agent.ts`](../../typescript/examples/attach-agent.ts) is a smaller one in a single file.
+
+In code, `explore` also takes `cases` (only these cases), `stop` (a function polled before each candidate and operation), `minutes` (a time budget above 0 and at most 1,440), `manifest` (labels added to the harness's for this search) and `progress` (called with the case's name and the number of candidates recorded); in TypeScript they are options after the prompt, which is `null` or absent for cases: `explore(null, { cases: ["refund"] })`. TypeScript's `capabilities`, `run`, `explore` and `reproduce` also take a `signal`, which cancels them, as a `CancellationToken` does in C#. A stop or the time budget ends the search at the next operation, incomplete; when it ends a control, the summary says `the search was stopped before the control finished` rather than blaming the agent ([ADR 0057](../adr/0057-host-command-line.md)).
 
 ## A command line for the harness
 
@@ -130,6 +154,14 @@ raise SystemExit(main(support, variants=("main",)))
 return await PerturbHost.RunAsync(args, variant => Support.Harness(variant), "main");
 ```
 
+```ts
+// perturb-host.ts
+import { runHost } from "perturb-agents/host";
+import { support } from "./tests/support.ts"; // variant -> Harness
+
+process.exitCode = await runHost(support, { variants: ["main"] });
+```
+
 | Command | What it does |
 |---|---|
 | `capabilities` | Prints the harness's capability report. |
@@ -138,7 +170,7 @@ return await PerturbHost.RunAsync(args, variant => Support.Harness(variant), "ma
 | `gate --baseline DIR` | Searches, compares each case with its baseline folder and writes `OUT/search/<case>` and `OUT/changes/<case>` (default `perturb-gate`), then prints the comparison lines. A baseline must hold one folder per case and no evidence of its own; a folder of a case the harness no longer states is refused. |
 | `reproduce finding.json` | Runs a finding again with its case's prompt: `refund-finding-1` reproduces the case `refund`. |
 
-`explore`, `accept` and `gate` take `--case`, `--depth`, `--budget`, `--parallel N` (1 to 64), `--minutes M` (1 to 1,440), `--stop-file PATH` and `--manifest KEY=VALUE`; `explore` and `accept` also take `--resume PATH`, with exactly one selected case; the harness must state the same `workload` (an argument of `attach` in Python, `HarnessOptions.Workload` in C#) as the saved search ([explore](explore.md)). Perturb compares that workload but cannot verify it, so `accept --resume` trusts your statement that the saved arms ran this agent; a finished search with the same workload, prompt and manifest becomes the baseline without running the agent again. `gate` refuses `--resume` (exit 2): it must judge arms of the current agent, and a saved search cannot prove that its arms are. Every command takes `--variant`, one of the program's variants, the first by default. The grammar and the exit codes are the command line's ([CI](ci.md#exit-codes-and-ci)): 0 passed, 1 a violation or a new finding, 2 invalid input, 3 incomplete. Every ten candidates the host prints a line such as `perturb-host: refund: 10 candidates` on standard error, with `, 4.2 minutes left` under `--minutes`; the first Ctrl+C stops the search at the next operation and keeps it, the second cancels it.
+`explore`, `accept` and `gate` take `--case`, `--depth`, `--budget`, `--parallel N` (1 to 64), `--minutes M` (1 to 1,440), `--stop-file PATH` and `--manifest KEY=VALUE`; `explore` and `accept` also take `--resume PATH`, with exactly one selected case; the harness must state the same `workload` (an argument of `attach` in Python, `HarnessOptions.Workload` in C#, an option of `attach` in TypeScript) as the saved search ([explore](explore.md)). Perturb compares that workload but cannot verify it, so `accept --resume` trusts your statement that the saved arms ran this agent; a finished search with the same workload, prompt and manifest becomes the baseline without running the agent again. `gate` refuses `--resume` (exit 2): it must judge arms of the current agent, and a saved search cannot prove that its arms are. Every command takes `--variant`, one of the program's variants, the first by default. The grammar and the exit codes are the command line's ([CI](ci.md#exit-codes-and-ci)): 0 passed, 1 a violation or a new finding, 2 invalid input, 3 incomplete. Every ten candidates the host prints a line such as `perturb-host: refund: 10 candidates` on standard error, with `, 4.2 minutes left` under `--minutes`; the first Ctrl+C stops the search at the next operation and keeps it, the second cancels it.
 
 `perturb init --agent NAME` writes a toy refund agent with one invariant and one goal, and its host, into the current folder, with the variants `main` and `broken`: the main agent checks a refund's status before it tries again, and the broken one retries blindly, so a lost reply refunds twice. Python writes `toy_agent.py` and `perturb_host.py` for `plain`, `agent-framework`, `openai-agents` or `langgraph`; C# writes `PerturbHost.csproj`, `Program.cs` and `ToyAgent.cs` for `plain` or `extensions-ai`, pinned to the SDK's version. Neither overwrites a file, and C# refuses a folder that holds any `.cs` or `.csproj`, which its project would compile. `python perturb_host.py accept --baseline perturb-baseline` (`dotnet run -- accept ...`) then writes the baseline, and `gate --baseline perturb-baseline --variant broken` exits 1 after printing:
 
@@ -150,7 +182,7 @@ perturb-gate/changes
 
 The agents on a framework call their model through the model seam, so the search also asks for the refund twice in one model answer (`repeated_call`), and the framework runs both calls before the model can check anything. Their main variant's refund is idempotent, as a payment service's is under an idempotency key, and the broken one's gate prints a second new finding first: `new finding-1: repeated_call on model #2 by refunds`, then `new finding-2: response_loss on issue_refund #1 by refunds`.
 
-The TypeScript host comes with the TypeScript harness ([#89](https://github.com/yoichiozaki/perturb/issues/89)).
+The TypeScript command line does not write a toy agent yet; start from [`typescript/examples/attach-agent.ts`](../../typescript/examples/attach-agent.ts).
 
 ## Retry filters
 

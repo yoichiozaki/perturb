@@ -2480,10 +2480,9 @@ Measured on the workstation, by running the host and the Python reference hosts 
 
 The first exploration of `safety.json` was incomplete. `cut` on each model call ended its treatment as Infrastructure Error (`TypeError`), on both APIs and in both variants. The Node.js SDK reads a whole body after its retry loop, so a cut body reaches the agent as `fetch`'s `TypeError` (`fetch.test.ts` pins that). The host caught only `OpenAI.APIError` and `AgentsError`. It now also catches `TypeError`, as a Node.js application must for a lost connection. The four explorations then tried the same 47 faults as the reference and gave only `passed` and `violation`. The fixed host had no finding. The broken host found what the Python OpenAI Agents host finds on each API, plus `cut` on model #3: the failure comes after the refund, and the broken host runs the agent again. `unsafe()` adds that finding for the TypeScript host. It is the first finding that depends on the language of one vendor's SDK.
 
-Remaining for #89:
+Remaining for #89 after this slice, besides the harness and the reference application, which [slices 4 and 5](#the-typescript-harness-and-reference-application-a-89-slices-4-and-5) add:
 - constructed OpenAI Agents tools;
 - detection of calls made outside the adapter;
-- the harness API and the TypeScript reference application;
 - a live run of the host, and hosts on other JavaScript frameworks.
 
 ### A TypeScript recorded model (#89)
@@ -2504,6 +2503,48 @@ Fifteen TypeScript mutation controls were caught by hand, each failing one to th
 - the recorded model's arm, abort, unknown route, unread body, 503, synthetic arguments, empty-turn rule and call numbering.
 
 Four existing `scripted.ts` controls were reworded for the shared builders.
+
+### The TypeScript harness and reference application A (#89, slices 4 and 5)
+
+Decision ([ADR 0087](adr/0087-typescript-attach-harness.md)): `perturb-agents` exports `attach`, a port of Python's `perturb.harness` and C#'s `Harness`: rules, call budgets, cases, capability reports, `run`, `explore`, `reproduce`, and the same summaries and files. `wireModel` (`/fetch`) and `wireTools` (`/tools`) wire an agent on `faultFetch` and `instrumentTools`, and `runHost` in the new subpath `/host` is its command line. The grammar of the two command lines moved from `cli.ts` into `arguments.ts`. [`reference/support/typescript`](../reference/support/typescript) is the third copy of reference application A, a tool loop on the official OpenAI SDK that does not import Perturb.
+
+The port includes what main gained while it was written: a `workload` that lets a saved search be resumed, parallel arms, and the refusal of a search whose factories share an object between arms ([ADR 0074](adr/0074-parallel-and-resumed-searches.md)), and the refusal of a handler that returns an unconsumed generator ([ADR 0076](adr/0076-synchronous-python-agents.md)).
+
+The choices that the other two languages do not make:
+- **Unwired tools.** Agent Framework's middleware and the .NET chat client see every tool call, so they can stop one that nobody registered. JavaScript has no such place: a framework calls the function it was given. `wireModel` therefore reads each model request, and one that offers an unregistered function, custom tool or function in a namespace ends the arm as Infrastructure Error before it is sent. `wiring.offer([{ name }])` states a tool that needs no fault.
+- **Application A uses no agent framework.** The OpenAI Agents SDK refuses a garbled call before any tool code runs, where Agent Framework in Python and C# records a failed call of the tool, so its records could not equal theirs.
+- **Discovery sends no request**, and refuses a definition that no arm could wire.
+- **Any object can be an environment**, because JavaScript gives every object an identity. `null`, `undefined` and primitives are refused.
+
+Measured on the workstation:
+- The Node.js application prints `reference/support/expected/*.txt` byte for byte for the three policies and the follow-up run. Its 14 tests include the acceptance test of ADR 0074 on the naive and enforced policies: a search with eight arms at once, and one resumed from a cut of 20 candidates, write the bytes of the serial one. The three explorations took 18 seconds in one process, against 74 in Python and 11 in C#.
+- The three languages write the same 35 files for the three searches (178, 197 and 197 candidates; 22, 4 and 0 findings), apart from the manifest and the `gather` flag of ten of Python's calls per search. `adapters.py` now requires it. One changed check id in a JUnit file or a record fails the comparison.
+- The three command lines verify the nine searches and agree on 12 changes of policy. With the third writer, that part of the `adapter-tests` job takes 137 seconds.
+- The harness suite has 128 tests and the host suite 50. The 32 shared cases of `host.json` pass in the three suites, and one now holds the whole capability report.
+- Fifteen commands of the Python and the TypeScript host on the same shop (every command, both variants, a cut, a parallel search and three refusals) gave the same exit codes, the same 210 lines and the same 54 files, apart from the manifest.
+
+What the port found:
+- No shared rule id reached the limit of 48 characters, so a mutant that allowed 49 survived. `rule-ids.json` has two more cases, at 48 and at 49, which the three suites pass.
+- No suite asserted the `agent_error` note of a handler that fails with `answers` off. The TypeScript one does now.
+- The README of application A still gave the findings from before the model's new faults (17 and 3, now 22 and 4).
+- `api.json` took a name from whichever module declared it. The package now has two classes named `Search`, one of them internal, so the snapshot takes each name from the module that the index exports it from, and `fitness.py` refuses a root export that names no module.
+
+Mutation controls, each run by hand on the rebased code and caught by the suite of its module:
+- 97 in the harness, 19 in the wiring, 30 in the host and 8 in the grammar (`HARNESS_TYPESCRIPT`). They cover the rules that the Python and C# controls hold and what only this runtime does. The first of the wiring lets an unwired tool run, and six tests fail;
+- seven in reference application A (`REFERENCE_TYPESCRIPT`), the same as in the other two languages;
+- 18 older controls of the grammar, which moved with it, and one of `tools.ts` that was reworded.
+
+Some survived at first, and each showed a gap in the tests or dead code:
+- the limit of a rule's id, the note of a failed handler, the verdict of a violation beside an unfinished case, the count of failed treatments and the stop of a parallel search after a shared object had no test;
+- the test that an instrumented function keeps its name asserted inside the scenario, where the engine turns a failed assertion into the arm's outcome, and nobody read that outcome;
+- a flag in the key that groups findings could not matter (R-OUT-6), and was removed.
+
+Remaining for #89:
+- `perturb init --agent` for TypeScript;
+- constructed OpenAI Agents tools;
+- a raw function under the name of a registered tool, which `wireModel` cannot tell from the wired one (`assertWiredTools` checks a map);
+- running the parallel tool calls of one answer as a gather, so that a search can reorder them with `defer`;
+- a live run of the Node.js host, and hosts on other JavaScript frameworks.
 
 ## Resume here
 

@@ -705,3 +705,44 @@ python conformance\fitness.py
 ```
 
 **Next acceptance test.** The harness API in TypeScript: `attach` an existing agent and run a definition against it, with the records of the Python harness for the same definition.
+
+## Slice 10: the attach harness, its host and reference application A (#89, slices 4 and 5)
+
+**Decision** ([ADR 0087](../adr/0087-typescript-attach-harness.md)).
+- `perturb-agents` exports `attach`, a port of Python's `perturb.harness` checked against C#'s `Harness`, with parallel and resumed searches ([ADR 0074](../adr/0074-parallel-and-resumed-searches.md)). `wireModel` and `wireTools` are in the `fetch` and `tools` subpaths, and `runHost` is in the new subpath `host`.
+- JavaScript shows no call of a function that the host forgot to wire, so `wireModel` refuses the model request that offers an unregistered tool, before it is sent.
+- The third copy of reference application A is a tool loop on the official OpenAI SDK, because the OpenAI Agents SDK refuses a garbled call before tool code runs and its records could not equal the other two.
+
+**Real SDK paths and fixtures that ran.** `openai` 7.80.0, Chat Completions, through `wireModel` and the scripted model, in reference application A. `wireTools` also ran on a tool built by `@openai/agents` 0.25.0, which it refuses. The shared fixtures are `host.json`, `rule-ids.json` and `reference/support/expected`. The Python and C# copies ran beside it on Agent Framework. No live model ran, and no Node.js agent framework was attached.
+
+**Measured.** On the i7-12700K workstation, Node.js 22.23.2:
+- The three languages write the same 35 files for the three searches of application A, apart from the manifest and Python's `gather` flag, and the three command lines verify and compare them alike.
+- Fifteen commands of the Python and the TypeScript host gave the same exit codes, 210 lines and 54 files, apart from the manifest.
+- The harness suite has 128 tests, the host suite 50 and the application 14.
+
+**Findings.**
+- Mutation controls that survived at first showed five rules without a test, one assertion that could not fail because it ran inside an arm, and one flag that could not matter. The [status](../development-status.md#the-typescript-harness-and-reference-application-a-89-slices-4-and-5) lists them.
+- The shared rule ids had no case at their limit of 48 characters. They have two now.
+
+**Negative controls.**
+- `change_plan` left unwired in application A: the control arm ends as Infrastructure Error before the first tool call, and no plan changes.
+- `wireModel` with its refusal disabled fails six tests of `fetch.test.js`.
+- One changed check id in a JUnit file or a record of application A fails `alike` in `conformance/adapters.py`.
+- `conformance/fitness.py` refuses the harness importing an adapter or the host, the host importing an adapter, and the package root importing the host.
+
+**Open risks.**
+- A raw function under the name of a registered tool is not detected, nor is an agent that reaches its model by another way than `fetch`.
+- The TypeScript mutation jobs run 161 more controls. The new ones build the package and run one suite, but the job time needs watching.
+
+**Commands.**
+
+```powershell
+npm run --prefix typescript build
+node --test typescript\dist\test\harness.test.js
+node --test typescript\dist\test\host.test.js
+npm ci --prefix reference\support\typescript --ignore-scripts
+node --test reference\support\typescript\test\support.test.ts
+python conformance\fitness.py
+```
+
+**Next acceptance test.** A live run of the Node.js host on a recorded deployment, with its table row beside the Python and .NET hosts.

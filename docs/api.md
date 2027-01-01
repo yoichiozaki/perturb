@@ -16,10 +16,10 @@ Perturb rejects a fault that the operation cannot express before any trial runs.
 
 ## Tasks
 
-- [Attach an existing agent](guide/attach.md): let the harness write the scenario from your production factory, then explore and reproduce findings, from code or from a command line of your own.
+- [Attach an existing agent](guide/attach.md): let the harness write the scenario from your production factory, then explore and reproduce findings, from code or from a command line of your own, in Python, C# and TypeScript ([the TypeScript names](#the-typescript-harness)).
 - [Run and write scenarios](guide/scenarios.md): run an experiment and write a scenario in Python, C# and TypeScript; concurrent calls, deadlines and provenance.
 - [Tool adapters](guide/tools.md): put an agent's tools under the experiment with Agent Framework, Microsoft.Extensions.AI and plain functions.
-- TypeScript's `perturb-agents/tools` exports `instrumentTools` and `InstrumentedTools` for definitions with `execute` and the tested LangChain `_call` path. `assertWiredTools` refuses unwired definitions in a host-supplied map; callers must use its returned snapshot. Async generators and async iterable results are refused. Constructed OpenAI Agents SDK tools are refused until their execution can be observed faithfully.
+- TypeScript's `perturb-agents/tools` exports `wireTools` for a harness, and `instrumentTools` and `InstrumentedTools` for a scenario, for definitions with `execute` and the tested LangChain `_call` path. `assertWiredTools` refuses unwired definitions in a host-supplied map; callers must use its returned snapshot. Async generators and async iterable results are refused. Constructed OpenAI Agents SDK tools are refused until their execution can be observed faithfully.
 - TypeScript's `perturb-agents/scripted` exports `ScriptedModel`, whose `fetch` answers Chat Completions and Responses requests offline from a script, as the Python and C# `ScriptedModel` do ([ADR 0084](adr/0084-typescript-scripted-model.md)).
 - [Model HTTP faults](guide/model-http.md): inject the model provider's own failures into its HTTP traffic.
 - [MCP tools](guide/mcp.md): operations from an MCP server's tools, and faults on its Streamable HTTP traffic.
@@ -35,6 +35,25 @@ Perturb rejects a fault that the operation cannot express before any trial runs.
 Exploration accepts a worker count and a verified resume file as run settings.
 See [parallel and resumed searches](guide/explore.md) for the limits, identity
 requirement and command-line examples.
+
+### The TypeScript harness
+
+The TypeScript harness has the members of the Python and C# ones under camel-case names ([guide](guide/attach.md), [ADR 0087](adr/0087-typescript-attach-harness.md)):
+
+| Export | From | What it is |
+|---|---|---|
+| `attach(agent, options)` | `perturb-agents` | The harness of an agent factory. `options` needs `environment` and `send(agent, prompt, signal)`, and takes `name`, `framework`, `reads`, `commits`, `stale`, `calls`, `instrument`, `trials`, `seed`, `maxCalls`, `deadlineMs`, `answers`, `manifest` and `workload`. |
+| `harness.invariant(text, measure, options)`, `harness.goal(text, measure, options)` | `perturb-agents` | State a rule. `options` is `atMost`, `atLeast` and `id`; without a bound, `measure` returns true, false or null. |
+| `harness.limit(operation, { atMost })`, `harness.case(name, prompt)` | `perturb-agents` | State a call budget, or a business case to explore. |
+| `harness.capabilities({ signal })` | `perturb-agents` | `Capabilities`: `tools`, `seams`, `faults`, `gaps` and, as a string, the report. |
+| `harness.run(prompt, { faults, trials, variant, signal })` | `perturb-agents` | `HarnessResult`: `run`, `verdict`, `passed`, `violations`, `summary()`, `assertPassed()` and `write(directory)`. |
+| `harness.explore(prompt, { budget, depth, parallel, resume, trials, variant, cases, stop, minutes, manifest, progress, signal })` | `perturb-agents` | `Search`: `exploration`, `cases`, `findings`, `groups`, `control`, `complete`, `verdict`, `passed`, `summary()`, `assertPassed()` and `write(directory)`. Without a prompt it explores the cases. `parallel` and `resume` are those of a [parallel or resumed search](guide/explore.md); a resume needs the harness's `workload`. |
+| `harness.reproduce(definition, prompt, { variant, historical, signal })` | `perturb-agents` | `HarnessResult` of a finding's file or `Experiment`. |
+| `wireModel(wiring, fetch, { operation, retryAfter })` | `perturb-agents/fetch` | The `fetch` of the model's SDK, with the model's faults. It refuses a request that offers an unregistered tool. |
+| `wireTools(wiring, definitions, { agent })` | `perturb-agents/tools` | The tool definitions, offered to the harness and instrumented in every arm. |
+| `runHost(factory, { variants, args, stdout, stderr })` | `perturb-agents/host` | The command line of your own harness; resolves to the exit code. |
+
+A `Wiring` has `discovering`, `faulted(operation)`, `session`, `agent`, `environment`, `offer(tools)`, `seam(operation, interventions)`, `gather()`, `probes()` and `fixtures()`, for an adapter of your own. A `HarnessError` says that the harness was used in a way that cannot give evidence, such as an agent reused across arms, a tool left unwired or a measure that returned the wrong type; the arm ends as Infrastructure Error.
 
 ### Moved findings (unreleased)
 

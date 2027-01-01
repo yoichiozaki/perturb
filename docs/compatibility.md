@@ -32,9 +32,11 @@ tools and clients.
 
 Each runtime states the same release: the version of the newest released heading of [`CHANGELOG.md`](../CHANGELOG.md), with `-preview` in the TypeScript package until it is supported. Completing a milestone raises the SDK constants and package files of all three together with a new heading, and `conformance/fitness.py` fails when one differs ([ADR 0049](adr/0049-release-hygiene.md)). `perturb.version` in a record's manifest is that version.
 
-The unreleased TypeScript `perturb-agents/tools` subpath adds tool definition instrumentation without changing record or definition formats. Async generator definitions and async iterable results are refused; synchronous definitions are wrapped with an accurately mapped promise return type. Constructed OpenAI Agents SDK tools and automatic discovery are not yet supported; instrument OpenAI tool options before construction. Unsupported definitions are refused ([ADR 0077](adr/0077-typescript-tools.md)).
+The unreleased TypeScript `perturb-agents/tools` subpath adds tool definition instrumentation without changing record or definition formats. Async generator definitions and async iterable results are refused; synchronous definitions are wrapped with an accurately mapped promise return type. Constructed OpenAI Agents SDK tools are not yet supported; instrument OpenAI tool options before construction. Unsupported definitions are refused ([ADR 0077](adr/0077-typescript-tools.md)).
 
 The unreleased TypeScript `perturb-agents/scripted` subpath adds `ScriptedModel`, an offline model for the OpenAI SDKs. It changes no record or definition format, and the Python and C# models keep their behaviour, which the shared vectors in [`conformance/scripted-model.json`](../conformance/scripted-model.json) now pin ([ADR 0084](adr/0084-typescript-scripted-model.md)).
+
+The unreleased TypeScript attach harness (`attach` from `perturb-agents`, `wireModel` from `/fetch`, `wireTools` from `/tools` and `runHost` from `/host`) only adds names. It writes the definitions, records and summaries of the Python and C# harnesses, so a finding that one language wrote reproduces under the same harness in another ([ADR 0087](adr/0087-typescript-attach-harness.md)). `instrumentTools` now gives an instrumented function the name of the original, which a framework may read.
 
 ## Contract versions
 

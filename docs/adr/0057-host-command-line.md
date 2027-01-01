@@ -95,9 +95,10 @@ writes a toy agent with its host to start from
   compatible and changes its binary signature, as `manifest` and `alone` did.
   C# `Harness.MaxMinutes` (Python `perturb.harness.MAX_MINUTES`) states the
   longest time budget.
-- The TypeScript host and `init --agent` come with the TypeScript attach
-  harness ([#89](https://github.com/yoichiozaki/perturb/issues/89));
-  `explore`'s `progress` option is there already.
+- The TypeScript host came with the TypeScript attach harness
+  ([ADR 0087](0087-typescript-attach-harness.md)). `init --agent` does not
+  write a TypeScript agent yet
+  ([#89](https://github.com/yoichiozaki/perturb/issues/89)).
 - The reference hosts in `integrations/agents` keep their own command lines.
   They run the shared experiment files on many frameworks and compare the
   records across hosts, with options such as `--sessions` that no harness
