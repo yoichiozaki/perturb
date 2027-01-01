@@ -67,9 +67,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     # A macOS job runs a group of qualify.py's jobs on runners GitHub reports as short of capacity: its
     # groups took 20 to 36 minutes when they passed and were cancelled at 45, and later, with more mutation
-    # controls, two groups ran out of 90 and later four of 135; qualify.py's GROUPS estimates about 150 minutes,
-    # so macOS gets 180.
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 180 || 45 }}
+    # controls, two groups ran out of 90 and later four of 135; five groups then took 143 to 170 minutes (push run
+    # 53184180925), so macOS gets 240.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 240 || 45 }}
     env:
       # Lines reach the log when they are printed, so its timestamps show where a job spends its time.
       # qualify.py sets each job's scratch trees for the mutation gates (PERTURB_JOBS).

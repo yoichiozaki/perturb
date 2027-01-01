@@ -128,12 +128,14 @@ JOBS = {
 # another. An account runs at most five macOS jobs at once, shared with its other
 # repositories, and GitHub cancels a job that no macOS runner took within 15 to 35
 # minutes: of eleven macOS jobs of 4 to 9.5 minutes each, most waited and some never
-# ran. A group has 180 minutes. In push run 53042335360 four groups took 91 to 102
+# ran. A group has 240 minutes. In push run 53042335360 four groups took 91 to 102
 # minutes; in push run 53146645270 all four ran out of 135, after C# shards of 40 to
 # 48 minutes each of six, TypeScript shards of 48 each of four, Python shards of 37 to
 # 39 each of four, compare 14 and the host shards 13 together, about 700 minutes in
 # all. By those times, with ten C# shards of about 29 minutes, eight TypeScript shards
-# of 26 and eight Python shards of 21, each group takes about 150 minutes. The group
+# of 26 and eight Python shards of 21, each group takes about 150 minutes; in push run
+# 53184180925 they took 143 to 170, and the group with checks reached adapter-tests
+# after 121. The group
 # with every host shard gathers their records itself, so macOS needs no hosts job. A
 # group runs each setup gate once and its jobs in the order given, except that checks
 # comes last and its group's name ends with it: the group uploads the packages that

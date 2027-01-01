@@ -2572,14 +2572,14 @@ In push run 53042335360 of `8b25f2c`, the last that passed, the Windows shards t
 
 Decision: the controls run in more jobs, and none is dropped or weakened.
 - **Shards.** The C# controls run in ten jobs, the TypeScript ones in eight and the Python ones in eight.
-- **macOS.** It runs five groups of 180 minutes: `adapter-hosts-tests-dotnet-9-10-python-7-8-checks`, `mutations-dotnet-K-K+1-typescript-K-K+1-python-K-K+1` for K of 1, 3 and 5, and `adapter-mutations-dotnet-7-8-typescript-7-8-compare`. By the times above, each takes about 150 minutes. Five groups take every macOS runner the account has, and a sixth would wait for one.
+- **macOS.** It runs five groups of 240 minutes (180 at first, below): `adapter-hosts-tests-dotnet-9-10-python-7-8-checks`, `mutations-dotnet-K-K+1-typescript-K-K+1-python-K-K+1` for K of 1, 3 and 5, and `adapter-mutations-dotnet-7-8-typescript-7-8-compare`. By the times above, each takes about 150 minutes. Five groups take every macOS runner the account has, and a sixth would wait for one.
 - **The grouped searches.** They are split by framework into `grouped.test.ts`, `grouped-ai-sdk.test.ts` and `grouped-langgraph.test.ts`, which share `test/grouped.ts` and take 4 to 5 s each: the same 14 tests.
 
 `scripts/workflows.py` passes with the 32 jobs and 5 groups, and the saved receipt that checks an old full run against today's plan names the renamed group and the last Python shard.
 
 Open risk: every shard builds and checks a scratch tree for each group of controls, so more shards add that cost again. The C# filter grows with every vector the reference rules gain. Running fewer of its tests for a mutant would cut that cost, but that needs a way to pick the tests that still keeps the check that every mutant runs as many tests as the baseline.
 
-Next test: a push run in which every shard ends inside 45 minutes and every macOS group inside 180.
+Next test: a push run in which every shard ends inside 45 minutes and every macOS group inside its limit.
 
 Found by CI: in push run [53176843220](https://github.com/yoichiozaki/perturb/actions/runs/53176843220) of `bf3142a`, Windows `mutations-typescript-4` stopped at a surviving control: `if (false)` in place of the rule that a `redeliver` fault needs `perturb.dev/v3`. The freeze had made the `v1` and `v1alpha1` cases of `invalid` in [`redeliver.json`](../conformance/redeliver.json) and [`late.json`](../conformance/late.json) set `sampling` to null. Their suites merged the changes into the base as they were. So each parser refused the null (`Expected non-null fields`), and the rule under test never ran. The other vector files say that a null value removes the field, and their suites do so. Both files now say so too, and their suites in Python, C# and TypeScript remove the field. With the old Python suites, both Python controls of the rules for `late` and `redeliver` survived, 108 tests passing; with the new ones each fails one test. Each TypeScript control fails `late.json` or `redeliver.json` after a clean build. Each C# control gives exit 1 with one Failed outcome of the 107 tests of `LateTests` and `RedeliverTests`. The vectors' other null changes, in `budgets`, `goals`, `outage`, `profiles`, `reconciled`, `sampling` and `unchanged`, already went through suites that remove the field.
 
@@ -2592,6 +2592,8 @@ In push run [53184180925](https://github.com/yoichiozaki/perturb/actions/runs/53
 - **The order.** `checks` and `compare` passed within the first half hour.
 - **macOS.** Only one group found a runner at the start; the other four waited 75 minutes. The group with `checks` ran the host shards in 15 minutes, two C# shards in 61 and two Python shards in 43, as estimated.
 - **`adapter-tests` on macOS.** It then failed `test_live_campaign_runs_only_declared_cells_offline`, which came with #111 after the last macOS run that reached the adapter tests. `live.py` builds the C# agent in a git worktree under a temporary folder. macOS reaches that folder through a link, so `dotnet` named the core's sources under `/private/var` and the agent project under `/var`, and the agent could not see any type of the core (`CS0234: The type or namespace name 'Adapters' does not exist in the namespace 'Perturb'`). `live.py` now resolves the folder, as `conformance/mutations.py` does for its scratch trees.
+
+The other four macOS groups passed in 143, 149, 157 and 170 minutes, the last with 10 of its 180 to spare, so a macOS group now has 240 minutes, and GitHub allows 360. Push runs on `main` run one at a time (`concurrency` without `cancel-in-progress`), so the run of `a7add96` waited for this one.
 
 Open risk: a Windows TypeScript shard has 6 minutes left of its 45.
 
