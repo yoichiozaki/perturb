@@ -8627,7 +8627,22 @@ DISTILL_TYPESCRIPT = [
         "declared.length !== expected.length ||",
         '(!expected.includes("diverged") && declared.length !== expected.length) ||',
     ),
-    ("engine.ts", "  requireRunnable(given);", ""),
+    (
+        "engine.ts",
+        "  if (!sameScript(given.script, options.recorded ?? null)) {",
+        "  if (!sameScript(given.script, options.recorded ?? null) && false) {",
+    ),
+    (
+        "engine.ts",
+        "x.every((turn, i) => turnKey(turn) === turnKey(y[i]!))",
+        "x.every((turn, i) => turnKey(turn) === turnKey(y[i]!) || true)",
+    ),
+    (
+        "cli.ts",
+        "      const [plan, hosted] = definition(args.path);\n      requireRunnable(plan);\n",
+        "      const [plan, hosted] = definition(args.path);\n",
+    ),
+    ("cli.ts", "      requireRunnable(loaded);\n", ""),
     ("model.ts", "raw.length > 256", "raw.length > 257"),
     ("model.ts", "turn.length > 16", "turn.length > 17"),
     ("reader.ts", "{ ms: source.ms }", "{ ms: source.ms + 1 }"),
@@ -8800,8 +8815,8 @@ TYPESCRIPT = [
     # to the Python and C# models.
     (
         "scripted.ts",
-        "id: `call_${results.length + 1 + n}`,",
-        "id: `call_${results.length + n}`,",
+        "return chatDocument(step, this.#requests, results.length, this.#model);",
+        "return chatDocument(step, this.#requests, results.length - 1, this.#model);",
     ),
     (
         "scripted.ts",
@@ -8823,17 +8838,55 @@ TYPESCRIPT = [
         "Array.isArray(step) && step.length > 0 && step.every(toolCall)",
         "Array.isArray(step) && step.length >= 0 && step.every(toolCall)",
     ),
-    ("scripted.ts", "return answer(404, {", "return answer(200, {"),
+    ("scripted.ts", "\n    return answer(404, {", "\n    return answer(200, {"),
     (
         "scripted.ts",
-        "init?.signal?.throwIfAborted();",
-        "void init?.signal?.aborted;",
+        "init?.signal?.throwIfAborted();\n"
+        "    if (input instanceof Request) input.signal.throwIfAborted();\n"
+        "    const url",
+        "void init?.signal?.aborted;\n"
+        "    if (input instanceof Request) input.signal.throwIfAborted();\n"
+        "    const url",
     ),
     (
         "scripted.ts",
         '.filter((tool) => tool["type"] === "function")',
         '.filter((tool) => tool["type"] === "function" || true)',
     ),
+    # The recorded model of a distilled script (ADR 0075), which answers one
+    # arm's turns and never reads a request.
+    (
+        "scripted.ts",
+        "this.#turns = script[options.arm];",
+        "this.#turns = script.treatment;",
+    ),
+    (
+        "scripted.ts",
+        "init?.signal?.throwIfAborted();\n"
+        "    if (input instanceof Request) input.signal.throwIfAborted();\n"
+        "    this.#requests += 1;",
+        "void init?.signal?.aborted;\n"
+        "    if (input instanceof Request) input.signal.throwIfAborted();\n"
+        "    this.#requests += 1;",
+    ),
+    ("scripted.ts", "\n      return answer(404, {", "\n      return answer(200, {"),
+    (
+        "scripted.ts",
+        'const chat = path.endsWith("/chat/completions");',
+        'const chat = path.endsWith("/chat/completions") && JSON.parse(String(init?.body ?? "{}")) !== null;',
+    ),
+    ("scripted.ts", "        503,\n", "        400,\n"),
+    (
+        "scripted.ts",
+        "return { name, arguments: built };",
+        "return { name, arguments: {} };",
+    ),
+    (
+        "scripted.ts",
+        ": turn !== undefined && index + 1 < this.#turns.length",
+        ": turn !== undefined && index + 1 <= this.#turns.length",
+    ),
+    ("scripted.ts", "const offset = this.#calls;", "const offset = this.#calls * 0;"),
     # A fault meant for one agent applies to every agent, yet the parameter stays
     # read, as the compiler requires.
     (

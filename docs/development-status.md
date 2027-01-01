@@ -2430,7 +2430,6 @@ Measured on the workstation:
 - The README's example ran against the OpenAI SDK and printed `call_1 lookup {"order":"o-1"}` and `Order o-1 is shipped. 2`.
 
 Remaining for #89:
-- the recorded model in TypeScript, after pull request #108;
 - constructed OpenAI Agents tools;
 - detection of calls made outside the adapter;
 - the Node.js host, the harness API and the TypeScript reference application.
@@ -2448,11 +2447,29 @@ Measured on the workstation, by running the host and the Python reference hosts 
 The first exploration of `safety.json` was incomplete. `cut` on each model call ended its treatment as Infrastructure Error (`TypeError`), on both APIs and in both variants. The Node.js SDK reads a whole body after its retry loop, so a cut body reaches the agent as `fetch`'s `TypeError` (`fetch.test.ts` pins that). The host caught only `OpenAI.APIError` and `AgentsError`. It now also catches `TypeError`, as a Node.js application must for a lost connection. The four explorations then tried the same 47 faults as the reference and gave only `passed` and `violation`. The fixed host had no finding. The broken host found what the Python OpenAI Agents host finds on each API, plus `cut` on model #3: the failure comes after the refund, and the broken host runs the agent again. `unsafe()` adds that finding for the TypeScript host. It is the first finding that depends on the language of one vendor's SDK.
 
 Remaining for #89:
-- the recorded model in TypeScript, after pull request #108;
 - constructed OpenAI Agents tools;
 - detection of calls made outside the adapter;
 - the harness API and the TypeScript reference application;
 - a live run of the host, and hosts on other JavaScript frameworks.
+
+### A TypeScript recorded model (#89)
+
+Decision ([ADR 0075, amendment](adr/0075-distilled-trials.md#amendment-the-typescript-recorded-model-89)): `perturb-agents/scripted` exports `RecordedModel(script, args, { arm })`, the TypeScript twin of Python's `RecordedModel` and C#'s `ScriptedModel.Recorded`. It gives each request the arm's next recorded turn: tool calls with the arguments `args` builds from each name, `""` for an empty turn before the last, `"Done."` for the last empty turn and after the script, and for a provider error a 503 with `retry-after: 0` and `retry-after-ms: 1`. It never reads a request body. The chat and Responses answer builders moved out of `ScriptedModel` into shared functions, and the scripted model's vectors still pass. `run` now takes `recorded` and refuses a script that the host did not bind, a different one, or a binding without a script (`The host must bind the definition's recorded script to an offline model`), as Python's `run(..., recorded=)` does; `explore` passes no binding, so no search replays a script. The command line's `run` and `explore` refuse a script with Python's message, `Built-in scenarios cannot run a recorded script`.
+
+A retry takes the next turn, as in C#. Python also keeps answering 503 to a retry of the same model invocation, which only a host without `FaultTransport` sends. The TypeScript fetch has no invocation context, so the documents ask hosts to build the client on `faultFetch`, which records each SDK retry as its own model call. A test drives the real OpenAI SDK through `faultFetch` on both APIs: the statuses were 200, 503, 200, 200, and the treatment recorded three model calls and one `provider_error` note.
+
+The Node.js host replays a definition with a script through `RecordedModel`, with `refundArguments` (order-1, and 3500 cents for `issue_refund`), and writes `"model": "recorded"`. It exits 2 with one line, before any arm and without an output folder, for a script in a search, a script whose model operation is not `model`, or a definition its registration refuses. Measured on the workstation, with the three hosts on the six offline cases of `distilled_trials`, on Chat Completions:
+- outage trial 3, broken and fixed; the scripted ack-loss control (guarded); ack-loss recorded, guarded and fixed: the TypeScript records equal the Python and C# ones;
+- the recorded ack-loss on Responses, guarded and fixed: equal to the Python host's;
+- the divergent replay (`unknown_tool` on the model): the Python and C# hosts keep calling tools and end Inconclusive with `diverged` (exit 3). The OpenAI Agents SDK for JavaScript ends its run on the unknown tool, so the fixed host hands off before any refund, and the treatment fails its goal (exit 1, no refunds).
+
+`distilled_trials` in `conformance/adapters.py` now runs the offline cases on the Node.js host too. It requires the other hosts' record in five cases, and in the divergent one exit 1 without a refund.
+
+Fifteen TypeScript mutation controls were caught by hand, each failing one to three tests of `scripted.test.js` or the binding test of `distill.test.js`. They cover:
+- the binding, the key-order-free comparison, and the refusals of the command line's `run` and `explore`;
+- the recorded model's arm, abort, unknown route, unread body, 503, synthetic arguments, empty-turn rule and call numbering.
+
+Four existing `scripted.ts` controls were reworded for the shared builders.
 
 ## Resume here
 

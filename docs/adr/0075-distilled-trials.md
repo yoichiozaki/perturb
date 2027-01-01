@@ -79,3 +79,31 @@ Definitions and records without a script keep their meaning. A consumer of
 scripted `v3alpha1` definitions and `diverged` records must upgrade its
 reader. The extracted script is evidence of operation order, not a proof of
 the original conversation's contents or of business effects.
+
+## Amendment: the TypeScript recorded model (#89)
+
+The TypeScript engine now runs a script, as the decision above anticipated.
+`RecordedModel` in `perturb-agents/scripted` answers an arm's recorded turns
+with the Python and C# answer shapes and a retryable 503 for a provider
+error, and never reads a request. `run` takes the script as `recorded` and
+refuses a script that the host did not bind, or a different one, as Python
+does. The built-in scenarios of the command line still refuse a script, and
+no search replays one.
+
+- Every request takes the next turn, a retry too, as in C#. Python also
+  repeats a provider error for a retry of the same model invocation, which
+  only a host without the fault seam sends. TypeScript has no such
+  invocation context, so a host builds its client on `faultFetch`, which
+  records each SDK retry as its own model call, as the reference hosts do in
+  all three languages.
+- The Node.js host (`typescript/hosts/refund_openai_agents.ts`, ADR 0085)
+  replays a definition with a script with synthetic arguments and writes
+  `"model": "recorded"`. `conformance/adapters.py` runs the offline cases
+  of `distilled_trials` on it as well. It writes the Python and C# hosts'
+  records for the outage trial and the ack-loss script in both variants, and
+  for the scripted control, on Chat Completions; a workstation run also
+  matched on Responses. For the divergent replay, whose `unknown_tool` names
+  a tool the agent lacks, the OpenAI Agents SDK for JavaScript ends the run
+  where Agent Framework answers the model with an error result. The fixed
+  host then hands off before any refund, and the treatment fails instead of
+  being Inconclusive. It still does not pass.

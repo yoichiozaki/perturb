@@ -191,8 +191,8 @@ test("a decided Inconclusive treatment can include one tool from a multi-member 
   assert.deepEqual(distill(path, 1).script?.treatment[0], { unordered: ["lookup_order"] });
 });
 
-test("TypeScript cannot run or explore a script without the recorded adapter", async () => {
-  const script = { operation: "model", control: [[]], treatment: [{ error: "provider" }] };
+test("a script runs only when the host binds it to its offline model; built-in scenarios refuse it", async () => {
+  const script = { operation: "model", control: [[]], treatment: [{ error: "provider" as const }] };
   const plan = Experiment.parse({ ...base, script });
   let started = false;
   const scenario = () => {
@@ -200,13 +200,27 @@ test("TypeScript cannot run or explore a script without the recorded adapter", a
     return { refunds: 1 };
   };
   const options = { target: base.target, operations };
-  await assert.rejects(run(plan, scenario, options), /recorded script/);
-  await assert.rejects(explore(plan, scenario, options), /recorded script/);
+  const unbound = /bind the definition's recorded script/;
+  await assert.rejects(run(plan, scenario, options), unbound);
+  await assert.rejects(run(plan, scenario, { ...options, recorded: { ...script, control: [["lookup_order"]] } }), unbound);
+  await assert.rejects(run(Experiment.parse(base), scenario, { ...options, recorded: plan.script }), unbound);
+  // A search never replays a script: it runs candidates the recording never made.
+  await assert.rejects(explore(plan, scenario, options), unbound);
   assert.equal(started, false);
+  // The same script, whatever the key order of the object that states it.
+  const bound = await run(plan, scenario, {
+    ...options,
+    recorded: { treatment: [{ error: "provider" as const }], control: [[]], operation: "model" },
+  });
+  assert.equal(started, true);
+  assert.deepEqual(bound.results.map((row) => row.arm), ["control", "treatment"]);
   const path = save("unsupported.json", { ...base, target: "refund", script: { ...script, operation: "lookup" } });
   const dry = perturb("run", path, "--dry-run");
   assert.equal(dry.status, 2);
-  assert.match(dry.stderr, /recorded script/);
+  assert.match(dry.stderr, /Built-in scenarios cannot run a recorded script/);
+  const search = perturb("explore", path, "--out", join(folder, "unsupported-search"));
+  assert.equal(search.status, 2);
+  assert.match(search.stderr, /Built-in scenarios cannot run a recorded script/);
 });
 
 test("distill real errors, exact agent invocations and applied effects, never private text", async () => {

@@ -62,5 +62,6 @@ Chat Completions and Responses requests offline from a script
 - The model does not stream, as in Python and C#. An SDK that asks for a
   stream gets a JSON answer.
 - The recorded model that replays a live trial
-  ([#108](https://github.com/yoichiozaki/perturb/pull/108)) follows in
-  TypeScript once it lands in Python and C#.
+  ([#108](https://github.com/yoichiozaki/perturb/pull/108)) is
+  `RecordedModel` in the same module
+  ([ADR 0075](0075-distilled-trials.md#amendment-the-typescript-recorded-model-89)).

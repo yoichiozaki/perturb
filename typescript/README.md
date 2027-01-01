@@ -734,12 +734,28 @@ design, exact fault sites and tool names, not the conversation or manifest.
 The selected treatment must be Failed or Inconclusive, with a decision, an
 answered model request and every fault exercised.
 
-TypeScript can distill and verify these records, but `run` and `explore`
-refuse a definition with a `script` until the recorded model adapter is
-available. Use a Python or .NET recorded model to run it offline. When a
-subsequent request reveals missing tools or goes beyond the script, `replay`
-requires `diverged`: Inconclusive unless a check failed. Stopping early is
-allowed.
+The built-in scenarios of `run` and `explore` refuse a definition with a
+`script`, and no search replays one. A host replays it offline with
+`RecordedModel` from `perturb-agents/scripted`, one per arm, which answers
+each request with the arm's next recorded turn and builds each tool's
+arguments from its name:
+
+```ts
+const model = new RecordedModel(plan.script!, (tool) => ({ order_id: "order-1" }), {
+  arm: session.treatment ? "treatment" : "control",
+});
+const client = new OpenAI({ fetch: faultFetch(session, model.fetch, { errorNote: "provider_error" }) });
+// ...
+await run(plan, scenario, { target, operations, recorded: plan.script });
+```
+
+`run` refuses a script that the host did not bind with `recorded`, or a
+different one. The model never reads a request, a recorded provider error
+answers a 503 that the SDK retries, and each request, a retry too, takes the
+next turn, so build the client on `faultFetch`, which records each attempt as
+its own model call. When a subsequent request reveals missing tools or goes
+beyond the script, `replay` requires `diverged`: Inconclusive unless a check
+failed. Stopping early is allowed.
 
 ## Semantic cases
 

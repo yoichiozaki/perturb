@@ -22,6 +22,7 @@ import {
   type Outcome,
   type Phase,
   type RecordedScript,
+  type RecordedTurn,
   Registered,
   type CustomPhase,
 } from "./model.js";
@@ -2706,6 +2707,12 @@ export interface RunOptions {
   readonly manifest?: Readonly<Record<string, string>>;
   /** Cancels the run: the current arm stops and run rejects with the signal's reason. */
   readonly signal?: AbortSignal;
+  /**
+   * The recorded script that the host's offline model replays, such as a
+   * RecordedModel from `perturb-agents/scripted`. It must equal the
+   * definition's script, and a definition without one takes none.
+   */
+  readonly recorded?: RecordedScript | null;
 }
 
 /** @internal The perturb.* manifest entries every record carries. */
@@ -2727,11 +2734,22 @@ export async function run(plan: Experiment, scenario: Scenario, options: RunOpti
   return runArms(plan, scenario, options, null);
 }
 
-/** @internal A script must never run against an ordinary model. */
+/** @internal The built-in scenarios answer from their own scripts, never from a recorded one. */
 export function requireRunnable(plan: Experiment): void {
-  if (plan.script !== null) {
-    throw new ValidationError("The TypeScript engine cannot run a recorded script yet; use a Python or .NET recorded model");
-  }
+  if (plan.script !== null) throw new ValidationError("Built-in scenarios cannot run a recorded script");
+}
+
+/** A recorded turn as one comparable text, whatever the key order of the object that states it. */
+function turnKey(turn: RecordedTurn): string {
+  if ("error" in turn) return JSON.stringify(["error", turn.error]);
+  return "unordered" in turn ? JSON.stringify(["unordered", ...turn.unordered]) : JSON.stringify(["tools", ...turn]);
+}
+
+function sameScript(a: RecordedScript | null, b: RecordedScript | null): boolean {
+  if (a === null || b === null) return a === b;
+  const same = (x: readonly RecordedTurn[], y: readonly RecordedTurn[]): boolean =>
+    Array.isArray(x) && Array.isArray(y) && x.length === y.length && x.every((turn, i) => turnKey(turn) === turnKey(y[i]!));
+  return a.operation === b.operation && same(a.control, b.control) && same(a.treatment, b.treatment);
 }
 
 /**
@@ -2746,7 +2764,10 @@ export async function runArms(
   facts: ReadonlyMap<number, Facts>[] | null,
   controls = false,
 ): Promise<Run> {
-  requireRunnable(given);
+  // A script only judges a model that replays it, so the host binds the two.
+  if (!sameScript(given.script, options.recorded ?? null)) {
+    throw new ValidationError("The host must bind the definition's recorded script to an offline model");
+  }
   const ops = toMap(options.operations, "operations");
   const overrides = toMap(options.interventions, "interventions");
   const judges = toMap(options.evaluators, "evaluators");

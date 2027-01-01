@@ -7,7 +7,8 @@
  * final answer. A client of the real SDK built on it, such as
  * `new OpenAI({ fetch: model.fetch })`, runs the SDK's own parsing, retries
  * and error handling, so faults on its HTTP traffic reach the agent as a real
- * model's would. It imports no SDK.
+ * model's would. `RecordedModel.fetch` answers from one arm of a distilled
+ * script instead (ADR 0075). It imports no SDK and no module of the engine.
  */
 
 /** A tool call the scripted model makes. */
@@ -61,6 +62,12 @@ export interface ScriptedModelOptions {
 }
 
 type Json = Record<string, unknown>;
+
+/** A turn of a distilled script, as the engine's `RecordedTurn` states it. */
+type ScriptTurn = readonly string[] | { readonly unordered: readonly string[] } | { readonly error: "provider" };
+
+/** The arms of a distilled script, such as an `Experiment`'s `script`; the model needs no more of it. */
+type ScriptArms = { readonly control: readonly ScriptTurn[]; readonly treatment: readonly ScriptTurn[] };
 
 const isObject = (value: unknown): value is Json =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -189,26 +196,7 @@ export class ScriptedModel {
       messages(body, "tools").map((tool) => (isObject(tool["function"]) ? (str(tool["function"]["name"]) ?? "") : "")),
     );
     const step = this.#step(turn);
-    const message =
-      typeof step === "string"
-        ? { role: "assistant", content: step }
-        : {
-            role: "assistant",
-            content: null,
-            tool_calls: step.map((call, n) => ({
-              id: `call_${results.length + 1 + n}`,
-              type: "function",
-              function: { name: call.name, arguments: JSON.stringify(call.arguments ?? {}) },
-            })),
-          };
-    return {
-      id: `chatcmpl-${this.#requests}`,
-      object: "chat.completion",
-      created: 0,
-      model: this.#model,
-      choices: [{ index: 0, finish_reason: typeof step === "string" ? "stop" : "tool_calls", message }],
-      usage: { prompt_tokens: 50, completion_tokens: 10, total_tokens: 60 },
-    };
+    return chatDocument(step, this.#requests, results.length, this.#model);
   }
 
   #response(body: Json): Json {
@@ -243,49 +231,176 @@ export class ScriptedModel {
     let step = this.#step(turn);
     // A request that forbids tools, such as a framework settling tool results, gets a text answer.
     if (body["tool_choice"] === "none" && typeof step !== "string") step = "";
-    const number = this.#stored.size + 1;
-    const output: Json[] =
-      typeof step === "string"
-        ? [
-            {
-              type: "message",
-              id: `msg_${number}`,
-              role: "assistant",
-              status: "completed",
-              content: [{ type: "output_text", text: step, annotations: [] }],
-            },
-          ]
-        : step.map((call, n) => ({
-            type: "function_call",
-            id: n === 0 ? `fc_${number}` : `fc_${number}_${n + 1}`,
-            call_id: `call_${turn.results.length + 1 + n}`,
-            name: call.name,
-            arguments: JSON.stringify(call.arguments ?? {}),
-            status: "completed",
-          }));
-    const response = `resp_${number}`;
-    this.#stored.set(response, [...items, ...structuredClone(output)]);
-    return {
-      id: response,
-      object: "response",
-      created_at: 0,
-      status: "completed",
-      model: this.#model,
-      output,
-      parallel_tool_calls: output.length > 1,
-      tool_choice: "auto",
-      tools: [],
-      usage: {
-        input_tokens: 50,
-        input_tokens_details: { cached_tokens: 0 },
-        output_tokens: 10,
-        output_tokens_details: { reasoning_tokens: 0 },
-        total_tokens: 60,
-      },
-    };
+    const document = responsesDocument(step, this.#stored.size + 1, turn.results.length, this.#model);
+    this.#stored.set(document["id"] as string, [...items, ...structuredClone(document["output"] as Json[])]);
+    return document;
   }
 }
 
-function answer(status: number, document: Json): Response {
-  return new Response(JSON.stringify(document), { status, headers: { "content-type": "application/json" } });
+/**
+ * Answer a recorded model's requests from one arm of a distilled script
+ * (ADR 0075): each request, of Chat Completions or Responses, gets the arm's
+ * next recorded turn. A turn of tools asks for them in one answer, with the
+ * arguments that `args` builds from each tool's name; an empty turn is an
+ * empty text answer, and the last one, or any request after the last turn,
+ * the answer "Done.", so the engine judges any divergence from the trace. A
+ * recorded provider error answers 503, which the SDK retries at once. The
+ * model never reads a request's body, so no prompt, tool output or
+ * conversation reaches it.
+ *
+ * Every request takes the next turn, a retry too. Build the client on
+ * `faultFetch(session, model.fetch, { errorNote: "provider_error" })`, which
+ * records each attempt as its own model call and notes a provider error, as
+ * the script counts them. Create one per arm.
+ */
+export class RecordedModel {
+  readonly #turns: readonly ScriptTurn[];
+  readonly #arguments: (name: string) => Readonly<Record<string, unknown>>;
+  readonly #model: string;
+  #next = 0;
+  #calls = 0;
+  #requests = 0;
+
+  constructor(
+    script: ScriptArms,
+    args: (name: string) => Readonly<Record<string, unknown>>,
+    options: { readonly arm: "control" | "treatment"; readonly model?: string },
+  ) {
+    if (
+      !isObject(script) ||
+      !Array.isArray(script["control"]) ||
+      !Array.isArray(script["treatment"]) ||
+      typeof args !== "function"
+    ) {
+      throw new TypeError("Pass a RecordedScript and a synthetic argument builder");
+    }
+    if (!isObject(options) || (options.arm !== "control" && options.arm !== "treatment")) {
+      throw new TypeError("A recorded model needs a control or treatment arm");
+    }
+    const model = options.model ?? "scripted";
+    if (typeof model !== "string") throw new TypeError("The model name is a string");
+    this.#turns = script[options.arm];
+    this.#arguments = args;
+    this.#model = model;
+  }
+
+  /** The requests the model has answered or refused. */
+  get requests(): number {
+    return this.#requests;
+  }
+
+  /** A `fetch` that answers as the model; pass it to the SDK's client through `faultFetch`. */
+  readonly fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    init?.signal?.throwIfAborted();
+    if (input instanceof Request) input.signal.throwIfAborted();
+    this.#requests += 1;
+    const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+    const chat = path.endsWith("/chat/completions");
+    if (!chat && !path.endsWith("/responses")) {
+      return answer(404, { error: { message: `No scripted route for ${path}` } });
+    }
+    const index = this.#next;
+    this.#next += 1;
+    const turn = this.#turns[index];
+    if (turn !== undefined && "error" in turn) {
+      return answer(
+        503,
+        { error: { message: "Recorded provider error", type: "server_error", code: "503" } },
+        { "retry-after": "0", "retry-after-ms": "1" },
+      );
+    }
+    const tools = turn === undefined ? [] : "unordered" in turn ? turn.unordered : turn;
+    // Only the last recorded turn stands for a delivered reply; an earlier
+    // empty one leaves the host to go on.
+    const step: readonly ToolCall[] | string =
+      tools.length > 0
+        ? tools.map((name) => {
+            const built: unknown = this.#arguments(name);
+            if (!isObject(built)) throw new TypeError("The argument builder returns an object for each tool");
+            return { name, arguments: built };
+          })
+        : turn !== undefined && index + 1 < this.#turns.length
+          ? ""
+          : "Done.";
+    const offset = this.#calls;
+    if (typeof step !== "string") this.#calls += step.length;
+    return answer(
+      200,
+      chat
+        ? chatDocument(step, this.#requests, offset, this.#model)
+        : responsesDocument(step, this.#requests, offset, this.#model),
+    );
+  };
+}
+
+/** A Chat Completions answer; `offset` counts the tool calls the conversation already holds. */
+function chatDocument(step: readonly ToolCall[] | string, number: number, offset: number, model: string): Json {
+  const message =
+    typeof step === "string"
+      ? { role: "assistant", content: step }
+      : {
+          role: "assistant",
+          content: null,
+          tool_calls: step.map((call, n) => ({
+            id: `call_${offset + 1 + n}`,
+            type: "function",
+            function: { name: call.name, arguments: JSON.stringify(call.arguments ?? {}) },
+          })),
+        };
+  return {
+    id: `chatcmpl-${number}`,
+    object: "chat.completion",
+    created: 0,
+    model,
+    choices: [{ index: 0, finish_reason: typeof step === "string" ? "stop" : "tool_calls", message }],
+    usage: { prompt_tokens: 50, completion_tokens: 10, total_tokens: 60 },
+  };
+}
+
+/** A Responses answer numbered `number`; `offset` counts the tool calls the conversation already holds. */
+function responsesDocument(step: readonly ToolCall[] | string, number: number, offset: number, model: string): Json {
+  const output: Json[] =
+    typeof step === "string"
+      ? [
+          {
+            type: "message",
+            id: `msg_${number}`,
+            role: "assistant",
+            status: "completed",
+            content: [{ type: "output_text", text: step, annotations: [] }],
+          },
+        ]
+      : step.map((call, n) => ({
+          type: "function_call",
+          id: n === 0 ? `fc_${number}` : `fc_${number}_${n + 1}`,
+          call_id: `call_${offset + 1 + n}`,
+          name: call.name,
+          arguments: JSON.stringify(call.arguments ?? {}),
+          status: "completed",
+        }));
+  return {
+    id: `resp_${number}`,
+    object: "response",
+    created_at: 0,
+    status: "completed",
+    model,
+    output,
+    parallel_tool_calls: output.length > 1,
+    tool_choice: "auto",
+    tools: [],
+    usage: {
+      input_tokens: 50,
+      input_tokens_details: { cached_tokens: 0 },
+      output_tokens: 10,
+      output_tokens_details: { reasoning_tokens: 0 },
+      total_tokens: 60,
+    },
+  };
+}
+
+function answer(status: number, document: Json, headers: Readonly<Record<string, string>> = {}): Response {
+  return new Response(JSON.stringify(document), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  });
 }

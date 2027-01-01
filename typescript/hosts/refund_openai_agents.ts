@@ -18,17 +18,20 @@ import OpenAI from "openai";
 import { INTERVENTIONS, faultFetch } from "../src/fetch.js";
 import {
   Experiment,
+  ValidationError,
   exitCode,
   explore,
   fingerprint,
+  phaseOf,
   report,
   reportExploration,
   run,
   statistics,
   type Capability,
+  type RecordedScript,
   type Session,
 } from "../src/index.js";
-import { ScriptedModel, type Step, type Turn } from "../src/scripted.js";
+import { RecordedModel, ScriptedModel, type Step, type Turn } from "../src/scripted.js";
 import { instrumentTools } from "../src/tools.js";
 
 const require = createRequire(import.meta.url);
@@ -175,11 +178,20 @@ function meter(inner: typeof fetch): { fetch: typeof fetch; tokens: () => number
   };
 }
 
-function scenario(variant: string, api: string) {
+/** The synthetic arguments a recorded model gives each tool: a distilled script keeps only tool names. */
+function refundArguments(name: string): Record<string, unknown> {
+  return name === "issue_refund" ? { order_id: "order-1", amount_cents: ORDERS["order-1"]!.amount_cents } : { order_id: "order-1" };
+}
+
+function scenario(variant: string, api: string, recorded: RecordedScript | null) {
   return async (session: Session): Promise<Record<string, number>> => {
     const ledger = new Ledger();
-    // A fresh model per arm: it keeps the responses it returned.
-    const model = new ScriptedModel((turn: Turn) => decide(turn.instructions.includes("refund_status"), turn.results));
+    // A fresh model per arm: it keeps the responses it returned, and a
+    // recorded one replays its arm's turns.
+    const model =
+      recorded !== null
+        ? new RecordedModel(recorded, refundArguments, { arm: session.treatment ? "treatment" : "control" })
+        : new ScriptedModel((turn: Turn) => decide(turn.instructions.includes("refund_status"), turn.results));
     const metered = meter(model.fetch);
     const client = new OpenAI({
       baseURL: "https://offline.invalid/v1/",
@@ -274,9 +286,32 @@ async function main(): Promise<number> {
     return 2;
   }
   agents.setTracingDisabled(true);
-  const plan = Experiment.load(definition, { custom: new Set(Object.keys(INTERVENTIONS)) });
+  let plan: Experiment;
+  try {
+    plan = Experiment.load(definition, { custom: new Set(Object.keys(INTERVENTIONS)) });
+    const script = plan.script;
+    if (
+      script !== null &&
+      (values.explore ||
+        script.operation !== "model" ||
+        [...script.control, ...script.treatment].some((turn) =>
+          ("error" in turn ? [] : "unordered" in turn ? turn.unordered : turn).includes("model"),
+        ))
+    ) {
+      throw new ValidationError("A recorded script requires a run, not a search, with model as the model operation.");
+    }
+    // A definition this registration refuses exits 2 before any arm runs, as the command lines do.
+    plan.validate("agent-refund", new Map(Object.entries(OPERATIONS)), {
+      custom: new Set(Object.keys(INTERVENTIONS)),
+      phases: new Map(Object.entries(INTERVENTIONS).map(([kind, handler]) => [kind, phaseOf(handler)])),
+    });
+  } catch (error) {
+    if (!(error instanceof ValidationError)) throw error;
+    process.stderr.write(`refund_openai_agents: ${error.message}\n`);
+    return 2;
+  }
   if (values.explore) {
-    const found = await explore(plan, scenario(variant, api), {
+    const found = await explore(plan, scenario(variant, api, null), {
       target: "agent-refund",
       operations: OPERATIONS,
       variant,
@@ -300,13 +335,14 @@ async function main(): Promise<number> {
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([name, capability]) => `["${name}", "${capability}"]`)
     .join(", ");
-  const result = await run(plan, scenario(variant, api), {
+  const result = await run(plan, scenario(variant, api, plan.script), {
     target: "agent-refund",
     operations: OPERATIONS,
     variant,
     interventions: INTERVENTIONS,
+    recorded: plan.script,
     manifest: {
-      model: "scripted",
+      model: plan.script !== null ? "recorded" : "scripted",
       api,
       prompt: fingerprint(PROMPTS[variant] ?? ""),
       tools: fingerprint(`[${tools}]`),

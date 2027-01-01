@@ -786,6 +786,7 @@ async function main(argv: readonly string[]): Promise<number> {
       const out = args.out ?? "perturb-explore";
       claim(out, "exploration");
       const [plan, hosted] = definition(args.path);
+      requireRunnable(plan);
       const [scenario, ops] = builtin(plan.target, args.variant);
       const found = await cooperatively(
         (stop) =>

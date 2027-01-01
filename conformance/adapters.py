@@ -159,11 +159,16 @@ def delivered_replies(python, native, output, *, focused=False):
 
 
 def distilled_trials(python, native, output):
-    """Score every prespecified failure on its source SDK, not distinct scripts."""
+    """Score every prespecified failure on its source SDK, not distinct scripts;
+    the offline cases also replay on the Node.js host's recorded model."""
     agents = ROOT / "integrations/agents"
     hosts = {
         "python": [python, "-I", agents / "refund_agent.py"],
         "dotnet": ["dotnet", native],
+        "typescript": [
+            shutil.which("node") or "node",
+            built("refund_openai_agents.js"),
+        ],
     }
     output.mkdir(parents=True, exist_ok=True)
 
@@ -310,10 +315,20 @@ def distilled_trials(python, native, output):
         ("ack-recorded", ack, "fixed", 0),
         ("divergent", divergent, "fixed", 3),
     ):
-        py, cs = [
+        py, cs, ts = [
             replay(language, "chat", case, definition, variant) for language in hosts
         ]
         assert py == cs and exit_code(py) == code, (case, variant)
+        if case == "divergent":
+            # The OpenAI Agents SDK for JavaScript ends its run on a tool it
+            # does not know, where Agent Framework answers the model with an
+            # error (#84): the fixed host hands off before any refund. The
+            # divergent treatment still does not pass.
+            assert exit_code(ts) == 1 and ts.results[-1].metrics["refunds"] == 0, (
+                evidence(ts)
+            )
+        else:
+            assert ts == py, (case, variant, evidence(ts))
         print("Offline", case, variant, evidence(py), "identical SDK evidence")
         if code == 1:
             if not reproduced(py):

@@ -51,8 +51,13 @@ with `await perturb.run(plan, scenario, target=target, operations=operations, re
 An omitted or different binding refuses the script before any arm runs.
 In C#, register the offline factory with `ScenarioRegistry.RegisterRecorded`
 and create a fresh `ScriptedModel.Recorded(script, arguments, arm)` per arm.
-The built-in scenarios and TypeScript preview can validate a script but
-cannot run one.
+In TypeScript, create a fresh `new RecordedModel(plan.script, arguments, { arm })`
+from `perturb-agents/scripted` per arm, build the client on
+`faultFetch(session, model.fetch, { errorNote: "provider_error" })`, and bind the
+script with `run(plan, scenario, { target, operations, recorded: plan.script })`.
+Every request takes the next turn, so each SDK retry must pass through the
+fault seam as its own model call. The built-in scenarios can validate a script
+but cannot run one, and no search replays one.
 
 On the next answered model request, missing or reordered required tools or
 an exhausted script make the arm Inconclusive unless a check failed. Provider
