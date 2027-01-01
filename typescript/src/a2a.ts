@@ -397,7 +397,7 @@ class Wire {
       if (!(error instanceof Injected)) throw error;
       if (error.kind === "timeout") throw new DOMException("Perturb injected a read timeout", "TimeoutError");
       if (error.kind === "response_loss") {
-        throw disconnected("Perturb injected response_loss: the connection closed before the response");
+        throw disconnected("before", "injected response_loss");
       }
       if (error.kind === TASK_FAILED) {
         const result = taskOf(sent, TASK_FAILED, "TASK_STATE_FAILED");

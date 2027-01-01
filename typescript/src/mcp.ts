@@ -526,7 +526,7 @@ class Wire {
 function injected(kind: string): Response {
   if (kind === "timeout") throw new DOMException("Perturb injected a read timeout", "TimeoutError");
   if (kind === "response_loss") {
-    throw disconnected("Perturb injected response_loss: the connection closed before the response");
+    throw disconnected("before", "injected response_loss");
   }
   return new Response(`Perturb injected ${kind}`, { status: 500 });
 }

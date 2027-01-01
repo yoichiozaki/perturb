@@ -274,6 +274,61 @@ export function aiSdk(api: Api, stream: boolean, more: object = {}): Loop {
   };
 }
 
+interface Graph {
+  addNode(name: string, node: unknown): Graph;
+  addEdge(from: string, to: string): Graph;
+  addConditionalEdges(from: string, route: unknown): Graph;
+  compile(): { invoke: (input: object, config: object) => Promise<{ messages: readonly { text: string }[] }> };
+}
+interface LangChain {
+  readonly tool: (run: unknown, options: object) => object;
+  readonly ChatOpenAI: new (options: object) => {
+    invoke: (prompt: string) => Promise<{ text: string }>;
+    bindTools: (tools: readonly object[]) => {
+      invoke: (messages: readonly unknown[], config: object) => Promise<object>;
+    };
+  };
+  readonly StateGraph: new (state: unknown) => Graph;
+  readonly MessagesAnnotation: unknown;
+  readonly ToolNode: new (tools: readonly object[]) => object;
+  readonly toolsCondition: unknown;
+}
+
+/** LangGraph and LangChain's OpenAI chat model. */
+export function langchain(): LangChain {
+  const parts = ["@langchain/core/tools", "@langchain/openai", "@langchain/langgraph", "@langchain/langgraph/prebuilt"];
+  return Object.assign({}, ...parts.map((part) => require(part) as object)) as LangChain;
+}
+
+/** A loop on LangGraph, whose ToolNode starts an answer's tool calls together. */
+export function langGraph(api: Api, stream: boolean): Loop {
+  const { tool, ChatOpenAI, StateGraph, MessagesAnnotation, ToolNode, toolsCondition } = langchain();
+  return async (tools, fetch, signal) => {
+    const offered = Object.entries(tools).map(([name, { description, parameters, execute }]) =>
+      tool(execute, { name, description, schema: parameters }),
+    );
+    const chat = new ChatOpenAI({
+      model: "m",
+      apiKey: "offline",
+      maxRetries: 0,
+      useResponsesApi: api === "responses",
+      streaming: stream,
+      configuration: { baseURL: "https://scripted.invalid/v1", fetch },
+    }).bindTools(offered);
+    const agent = async ({ messages }: { messages: readonly unknown[] }, config: object): Promise<object> => ({
+      messages: [await chat.invoke([["system", "You hold stock for orders."], ...messages], config)],
+    });
+    const graph = new StateGraph(MessagesAnnotation)
+      .addNode("agent", agent)
+      .addNode("tools", new ToolNode(offered))
+      .addEdge("__start__", "agent")
+      .addConditionalEdges("agent", toolsCondition)
+      .addEdge("tools", "agent")
+      .compile();
+    return (await graph.invoke({ messages: [["user", PROMPT]] }, { signal })).messages.at(-1)?.text;
+  };
+}
+
 /** One tool call of a chat answer. */
 export interface ChatCall {
   readonly id: string;

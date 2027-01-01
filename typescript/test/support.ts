@@ -57,10 +57,11 @@ export async function disconnected(when: "before" | "halfway"): Promise<unknown>
   }
 }
 
-/** What a client can read in the error of a failed request, apart from its words. */
+/** What a client reads in the error of a failed request: all but the words of its cause, which say who caused it. */
 export function rejection(error: unknown): unknown[] {
-  const cause = error instanceof Error ? (error.cause as { name?: unknown; code?: unknown } | undefined) : undefined;
-  return [error instanceof TypeError, error instanceof Error ? error.name : null, cause?.name, cause?.code];
+  if (!(error instanceof Error)) return [error];
+  const cause = error.cause as { name?: unknown; code?: unknown } | undefined;
+  return [error instanceof TypeError, error.name, error.message, cause?.name, cause?.code];
 }
 
 /** Whether the reader accepts a record; any error but a refusal fails the test. */

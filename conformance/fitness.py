@@ -475,7 +475,8 @@ TS_LAYERS = {
 }
 # The only packages the TypeScript engine has, all to build and test it: the
 # OpenAI, MCP, A2A, Vercel AI with its OpenAI provider, OpenAI Agents and
-# LangChain SDKs only for adapter tests; no source imports them.
+# LangChain SDKs, the last with LangGraph and its OpenAI model, only for adapter
+# tests; no source imports them.
 TS_TOOLS = {
     "typescript",
     "@types/node",
@@ -486,6 +487,8 @@ TS_TOOLS = {
     "@ai-sdk/openai",
     "@openai/agents",
     "@langchain/core",
+    "@langchain/langgraph",
+    "@langchain/openai",
 }
 # The package's entry points beside its root, each a module of typescript/src.
 TS_SUBPATHS = ("fetch", "mcp", "a2a", "tools", "scripted", "host")

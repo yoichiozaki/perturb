@@ -12694,8 +12694,8 @@ TYPESCRIPT = [
     ),
     (
         "fetch.ts",
-        "            report(true);\n            controller.error(lost());",
-        "            report(false);\n            controller.error(lost());",
+        '            report(true);\n            controller.error(lost("halfway"));',
+        '            report(false);\n            controller.error(lost("halfway"));',
     ),
     (
         "fetch.ts",
@@ -14080,8 +14080,8 @@ TYPESCRIPT = [
     ),
     (
         "a2a.ts",
-        'throw disconnected("Perturb injected response_loss: the connection closed before the response");',
-        'throw new Error(disconnected("Perturb injected response_loss: the connection closed before the response").message);',
+        'throw disconnected("before", "injected response_loss");',
+        'throw new Error(disconnected("before", "injected response_loss").message);',
     ),
     (
         "a2a.ts",
@@ -14947,8 +14947,8 @@ TYPESCRIPT = [
     ),
     (
         "fetch.ts",
-        "            report(true);\n            controller.error(lost());",
-        "            controller.error(lost());",
+        '            report(true);\n            controller.error(lost("halfway"));',
+        '            controller.error(lost("halfway"));',
     ),
     (
         "fetch.ts",
@@ -14958,22 +14958,26 @@ TYPESCRIPT = [
     ),
     (
         "fetch.ts",
-        "      report(true);\n      throw lost();",
-        "      throw lost();",
+        '      report(true);\n      throw lost("before");',
+        '      throw lost("before");',
     ),
-    # A connection closes as Node.js reports it: a client may read the code of the
-    # cause to decide whether to send the request again, as the Vercel AI SDK does.
+    # A connection closes as Node.js reports it. A client may decide whether to send
+    # the request again by the error's words, as LangChain does, or by the code of
+    # its cause, as the Vercel AI SDK does; the cause says what Perturb did.
     ("wire.ts", 'code: "UND_ERR_SOCKET" }', 'code: "UND_ERR_ABORTED" }'),
+    ("wire.ts", ' : "terminated", { cause }', ' : "other side closed", { cause }'),
+    ("wire.ts", "new Error(`Perturb ${did}: ", "new Error(`${did}: "),
     (
         "fetch.ts",
-        'disconnected("Perturb cut the response body: the connection closed early");',
-        'new TypeError(disconnected("Perturb cut the response body: the connection closed early").message);',
+        'disconnected(when, "cut the response body")',
+        'disconnected(when && "before", "cut the response body")',
     ),
+    ("fetch.ts", 'throw lost("before");', 'throw lost("halfway");'),
     *(
         (
             adapter,
-            'throw disconnected("Perturb injected response_loss: the connection closed before the response");',
-            'throw new TypeError(disconnected("Perturb injected response_loss: the connection closed before the response").message);',
+            'throw disconnected("before", "injected response_loss");',
+            'throw disconnected("halfway", "injected response_loss");',
         )
         for adapter in ("mcp.ts", "a2a.ts")
     ),

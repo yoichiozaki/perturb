@@ -32,6 +32,7 @@ import {
   ProposalSwap,
   faultFetch,
   wireModel,
+  type FaultFetchOptions,
   type Fetch,
   type ProposalFixture,
   type WireModelOptions,
@@ -42,6 +43,7 @@ import { wireTools } from "../src/tools.js";
 import {
   attempt,
   control,
+  langchain,
   made,
   ownLoop,
   stock,
@@ -450,7 +452,8 @@ test("a cut of a status without a body rejects as a lost connection", async () =
     return { done: 1 };
   });
   assert.equal(seen.length, 1);
-  assert.ok(seen[0] instanceof TypeError && /connection closed early/.test(seen[0].message), String(seen[0]));
+  assert.ok(seen[0] instanceof TypeError, String(seen[0]));
+  assert.equal((seen[0].cause as Error).message, "Perturb cut the response body: other side closed");
 });
 
 test("a cut body fails as fetch fails when the server closes the connection", async () => {
@@ -466,15 +469,17 @@ test("a cut body fails as fetch fails when the server closes the connection", as
   }
   assert.deepEqual(rejection(seen.get(200)), rejection(await disconnected("halfway")));
   assert.deepEqual(rejection(seen.get(204)), rejection(await disconnected("before")));
-  assert.deepEqual(rejection(seen.get(200)), [true, "TypeError", "SocketError", "UND_ERR_SOCKET"]);
+  assert.deepEqual(rejection(seen.get(200)), [true, "TypeError", "terminated", "SocketError", "UND_ERR_SOCKET"]);
 });
 
-test("the Vercel AI SDK sends a request again whose body was cut, and not one that timed out", async () => {
-  // It reads the cause of a failed request. Its wait before the retry is the
-  // one that the answer's headers ask for.
-  const { ai, createOpenAI } = vercel();
+/** What ask gets for a request with each fault, and the events of its arm. */
+async function retried(
+  kinds: readonly string[],
+  ask: (fetch: Fetch) => Promise<string>,
+  options: FaultFetchOptions = {},
+): Promise<unknown[]> {
   const told: unknown[] = [];
-  for (const kind of ["cut", "timeout"]) {
+  for (const kind of kinds) {
     const [, treated] = rows(
       await execute(plan([{ operation: "model", kind }]), async (session) => {
         const fetch = faultFetch(session, async () => {
@@ -483,10 +488,9 @@ test("the Vercel AI SDK sends a request again whose body was cut, and not one th
           return new Response(JSON.stringify(body), {
             headers: { "content-type": "application/json", "retry-after-ms": "1" },
           });
-        });
-        const model = createOpenAI({ baseURL: "https://offline.invalid/v1", apiKey: "offline", fetch }).chat("m");
+        }, options);
         try {
-          const { text } = await ai.generateText({ model, prompt: "Hello", maxRetries: 1 });
+          const text = await ask(fetch);
           if (session.treatment) told.push(text);
         } catch (error) {
           told.push([error instanceof DOMException, (error as Error).name]);
@@ -496,7 +500,36 @@ test("the Vercel AI SDK sends a request again whose body was cut, and not one th
     );
     told.push(treated.events.map((e) => e.name));
   }
+  return told;
+}
+
+test("the Vercel AI SDK sends a request again whose body was cut, and not one that timed out", async () => {
+  // It reads the code of the cause. Its wait before the retry is the one that
+  // the answer's headers ask for.
+  const { ai, createOpenAI } = vercel();
+  const told = await retried(["cut", "timeout"], async (fetch) => {
+    const model = createOpenAI({ baseURL: "https://offline.invalid/v1", apiKey: "offline", fetch }).chat("m");
+    return (await ai.generateText({ model, prompt: "Hello", maxRetries: 1 })).text;
+  });
   assert.deepEqual(told, ["Hello.", ["model", "cut", "model"], [true, "TimeoutError"], ["model", "timeout"]]);
+});
+
+test("LangChain sends a request again whose body was cut, and one that timed out", async (t) => {
+  // It reads the error's message. Its wait before the retry, of one to two
+  // seconds, is skipped, not the retry.
+  const wait = globalThis.setTimeout;
+  const skipping = (run: () => void, ms = 0): NodeJS.Timeout => wait(run, ms >= 1_000 && ms <= 2_000 ? 0 : ms);
+  t.mock.method(globalThis, "setTimeout", skipping as typeof setTimeout);
+  const { ChatOpenAI } = langchain();
+  const ask = async (fetch: Fetch): Promise<string> => {
+    const configuration = { baseURL: "https://offline.invalid/v1", fetch };
+    return (await new ChatOpenAI({ model: "m", apiKey: "offline", maxRetries: 1, configuration }).invoke("Hello")).text;
+  };
+  const told = await retried(["cut", "timeout", "rate_limit"], ask);
+  assert.deepEqual(told, ["cut", "timeout", "rate_limit"].flatMap((kind) => ["Hello.", ["model", kind, "model"]]));
+  // It does not retry a 429 that does not say how long to wait.
+  const unsaid = await retried(["rate_limit"], ask, { retryAfter: false });
+  assert.deepEqual(unsaid, [[false, "RateLimitCapacityError"], ["model", "rate_limit"]]);
 });
 
 const PROMPT_FILTER = conformance("prompt-filter.json");
@@ -686,7 +719,7 @@ test("a cut whole body fails the SDK's read after its retries, as a lost connect
       return { done: 1 };
     }),
   );
-  assert.ok(seen[0] instanceof TypeError && /connection closed early/.test(seen[0].message), String(seen[0]));
+  assert.ok(seen[0] instanceof TypeError && seen[0].message === "terminated", String(seen[0]));
   assert.deepStrictEqual(
     treated.events.map((e) => [e.kind, e.name]),
     [
@@ -962,7 +995,7 @@ for (const [reading, body, exposure, outcome] of [
       // it would make is dropped rather than thrown.
       await assert.rejects(
         (left[1] as Response).arrayBuffer(),
-        (failure: Error) => failure instanceof TypeError && failure.message.includes("cut the response body"),
+        (failure: Error) => failure instanceof TypeError && failure.message === "terminated",
       );
     }
   });

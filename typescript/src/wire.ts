@@ -232,13 +232,16 @@ export function aborted(input: string | URL | Request, init: RequestInit | undef
 }
 
 /**
- * The error that fetch gives for a connection that closed early: a TypeError
- * whose cause is the socket's error. A client may read its code to decide
- * whether to send the request again, as the Vercel AI SDK does.
+ * The error that fetch gives for a connection that closed, before the answer
+ * or in the middle of its body: a TypeError in fetch's own words, whose cause
+ * is the socket's error. A client may decide by either whether to send the
+ * request again: LangChain reads the words, the Vercel AI SDK the code of the
+ * cause. The cause's own words say what Perturb did.
  */
-export function disconnected(message: string): TypeError {
-  const cause = Object.assign(new Error("other side closed"), { name: "SocketError", code: "UND_ERR_SOCKET" });
-  return new TypeError(message, { cause });
+export function disconnected(when: "before" | "halfway", did: string): TypeError {
+  const socket = { name: "SocketError", code: "UND_ERR_SOCKET" };
+  const cause = Object.assign(new Error(`Perturb ${did}: other side closed`), socket);
+  return new TypeError(when === "before" ? "fetch failed" : "terminated", { cause });
 }
 
 /** The bytes of a request's body, and the init that sends the same body again. */

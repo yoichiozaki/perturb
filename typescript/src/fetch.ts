@@ -701,7 +701,7 @@ class FaultFetch {
    */
   private async cut(response: Response, flight: Flight, signal: AbortSignal | null): Promise<Response> {
     const body = await this.body(response, signal);
-    const lost = (): TypeError => disconnected("Perturb cut the response body: the connection closed early");
+    const lost = (when: "before" | "halfway"): TypeError => disconnected(when, "cut the response body");
     const [attempt, rule] = flight.injections[flight.injections.length - 1] as [number, number];
     for (const [other, otherRule] of flight.injections.slice(0, -1)) this.port.expose(other, otherRule, false);
     flight.injections.length = 0;
@@ -713,7 +713,7 @@ class FaultFetch {
     if (BODILESS.has(response.status)) {
       // A status without a body cannot carry half of one: the client gets the error at once.
       report(true);
-      throw lost();
+      throw lost("before");
     }
     const kept = body.slice(0, Math.floor(body.length / 2));
     let sent = kept.length === 0;
@@ -723,7 +723,7 @@ class FaultFetch {
         pull(controller) {
           if (sent) {
             report(true);
-            controller.error(lost());
+            controller.error(lost("halfway"));
           } else {
             sent = true;
             controller.enqueue(kept);
