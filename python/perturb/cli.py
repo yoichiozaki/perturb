@@ -13,6 +13,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any, TypeVar
 
+from ._campaign import compare_campaign, plan_campaign, verify_campaign
 from .api import explore
 from .engine import (
     Intervention,
@@ -30,6 +31,7 @@ from .model import (
     SLOTS,
     Experiment,
     Fault,
+    _read_definition,
     check_manifest,
     decode,
     integer,
@@ -41,6 +43,7 @@ from .reporting import (
     _trigger,
     claim,
     comparison,
+    distill,
     exit_code,
     explain,
     pool,
@@ -88,15 +91,10 @@ def _scaffold(agent: str) -> int:
 def _definition(path: Path) -> tuple[Experiment, dict[str, Intervention]]:
     """A definition of a built-in target, read with the custom kinds its host
     registers, and those kinds' handlers."""
-    # Experiment.load gives the errors of a file this cannot read.
-    try:
-        with path.open("rb") as stream:
-            raw = decode(stream.read(65536).decode("utf-8"))
-    except (OSError, ValueError):
-        raw = None
-    target = raw.get("target") if isinstance(raw, dict) else None
+    raw = _read_definition(path)
+    target = raw.get("target")
     hosted = kinds(target) if isinstance(target, str) else {}
-    return Experiment.load(path, custom=frozenset(hosted)), hosted
+    return Experiment.parse(raw, custom=frozenset(hosted)), hosted
 
 
 def _migrate(path: Path, check: bool, out: Path | None) -> int:
@@ -338,6 +336,16 @@ def main() -> int:
                 action=_OnceTrue,
                 help="also write report.sarif, SARIF 2.1.0 located at PATH",
             )
+    comparing_campaigns = commands.add_parser(
+        "compare-campaign",
+        allow_abbrev=False,
+        help="pair campaign results by task, replicate and trial",
+    )
+    comparing_campaigns.add_argument("before", type=Path, metavar="BEFORE")
+    comparing_campaigns.add_argument("path", type=Path, metavar="AFTER")
+    comparing_campaigns.add_argument(
+        "--out", action=_Once, type=Path, default=Path("perturb-campaign-comparison")
+    )
     pooling = commands.add_parser(
         "pool",
         allow_abbrev=False,
@@ -461,6 +469,40 @@ def main() -> int:
         action=_OnceTrue,
         help="also write changes.sarif, SARIF 2.1.0 located at PATH",
     )
+    planning = commands.add_parser(
+        "plan-campaign",
+        allow_abbrev=False,
+        help="declare the task cohort of an independent sampling gate",
+    )
+    planning.add_argument("path", type=Path, metavar="DEFINITION")
+    planning.add_argument("--task", action="append", required=True, metavar="ALIAS")
+    planning.add_argument(
+        "--replicates", action=_Once, type=_strict_int, required=True, metavar="N"
+    )
+    for option in ("--system", "--revision", "--dataset", "--version"):
+        planning.add_argument(option, action=_Once, required=True)
+    planning.add_argument(
+        "--out", action=_Once, type=Path, required=True, metavar="PLAN"
+    )
+    verifying = commands.add_parser(
+        "verify-campaign",
+        allow_abbrev=False,
+        help="check records against a predeclared task cohort",
+    )
+    verifying.add_argument("path", type=Path, metavar="PLAN")
+    verifying.add_argument("paths", nargs="+", type=Path, metavar="RECORD")
+    verifying.add_argument(
+        "--out", action=_Once, type=Path, required=True, metavar="FOLDER"
+    )
+    distilling = commands.add_parser(
+        "distill",
+        allow_abbrev=False,
+        help="write an offline definition from a failed treatment in a run record",
+    )
+    distilling.add_argument("path", type=Path)
+    distilling.add_argument("--trial", action=_Once, type=_strict_int, required=True)
+    distilling.add_argument("--out", action=_Once, type=Path, required=True)
+    distilling.add_argument("--model", action=_Once, default="model", metavar="OP")
     migrating = commands.add_parser(
         "migrate",
         allow_abbrev=False,
@@ -484,12 +526,52 @@ def main() -> int:
     try:
         if args.command == "semantic":
             return _semantic(args)
+        if args.command == "plan-campaign":
+            plan_campaign(
+                _definition(args.path)[0],
+                args.task,
+                args.replicates,
+                args.system,
+                args.revision,
+                args.dataset,
+                args.version,
+                args.out,
+            )
+            print(args.out)
+            return 0
+        if args.command == "verify-campaign":
+            gate, reasons = verify_campaign(args.path, args.paths, args.out)
+            print(_assurance_text(gate))
+            if reasons:
+                print("Reasons: " + ", ".join(reasons))
+            print(args.out / "campaign.json")
+            return EXIT[gate["verdict"]]
+        if args.command == "compare-campaign":
+            comparison_result, paired_verdict, after_verdict = compare_campaign(
+                args.before, args.path, args.out
+            )
+            print(f"{comparison_result['name']} campaign comparison {paired_verdict}")
+            print(args.out / "comparison.json")
+            return EXIT[after_verdict]
+        if args.command == "distill":
+            plan = distill(args.path, args.trial, model=args.model)
+            definition = plan.definition()
+            definition["faults"] = [_exact(f) for f in plan.faults]
+            data = (json.dumps(definition, sort_keys=True, indent=2) + "\n").encode()
+            if len(data) > 65536:
+                raise ValueError("Distilled definition exceeds 64 KiB")
+            with args.out.open("xb") as stream:
+                stream.write(data)
+            print(f"Created {args.out}")
+            return 0
         if args.command == "migrate":
             return _migrate(args.path, args.check, args.out)
         if args.command == "explore":
             claim(args.out, "exploration")
             manifest = check_manifest(dict(_pair(item) for item in args.manifest))
             plan, hosted = _definition(args.path)
+            if plan.script is not None:
+                raise ValueError("Built-in scenarios cannot run a recorded script")
             workload, ops = builtin(plan.target, args.variant)
             found = _cooperatively(
                 lambda stop: explore(
@@ -609,6 +691,8 @@ def main() -> int:
             if not args.dry_run:
                 claim(args.out, "report")
             plan, hosted = _definition(args.path)
+            if plan.script is not None:
+                raise ValueError("Built-in scenarios cannot run a recorded script")
             if args.seed is not None:
                 plan = replace(plan, seed=integer(args.seed, 0, 1000000))
             workload, ops = builtin(plan.target, args.variant)

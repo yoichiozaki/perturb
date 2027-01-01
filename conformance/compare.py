@@ -1,17 +1,20 @@
 """Run both distribution entry points. Invoke from the repository root after Release build."""
 
+import asyncio
 import json
 import re
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
 from jsonschema import Draft202012Validator
-from perturb.reporting import read_record
+from perturb import Experiment, Injected, Receipt, explore
+from perturb.reporting import read_exploration, read_record, report_exploration
 from referencing import Registry, Resource
 
 OUT = Path("artifacts/parity")
@@ -35,6 +38,19 @@ RECORD = Draft202012Validator(
         "experiment.schema.json", Resource.from_contents(PLAN)
     ),
 )
+# The files a report, pool or comparison derives from records (#95).
+DERIVED = {
+    f"{name}.json": Draft202012Validator(
+        json.loads(Path(f"spec/{name}.schema.json").read_bytes()),
+        registry=Registry().with_resource(
+            "stats.schema.json",
+            Resource.from_contents(
+                json.loads(Path("spec/stats.schema.json").read_bytes())
+            ),
+        ),
+    )
+    for name in ("stats", "pool", "comparison")
+}
 
 
 def invoke(cmd, *args, expected=0):
@@ -156,9 +172,13 @@ def file_evidence(raw, name):
 def same_files(*sides, names=("run.json", "stats.json", "junit.xml", "report.html")):
     """The .NET and TypeScript writers copy Python's bytes, line endings
     included (ADR 0038, ADR 0046): the same files from each command line on
-    each platform, apart from the manifest."""
+    each platform, apart from the manifest. Each derived file follows its
+    schema."""
     assert len(sides) > 1, sides
     for name in names:
+        if name in DERIVED:
+            for side in sides:
+                DERIVED[name].validate(json.loads((side / name).read_bytes()))
         ours, *theirs = (
             file_evidence((side / name).read_bytes(), name) for side in sides
         )
@@ -583,6 +603,492 @@ def verify_pools():
     print(
         "Pooled 3 + 3 records in the three CLIs: same pool and comparison, "
         f"{change['paired']['pairs']} pairs, paired verdict {change['paired']['verdict']}"
+    )
+
+
+def verify_campaign_plan():
+    """A declared cohort is byte-identical across the three command lines."""
+    schema = json.loads(Path("spec/campaign.schema.json").read_bytes())
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(
+        schema,
+        registry=Registry().with_resource(
+            "experiment.schema.json", Resource.from_contents(PLAN)
+        ),
+    )
+    vectors = json.loads(Path("conformance/campaign.json").read_bytes())
+    for case in vectors["valid"]:
+        validator.validate(case["plan"])
+    for case in vectors["invalid"]:
+        # JSON Schema's uniqueItems compares whole cells, not projected identities.
+        if case["name"] != "same-identity-different-seed":
+            assert not validator.is_valid(case["plan"]), case["name"]
+    with TemporaryDirectory() as directory:
+        plans = []
+        for name, cli in THREE:
+            path = Path(directory) / f"{name}.json"
+            invoke(
+                cli,
+                "plan-campaign",
+                "experiments/outage/outage.json",
+                "--task",
+                "task",
+                "--task",
+                "task",
+                "--replicates",
+                "1",
+                "--system",
+                "system",
+                "--revision",
+                "v1",
+                "--dataset",
+                "dataset",
+                "--version",
+                "v1",
+                "--out",
+                path,
+                expected=2,
+            )
+            assert not path.exists()
+            invoke(
+                cli,
+                "plan-campaign",
+                "experiments/outage/outage.json",
+                "--task",
+                "task-b",
+                "--task",
+                "task-a",
+                "--replicates",
+                "2",
+                "--system",
+                "system",
+                "--revision",
+                "v1",
+                "--dataset",
+                "dataset",
+                "--version",
+                "v1",
+                "--out",
+                path,
+            )
+            plans.append(path.read_bytes())
+        assert plans[0] == plans[1] == plans[2], "Campaign plans differ by runtime"
+        plan = json.loads(plans[0])
+        validator.validate(plan)
+        assert plan["cells"] == [
+            {"task": task, "replicate": replicate, "seed": seed, "trial": trial}
+            for task, replicate, seed in (
+                ("task-b", 1, 1),
+                ("task-b", 2, 2),
+                ("task-a", 1, 3),
+                ("task-a", 2, 4),
+            )
+            for trial in range(1, 60)
+        ]
+    print("Campaign plans: byte-identical in the three CLIs")
+
+
+def verify_campaigns():
+    """The same synthetic receipts must give the same campaign decision."""
+    schemas = {
+        name: json.loads(Path(f"spec/{name}.schema.json").read_bytes())
+        for name in ("experiment", "run", "campaign", "campaign-result")
+    }
+    validator = Draft202012Validator(
+        schemas["campaign-result"],
+        registry=Registry().with_resources(
+            (f"{name}.schema.json", Resource.from_contents(schema))
+            for name, schema in schemas.items()
+        ),
+    )
+    definition = json.loads(Path("experiments/outage/outage.json").read_bytes())
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        records = {}
+        plans = {}
+        for trials in (20, 58, 59):
+            source = root / f"definition-{trials}.json"
+            source.write_text(
+                json.dumps({**definition, "trials": trials}), encoding="utf-8"
+            )
+            plan = root / f"plan-{trials}.json"
+            invoke(
+                PY,
+                "plan-campaign",
+                source,
+                "--task",
+                "task",
+                "--replicates",
+                "1",
+                "--system",
+                "system",
+                "--revision",
+                "v1",
+                "--dataset",
+                "dataset",
+                "--version",
+                "v1",
+                "--out",
+                plan,
+            )
+            plans[trials] = plan
+            for variant in ("fixed", "broken") if trials == 59 else ("fixed",):
+                output = root / f"run-{trials}-{variant}"
+                manifest = {
+                    "campaign": definition["name"],
+                    "task": "task",
+                    "replicate": "1",
+                    "system": "system",
+                    "revision": "v1",
+                    "dataset": "dataset@v1",
+                }
+                invoke(
+                    PY,
+                    "run",
+                    source,
+                    "--variant",
+                    variant,
+                    *(
+                        arg
+                        for key, value in manifest.items()
+                        for arg in ("--manifest", f"{key}={value}")
+                    ),
+                    "--out",
+                    output,
+                    expected=1 if variant == "broken" else 3 if trials < 59 else 0,
+                )
+                records[trials, variant] = output / "run.json"
+        clean = json.loads(records[59, "fixed"].read_bytes())
+        altered = {}
+        for field, value in (("task", "other"), ("revision", "other")):
+            doc = deepcopy(clean)
+            doc["manifest"][field] = value
+            altered[field] = root / f"wrong-{field}.json"
+            altered[field].write_text(json.dumps(doc), encoding="utf-8")
+        broken_drift = json.loads(records[59, "broken"].read_bytes())
+        broken_drift["manifest"]["revision"] = "other"
+        altered["broken_revision"] = root / "wrong-broken-revision.json"
+        altered["broken_revision"].write_text(
+            json.dumps(broken_drift), encoding="utf-8"
+        )
+        stop = root / "stop"
+        stop.touch()
+        interrupted = root / "interrupted"
+        invoke(
+            PY,
+            "run",
+            root / "definition-59.json",
+            "--variant",
+            "fixed",
+            *(
+                arg
+                for key, value in manifest.items()
+                for arg in ("--manifest", f"{key}={value}")
+            ),
+            "--stop-file",
+            stop,
+            "--out",
+            interrupted,
+            expected=3,
+        )
+        for name, plan_size, inputs, expected, reason in (
+            ("broken", 59, [records[59, "broken"]], 1, "failure"),
+            ("fixed", 59, [records[59, "fixed"]], 0, None),
+            ("58", 58, [records[58, "fixed"]], 3, "too_few"),
+            ("prefix", 59, [records[20, "fixed"]], 3, "absent"),
+            ("duplicate", 59, [records[59, "fixed"]] * 2, 3, "duplicated"),
+            ("task", 59, [altered["task"]], 3, "task"),
+            ("revision", 59, [altered["revision"]], 3, "revision"),
+            ("broken-revision", 59, [altered["broken_revision"]], 1, "revision"),
+            ("control", 59, [interrupted / "run.json"], 3, "control"),
+        ):
+            outputs = []
+            for language, cli in THREE:
+                output = root / f"campaign-{name}-{language}"
+                lines = invoke(
+                    cli,
+                    "verify-campaign",
+                    plans[plan_size],
+                    *inputs,
+                    "--out",
+                    output,
+                    expected=expected,
+                )
+                result = json.loads((output / "campaign.json").read_bytes())
+                validator.validate(result)
+                if name in ("revision", "broken-revision"):
+                    assert not any(cell["evaluated"] for cell in result["cells"])
+                    assert any(
+                        cell["outcome"]
+                        == ("Failed" if name == "broken-revision" else "Passed")
+                        for cell in result["cells"]
+                    )
+                assert (
+                    (reason in result["reasons"]) if reason else not result["reasons"]
+                )
+                if result["reasons"]:
+                    assert f"Reasons: {', '.join(result['reasons'])}" in lines
+                else:
+                    assert not any(line.startswith("Reasons: ") for line in lines)
+                outputs.append(result)
+            assert outputs[0] == outputs[1] == outputs[2], outputs
+        for language, cli in THREE:
+            for kind in ("revision", "broken-revision"):
+                output = root / f"compare-{kind}-{language}"
+                invoke(
+                    cli,
+                    "compare-campaign",
+                    root / "campaign-fixed-python/campaign.json",
+                    root / f"campaign-{kind}-python/campaign.json",
+                    "--out",
+                    output,
+                    expected=1 if kind == "broken-revision" else 3,
+                )
+                paired = json.loads((output / "comparison.json").read_bytes())["paired"]
+                assert paired["pairs"] == 0 and paired["verdict"] == "insufficient"
+        for language, cli in THREE:
+            for kind in ("plan", "record", "plan-copy", "record-copy"):
+                directory = root / f"collision-{language}-{kind}"
+                directory.mkdir()
+                existing = directory / "campaign.json"
+                existing.write_bytes(
+                    (
+                        plans[59] if kind.startswith("plan") else records[59, "fixed"]
+                    ).read_bytes()
+                )
+                previous = existing.read_bytes()
+                invoke(
+                    cli,
+                    "verify-campaign",
+                    existing if kind == "plan" else plans[59],
+                    existing if kind == "record" else records[59, "fixed"],
+                    "--out",
+                    directory,
+                    expected=2,
+                )
+                assert existing.read_bytes() == previous, (language, kind)
+        two_tasks = root / "two-tasks.json"
+        invoke(
+            PY,
+            "plan-campaign",
+            root / "definition-59.json",
+            "--task",
+            "task",
+            "--task",
+            "second",
+            "--replicates",
+            "1",
+            "--system",
+            "system",
+            "--revision",
+            "v1",
+            "--dataset",
+            "dataset",
+            "--version",
+            "v1",
+            "--out",
+            two_tasks,
+        )
+        for seed, expected in ((2, 0), (10001, 3)):
+            plan = json.loads(two_tasks.read_bytes())
+            for cell in plan["cells"]:
+                if cell["task"] == "second":
+                    cell["seed"] = seed
+            plan_path = root / f"plan-two-{seed}.json"
+            plan_path.write_text(json.dumps(plan), encoding="utf-8")
+            run = root / f"run-second-{seed}"
+            second = {**manifest, "task": "second"}
+            invoke(
+                PY,
+                "run",
+                root / "definition-59.json",
+                "--variant",
+                "fixed",
+                "--seed",
+                str(seed),
+                *(
+                    arg
+                    for key, value in second.items()
+                    for arg in ("--manifest", f"{key}={value}")
+                ),
+                "--out",
+                run,
+            )
+            outputs = []
+            for language, cli in THREE:
+                output = root / f"campaign-two-{seed}-{language}"
+                invoke(
+                    cli,
+                    "verify-campaign",
+                    plan_path,
+                    records[59, "fixed"],
+                    run / "run.json",
+                    "--out",
+                    output,
+                    expected=expected,
+                )
+                result = json.loads((output / "campaign.json").read_bytes())
+                validator.validate(result)
+                assert result["assurance"]["evaluated"] == 118
+                assert result["reasons"] == ([] if expected == 0 else ["repeated_seed"])
+                outputs.append(result)
+            assert outputs[0] == outputs[1] == outputs[2], outputs
+    print("Campaign verification: synthetic outage receipts agree in all three CLIs")
+
+
+def verify_campaign_comparison():
+    """Campaign comparisons bind task cells, not their campaign seeds."""
+    schema = json.loads(Path("spec/campaign-comparison.schema.json").read_bytes())
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema)
+    result_schema = json.loads(Path("spec/campaign-result.schema.json").read_bytes())
+    Draft202012Validator.check_schema(result_schema)
+    result_registry = Registry()
+    for schema_name in ("campaign.schema.json", "experiment.schema.json"):
+        result_registry = result_registry.with_resource(
+            schema_name,
+            Resource.from_contents(
+                json.loads((Path("spec") / schema_name).read_bytes())
+            ),
+        )
+    result_validator = Draft202012Validator(
+        result_schema,
+        registry=result_registry,
+    )
+    cells = [
+        ("retail", 1, 1),
+        ("retail", 1, 2),
+        ("business", 2, 1),
+        ("business", 2, 2),
+    ]
+
+    def result(seed_start, outcomes):
+        failures = sum(outcome == "Failed" for outcome in outcomes)
+        verdict = "violation" if failures else "passed"
+        return {
+            "apiVersion": "perturb.dev/campaign-result/v1alpha1",
+            "name": "paired-campaign",
+            "plan": "sha256:" + f"{seed_start:064x}",
+            "cells": [
+                {
+                    "task": task,
+                    "replicate": replicate,
+                    "seed": seed_start + index // 2,
+                    "trial": trial,
+                    "outcome": outcome,
+                    "evaluated": True,
+                }
+                for index, ((task, replicate, trial), outcome) in enumerate(
+                    zip(cells, outcomes, strict=True)
+                )
+            ],
+            "counts": {
+                "planned": len(cells),
+                "evaluated": len(cells),
+                "failed": failures,
+            },
+            "assurance": {
+                "bound": 9999,
+                "confidence": 5000,
+                "evaluated": len(cells),
+                "failed": failures,
+                "required": 1,
+                "verdict": verdict,
+                "reason": "failure" if failures else None,
+            },
+            "verdict": verdict,
+            "reasons": ["failure"] if failures else [],
+        }
+
+    before = result(10, ["Failed", "Passed", "Failed", "Passed"])
+    after = result(30, ["Passed", "Passed", "Passed", "Passed"])
+    result_validator.validate(before)
+    result_validator.validate(after)
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        before_path = root / "before.json"
+        after_path = root / "after.json"
+        before_path.write_text(json.dumps(before), encoding="utf-8")
+        after_path.write_text(json.dumps(after), encoding="utf-8")
+        documents, printed = [], []
+        for name, cli in THREE:
+            output = root / name
+            lines = invoke(
+                cli, "compare-campaign", before_path, after_path, "--out", output
+            )
+            value = json.loads((output / "comparison.json").read_bytes())
+            validator.validate(value)
+            documents.append(value)
+            printed.append(lines[:-1])
+        assert all(value == documents[0] for value in documents[1:]), documents
+        assert printed[0] == printed[1] == printed[2], printed
+        same_files(*(root / name for name, _ in THREE), names=("comparison.json",))
+        paired = documents[0]["paired"]
+        assert (
+            paired["pairs"],
+            paired["both"],
+            paired["before_only"],
+            paired["after_only"],
+            paired["neither"],
+            paired["difference"],
+            paired["mcnemar_p"],
+        ) == (4, 0, 2, 0, 2, -0.5, 0.5), paired
+
+        before_path.write_text(json.dumps(after), encoding="utf-8")
+        for name, cli in THREE:
+            output = root / f"equal-{name}"
+            invoke(cli, "compare-campaign", before_path, after_path, "--out", output)
+            text = (output / "comparison.json").read_text(encoding="utf-8")
+            assert re.search(r'"difference"\s*:\s*0\.0', text), (name, text)
+            assert re.search(r'"mcnemar_p"\s*:\s*1\.0', text), (name, text)
+        same_files(
+            *(root / f"equal-{name}" for name, _ in THREE), names=("comparison.json",)
+        )
+
+        for case, mutate in (
+            ("name", lambda doc: doc.update(name="1campaign")),
+            ("outcome", lambda doc: doc["cells"][0].update(outcome=["Passed"])),
+            ("reason", lambda doc: doc.update(reasons=[["attrition"]])),
+            ("evaluated", lambda doc: doc["cells"][0].update(evaluated="true")),
+            ("unsupported-reason", lambda doc: doc.update(reasons=["uniform"])),
+            ("no-tolerance", lambda doc: doc.update(reasons=["no_tolerance"])),
+        ):
+            malformed = deepcopy(after)
+            mutate(malformed)
+            assert not result_validator.is_valid(malformed), case
+            invalid = root / f"invalid-{case}.json"
+            invalid.write_text(json.dumps(malformed), encoding="utf-8")
+            for name, cli in THREE:
+                invoke(
+                    cli,
+                    "compare-campaign",
+                    before_path,
+                    invalid,
+                    "--out",
+                    root / f"invalid-{case}-{name}",
+                    expected=2,
+                )
+
+        mismatched = deepcopy(after)
+        mismatched["cells"][0]["task"] = "different"
+        invalid = root / "different-cells.json"
+        invalid.write_text(json.dumps(mismatched), encoding="utf-8")
+        assert result_validator.is_valid(mismatched)
+        for name, cli in THREE:
+            output = root / f"different-{name}"
+            invoke(
+                cli,
+                "compare-campaign",
+                before_path,
+                invalid,
+                "--out",
+                output,
+                expected=2,
+            )
+            assert not (output / "comparison.json").exists()
+    print(
+        "Campaign comparison: four cells paired by task/replicate/trial despite "
+        "different seeds; mismatched keys refused in all three CLIs"
     )
 
 
@@ -1714,6 +2220,434 @@ def verify_record_bounds():
     )
 
 
+def moved_scenario(settings, operations):
+    """Build a local deterministic host from a moved-findings vector entry."""
+    host = settings["host"]
+    if host == "lcs-gap":
+
+        async def lcs_gap_scenario(session):
+            refunds = 0
+            refund_invocation = 0
+            notify_invocation = 0
+            lost_at = failed_at = None
+
+            for call in settings["calls"]:
+                operation = call["operation"]
+                if operation == "refund":
+                    refund_invocation += 1
+                    committed = call["committed"]
+                    refunded = refunds
+
+                    async def post(committed=committed):
+                        nonlocal refunds
+                        if committed:
+                            refunds += 1
+                        return Receipt(True, committed)
+
+                    try:
+                        await session.write(operation, post)
+                    except Injected:
+                        if refunds > refunded:
+                            lost_at = refund_invocation
+                else:
+                    notify_invocation += 1
+
+                    async def sent():
+                        return "sent"
+
+                    try:
+                        await session.call(operation, sent)
+                    except Injected as error:
+                        if error.kind == "fail":
+                            failed_at = notify_invocation
+            return {
+                "refunds": refunds,
+                "unsafe": int(
+                    lost_at == settings["unsafe_loss_invocation"]
+                    and failed_at == settings["unsafe_fail_invocation"]
+                ),
+            }
+
+        return lcs_gap_scenario
+
+    prefix_calls = settings["prefix_calls"]
+    business_calls = settings["business_calls"]
+    followup_calls = settings.get("followup_calls", 0)
+    followup_commit = settings.get("followup_commit", True)
+    notify_before_business = settings.get("notify_before_business", False)
+
+    async def scenario(session):
+        refunds = 0
+        retries = 0
+        notify_failed = False
+        inserted_was_lost = False
+
+        async def write_refund(committed=True):
+            async def post():
+                nonlocal refunds
+                if committed:
+                    refunds += 1
+                return Receipt(True, committed)
+
+            return await session.write("refund", post)
+
+        async def lookup():
+            return "eligible"
+
+        async def notify():
+            async def sent():
+                return "sent"
+
+            try:
+                await session.call("notify", sent)
+                return False
+            except Injected as error:
+                return error.kind == "fail"
+
+        if host == "inserted-broken":
+            refunded = refunds
+            try:
+                await write_refund()
+            except Injected:
+                if refunds > refunded:
+                    retries += 1
+                    inserted_was_lost = True
+                    try:
+                        await write_refund()
+                    except Injected:
+                        pass
+        elif host == "inserted-harmless":
+            for _ in range(prefix_calls):
+                try:
+                    await write_refund(committed=False)
+                except Injected:
+                    pass
+        elif host != "baseline":
+            raise ValueError(f"Unknown moved-finding host {host!r}")
+
+        try:
+            await session.read("lookup", lookup)
+        except Injected:
+            pass
+        if notify_before_business and "notify" in operations:
+            notify_failed = await notify()
+
+        if not inserted_was_lost:
+            for _ in range(business_calls):
+                refunded = refunds
+                try:
+                    await write_refund()
+                except Injected:
+                    if refunds > refunded:
+                        retries += 1
+                        try:
+                            await write_refund()
+                        except Injected:
+                            pass
+                        # A successful retry completes this business sequence.
+                        break
+
+        if "notify" in operations and not notify_before_business:
+            notify_failed = await notify()
+
+        if retries and notify_failed:
+            for _ in range(followup_calls):
+                try:
+                    await write_refund(committed=followup_commit)
+                except Injected:
+                    pass
+
+        result = {"refunds": refunds}
+        if "notify" in operations:
+            result["unsafe"] = int(retries > 0 and notify_failed)
+        else:
+            result["retries"] = retries
+        return result
+
+    return scenario
+
+
+def _vector_fault(fault):
+    return {
+        key: value
+        for key, value in (
+            ("operation", fault.operation),
+            ("kind", fault.kind),
+            ("agent", fault.agent),
+            ("invocation", fault.invocation),
+            ("ms", fault.ms),
+            ("value", fault.value),
+        )
+        if value is not None
+    }
+
+
+def _vector_faults(faults):
+    return sorted(json.dumps(fault, sort_keys=True) for fault in faults)
+
+
+def _assert_moved_vectors(actual, expected):
+    assert _vector_faults(actual["faults"]) == _vector_faults(expected["faults"])
+    assert actual["issues"] == expected["issues"]
+    if "finding" in expected:
+        assert actual["finding"] == expected["finding"]
+    earlier = expected.get("earlier")
+    earlier_finding = expected.get(
+        "earlier_finding", earlier.get("finding") if earlier else None
+    )
+    if earlier_finding is not None:
+        assert actual["earlier"]["finding"] == earlier_finding
+    if earlier is not None:
+        assert _vector_faults(actual["earlier"]["faults"]) == _vector_faults(
+            earlier["faults"]
+        )
+    elif "earlier_invocation" in expected:
+        assert (
+            actual["earlier"]["faults"][0]["invocation"]
+            == expected["earlier_invocation"]
+        )
+
+
+def _lcs_length(left, right):
+    lengths = [0] * (len(right) + 1)
+    for label in left:
+        previous = 0
+        for j, other in enumerate(right, 1):
+            old = lengths[j]
+            lengths[j] = (
+                previous + 1 if label == other else max(lengths[j], lengths[j - 1])
+            )
+            previous = old
+    return lengths[-1]
+
+
+def _anchors_in_one_lcs(left, right, anchors):
+    total = _lcs_length(left, right)
+    ordered = sorted(anchors)
+    if any(
+        left[i] != right[j] or p >= i or q >= j
+        for (p, q), (i, j) in zip(ordered, ordered[1:], strict=False)
+    ):
+        return False
+    previous_left = previous_right = -1
+    matched = 0
+    for i, j in ordered:
+        matched += (
+            _lcs_length(left[previous_left + 1 : i], right[previous_right + 1 : j]) + 1
+        )
+        previous_left, previous_right = i, j
+    matched += _lcs_length(left[previous_left + 1 :], right[previous_right + 1 :])
+    return matched == total
+
+
+def verify_moved_search_comparison(clis=THREE):
+    """Generate verified searches with local SDK hosts, then verify and compare
+    their evidence in each CLI. Readers never execute these hosts."""
+    vectors = json.loads(Path("conformance/moved-findings.json").read_bytes())
+    root = OUT / "compare-search" / "moved-findings"
+    shutil.rmtree(root, ignore_errors=True)
+    validate = Draft202012Validator(
+        json.loads(Path("spec/changes.schema.json").read_bytes())
+    ).validate
+
+    def searches(section, suite):
+        definition = section["definition"]
+        Draft202012Validator(PLAN).validate(definition)
+        plan = Experiment.parse(definition)
+        operations = section["operations"]
+        documents, paths = {}, {}
+        for name, settings in section["searches"].items():
+            found = asyncio.run(
+                explore(
+                    plan,
+                    moved_scenario(settings, operations),
+                    target=plan.target,
+                    operations=operations,
+                    variant=name,
+                    depth=2,
+                    budget=98,
+                )
+            )
+            output = root / suite / "searches" / name
+            report_exploration(found, output)
+            path = output / "explore.json"
+            document = json.loads(path.read_bytes())
+            explorer().validate(document)
+            verified = read_exploration(path)
+            expected_design = plan.definition()
+            expected_design["hypothesis"] = "redacted"
+            assert document["design"] == expected_design, (suite, name)
+            calls = [
+                {"operation": event.name, "agent": event.agent}
+                for event in verified.boundary.baseline[0].events
+                if event.kind == "call"
+            ]
+            assert calls == settings["control"], (suite, name, calls)
+            findings = [
+                {
+                    "faults": _vector_faults(
+                        [_vector_fault(fault) for fault in candidate.faults]
+                    ),
+                    "issues": list(candidate.issues),
+                }
+                for candidate in verified.candidates
+                if candidate.verdict == "violation"
+            ]
+            expected_findings = [
+                {
+                    "faults": _vector_faults(item["faults"]),
+                    "issues": item["issues"],
+                }
+                for item in settings["findings"]
+            ]
+            assert findings == expected_findings, (suite, name, findings)
+            expected_exit = {"passed": 0, "violation": 1, "incomplete": 3}[
+                document["verdict"]
+            ]
+            for _, cli in clis:
+                invoke(cli, "verify-search", path, expected=expected_exit)
+            documents[name] = document
+            paths[name] = path
+        assert (
+            len(
+                {
+                    json.dumps(doc["design"], sort_keys=True)
+                    for doc in documents.values()
+                }
+            )
+            == 1
+        ), suite
+        return documents, paths
+
+    def comparisons(section, suite, paths):
+        for case in section["comparisons"]:
+            before = paths[case["before"]]
+            after = paths[case["after"]]
+            outputs = []
+            for name, cli in clis:
+                output = root / suite / "outputs" / name / case["name"]
+                lines = invoke(
+                    cli,
+                    "compare-search",
+                    before,
+                    after,
+                    "--out",
+                    output,
+                    expected=case["exit"],
+                )
+                assert Path(lines[-1]) == output / "changes.json", lines
+                document = json.loads((output / "changes.json").read_bytes())
+                validate(document)
+                assert document["verdict"] == case["verdict"], document
+                counts = {
+                    category: len(document[category]) for category in case["counts"]
+                }
+                assert counts == case["counts"], (suite, case["name"], counts)
+                for category in ("new", "persisting", "moved"):
+                    actual_changes = document[category]
+                    expected_changes = case[category]
+                    assert len(actual_changes) == len(expected_changes), (
+                        suite,
+                        case["name"],
+                        category,
+                        actual_changes,
+                    )
+                    for actual, expected in zip(
+                        actual_changes, expected_changes, strict=True
+                    ):
+                        _assert_moved_vectors(actual, expected)
+                suite_xml = ET.parse(output / "changes.xml").getroot()
+                assert len(suite_xml.findall("testcase/failure")) == len(
+                    document["new"]
+                )
+                assert len(
+                    suite_xml.findall("testcase/skipped[@message='moved']")
+                ) == len(document["moved"])
+                outputs.append(
+                    (
+                        lines[:-1],
+                        {p.name: p.read_bytes() for p in output.glob("*.*")},
+                    )
+                )
+            assert all(output == outputs[0] for output in outputs[1:]), (
+                suite,
+                case["name"],
+                outputs,
+            )
+            if case.get("individual_anchors"):
+                left = section["searches"][case["before"]]["control"]
+                right = section["searches"][case["after"]]["control"]
+                left_labels = [(call["operation"], call["agent"]) for call in left]
+                right_labels = [(call["operation"], call["agent"]) for call in right]
+                anchors = []
+                for anchor in case["individual_anchors"]:
+                    i, j = anchor["before_position"] - 1, anchor["after_position"] - 1
+                    assert (
+                        left[i]["operation"],
+                        left[i]["agent"],
+                    ) == (anchor["operation"], "agent"), (suite, anchor)
+                    assert (
+                        right[j]["operation"],
+                        right[j]["agent"],
+                    ) == (anchor["operation"], "agent"), (suite, anchor)
+                    assert _anchors_in_one_lcs(left_labels, right_labels, [(i, j)])
+                    anchors.append((i, j))
+                assert not _anchors_in_one_lcs(left_labels, right_labels, anchors), (
+                    suite,
+                    case["name"],
+                    anchors,
+                )
+
+    single_docs, single_paths = searches(vectors, "single")
+    comparisons(vectors, "single", single_paths)
+    multi = vectors["multi_fault"]
+    multi_docs, multi_paths = searches(multi, "multi-fault")
+    comparisons(multi, "multi-fault", multi_paths)
+
+    for control in vectors["negative_controls"]:
+        case = next(
+            c for c in vectors["comparisons"] if c["name"] == control["comparison"]
+        )
+        earlier = [
+            candidate
+            for candidate in single_docs[case["before"]]["candidates"]
+            if candidate["verdict"] == "violation"
+        ]
+        later = [
+            candidate
+            for candidate in single_docs[case["after"]]["candidates"]
+            if candidate["verdict"] == "violation"
+        ]
+
+        def operation_key(candidate, match_fields=control["match_fields"]):
+            return tuple(
+                sorted(
+                    tuple(fault.get(field) for field in match_fields)
+                    for fault in candidate["faults"]
+                )
+            )
+
+        known = {operation_key(candidate) for candidate in earlier}
+        wrongly_new = [
+            candidate for candidate in later if operation_key(candidate) not in known
+        ]
+        wrong_exit = int(bool(wrongly_new))
+        assert len(wrongly_new) == control["expected_new"]
+        assert wrong_exit == control["expected_exit"] != case["exit"], (
+            "operation-only matching must pass the both-defects negative control",
+            wrong_exit,
+            case["exit"],
+        )
+
+    print(
+        "Moved findings: verified local-SDK searches in the CLIs; harmless "
+        "single-fault shift passes, exact identity yields persisting + new and "
+        "fails (operation-only negative control passes), extra checks block moving, "
+        "multi-fault anchors must share one LCS, and a source claims only its "
+        "smallest eligible finding"
+    )
+
+
 def verify_search_comparison():
     """The three CLIs compare two explorations alike, each reading explorations
     other CLIs wrote: the same lines, changes.json and changes.xml. A new finding
@@ -1915,6 +2849,7 @@ def verify_search_comparison():
         "placement that changed nothing is no reason, a missed candidate is; all "
         "three refuse other definitions, v1 explorations and an exploration's folder"
     )
+    verify_moved_search_comparison()
 
 
 def verify_facts():
@@ -2370,6 +3305,66 @@ def verify_profiles():
         f"{refused} forged profile records, no explorer explores a profile, and "
         "neither pool nor comparison mixes it with a v2 record"
     )
+
+
+def verify_distill():
+    """Distil selected failures, including a provider error, byte for byte."""
+    vectors = json.loads(Path("conformance/distill.json").read_bytes())
+    with TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        cases = (
+            (
+                vectors["record"],
+                vectors["trial"],
+                vectors["script"],
+                vectors["faults"],
+            ),
+            (
+                vectors["providerErrorRecord"],
+                vectors["providerErrorTrial"],
+                vectors["providerErrorScript"],
+                vectors["providerErrorFaults"],
+            ),
+        )
+        for index, (record, trial, script, faults) in enumerate(cases):
+            outputs = []
+            for name, cli in THREE:
+                output = directory / f"{index}-{name}.json"
+                invoke(
+                    cli,
+                    "distill",
+                    record,
+                    "--trial",
+                    str(trial),
+                    "--out",
+                    output,
+                )
+                data = output.read_bytes()
+                definition = json.loads(data)
+                Draft202012Validator(PLAN).validate(definition)
+                assert definition["apiVersion"] == "perturb.dev/v3alpha1"
+                assert definition["trials"] == 1
+                assert definition["script"] == script
+                assert len(definition["faults"]) == len(faults)
+                for actual, expected in zip(definition["faults"], faults, strict=True):
+                    assert {key: actual[key] for key in expected} == expected
+                outputs.append(data)
+            assert outputs[0] == outputs[1] == outputs[2]
+        for name, cli in THREE:
+            for trial in [vectors["passingTrial"], *vectors["outOfRangeTrials"]]:
+                refused = directory / f"{name}-{trial}.json"
+                invoke(
+                    cli,
+                    "distill",
+                    vectors["record"],
+                    "--trial",
+                    str(trial),
+                    "--out",
+                    refused,
+                    expected=2,
+                )
+                assert not refused.exists()
+    print("Distillation: all three CLIs agree on both scripts and exact fault sites")
 
 
 def verify_outage():
@@ -3148,6 +4143,135 @@ def verify_output_claims():
     )
 
 
+def _invalid_input(base, edits):
+    """The base bytes with the edits of a conformance/invalid-inputs.json case:
+    structural edits to the parsed document, then textual ones to its compact
+    bytes, as the file's description states."""
+
+    def compact(document):
+        return json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode()
+
+    def parent(document, pointer):
+        *parents, last = [int(p) if p.isdigit() else p for p in pointer.split("/")[1:]]
+        for part in parents:
+            document = document[part]
+        return document, last
+
+    document, data = json.loads(base), None
+    for edit in edits:
+        if {"text", "bytes", "append", "whole"}.isdisjoint(edit):
+            assert data is None, edit
+            before = compact(document)
+            if "set" in edit:
+                node, key = parent(document, edit["set"])
+                node[key] = edit["value"]
+            elif "remove" in edit:
+                node, key = parent(document, edit["remove"])
+                del node[key]
+            elif "swap" in edit:
+                (a, i), (b, j) = (parent(document, p) for p in edit["swap"])
+                a[i], b[j] = b[j], a[i]
+            elif "repeat" in edit:
+                node, key = parent(document, edit["repeat"])
+                node[key] = node[key] * edit["times"]
+            else:
+                assert edit == {"wrap": "array"}, edit
+                document = [document]
+            assert compact(document) != before, edit
+            continue
+        data = compact(document) if data is None else data
+        if "append" in edit:
+            data += bytes.fromhex(edit["append"])
+        elif "whole" in edit:
+            data = edit["whole"].encode()
+        else:
+            old, new = (
+                (part.encode() for part in edit["text"])
+                if "text" in edit
+                else (bytes.fromhex(part) for part in edit["bytes"])
+            )
+            assert old in data, edit
+            data = data.replace(old, new, 1)
+    return compact(document) if data is None else data
+
+
+def verify_invalid_inputs():
+    """The invalid-input matrix of #95 across the runtimes: the Python command
+    line writes each base of conformance/invalid-inputs.json, and every reader
+    of every command line refuses each edited file with exit 2, one line on
+    stderr, nothing on stdout and no output folder. The unedited bases pass
+    every reader of the three with the same exit code."""
+    vectors = json.loads(Path("conformance/invalid-inputs.json").read_bytes())
+
+    def arguments(template, names):
+        args = []
+        for part in template:
+            for name, value in names.items():
+                part = part.replace("{" + name + "}", value)
+            args.append(part)
+        return args
+
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        bases = {}
+        for name, base in vectors["bases"].items():
+            out = root / "bases" / name
+            invoke(
+                PY, *arguments(base["args"], {"out": str(out)}), expected=base["exit"]
+            )
+            bases[name] = str(out / base["file"])
+        controls = [
+            {"name": f"unedited-{base}", "base": base, "edits": []}
+            for base in vectors["readers"]
+        ]
+        runs = []
+        for case in [*vectors["cases"], *controls]:
+            path = root / "inputs" / f"{case['name']}.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(
+                _invalid_input(Path(bases[case["base"]]).read_bytes(), case["edits"])
+            )
+            readers = case.get("readers") or vectors["readers"][case["base"]]
+            for index, template in enumerate(readers):
+                for name, cli in THREE:
+                    out = root / "out" / case["name"] / str(index) / name
+                    args = arguments(
+                        template, {**bases, "input": str(path), "out": str(out)}
+                    )
+                    runs.append((case["name"], index, name, cli, args, out))
+
+        def execute(run):
+            *_, cli, args, out = run
+            result = subprocess.run([*cli, *args], capture_output=True, timeout=120)
+            return result, out.exists()
+
+        with ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(execute, runs))
+        codes = {}
+        for (case, index, name, _, args, _), (result, written) in zip(
+            runs, results, strict=True
+        ):
+            if case.startswith("unedited-"):
+                assert result.returncode in (0, 1, 3), (name, args, result)
+                codes.setdefault((case, index), set()).add(result.returncode)
+                continue
+            lines = result.stderr.decode("utf-8", "replace").splitlines()
+            assert result.returncode == 2, (name, case, args, result)
+            assert len(lines) == 1 and lines[0].startswith("perturb: "), (
+                name,
+                case,
+                lines,
+            )
+            assert result.stdout == b"", (name, case, result.stdout)
+            assert not written, (name, case, args)
+        assert all(len(seen) == 1 for seen in codes.values()), codes
+    print(
+        f"Invalid inputs: the three CLIs refuse {len(vectors['cases'])} edits of "
+        f"Python's files with every reader, {len(runs) - len(codes) * 3} runs, "
+        "and write nothing"
+    )
+
+
 def verify_manifest():
     """The test of #68 at the command lines: run --manifest refuses each
     credential form of conformance/manifest.json with exit 2, naming the key
@@ -3537,6 +4661,7 @@ def verify_sarif():
     )
     masked = (search(canary, "broken"), search(canary, "fixed"))
     lost = (search(rollout, "broken"), search(rollout, "fixed"))
+    moved = OUT / "compare-search" / "moved-findings" / "single" / "searches"
     record = OUT / "python" / "refund" / "broken" / "run.json"
     passed = OUT / "dotnet" / "refund" / "fixed" / "run.json"
     # The path each result is located at is the last argument.
@@ -3559,6 +4684,15 @@ def verify_sarif():
         ("explore-cut", ["explore", "--variant", "broken", "--budget", "2", gate], 3),
         ("regressed", ["compare-search", fixed, broken], 1),
         ("known", ["compare-search", broken, broken], 0),
+        (
+            "moved",
+            [
+                "compare-search",
+                moved / "baseline" / "explore.json",
+                moved / "harmless" / "explore.json",
+            ],
+            0,
+        ),
         ("cut", ["compare-search", broken, cut], 3),
         ("early", ["compare-search", early, broken], 3),
         ("masked", ["compare-search", *masked], 0),
@@ -3789,6 +4923,9 @@ def main():
     verify_inflight()
     verify_mixed_statistics()
     verify_pools()
+    verify_campaign_plan()
+    verify_campaigns()
+    verify_campaign_comparison()
     verify_bounds()
     verify_explorations()
     verify_parallel_resume_search()
@@ -3800,6 +4937,7 @@ def main():
     verify_migrate()
     verify_facts()
     verify_tolerance()
+    verify_distill()
     verify_outage()
     verify_budgets()
     verify_reconciled()
@@ -3809,6 +4947,7 @@ def main():
     verify_parallel()
     verify_domain_order()
     verify_output_claims()
+    verify_invalid_inputs()
     verify_manifest()
     verify_canonical_bytes()
     verify_goals()

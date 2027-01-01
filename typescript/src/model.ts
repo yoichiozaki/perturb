@@ -1187,6 +1187,47 @@ function profileCase(
   return new ProfileCase(name, value);
 }
 
+/** An empty array is a text answer. A provider failure carries no response payload. */
+export type RecordedTurn =
+  | readonly string[]
+  | { readonly unordered: readonly string[] }
+  | { readonly error: "provider" };
+
+export interface RecordedScript {
+  readonly operation: string;
+  readonly control: readonly RecordedTurn[];
+  readonly treatment: readonly RecordedTurn[];
+}
+
+function recordedTurns(raw: unknown): RecordedTurn[] {
+  if (!Array.isArray(raw) || raw.length > 256) refuse("Each arm has at most 256 recorded turns");
+  return Array.from(raw, (turn): RecordedTurn => {
+    if (Array.isArray(turn)) {
+      if (turn.length > 16) refuse("A recorded turn has at most 16 tools");
+      return Array.from(turn, label);
+    }
+    if (isObject(turn) && has(turn, "error")) {
+      if (fields(turn, "error")["error"] !== "provider") refuse("A recorded error must be provider");
+      return { error: "provider" };
+    }
+    const group = fields(turn, "unordered");
+    const unordered = Array.from(items(group["unordered"], 16), label);
+    if (unordered.some((name, i) => i > 0 && name < unordered[i - 1]!)) {
+      refuse("List unordered tools in ordinal order");
+    }
+    return { unordered };
+  });
+}
+
+function recordedScript(value: unknown): RecordedScript {
+  const obj = fields(value, "operation control treatment");
+  return {
+    operation: label(obj["operation"]),
+    control: recordedTurns(obj["control"]),
+    treatment: recordedTurns(obj["treatment"]),
+  };
+}
+
 export interface ValidateOptions {
   /** The registered custom fault kinds. */
   readonly custom?: ReadonlySet<string>;
@@ -1225,6 +1266,7 @@ export class Experiment {
      * the case its one fault delivers (v3alpha1, ADR 0028).
      */
     readonly profile: ProfileCase | null = null,
+    readonly script: RecordedScript | null = null,
   ) {}
 
   /** Whether runs keep a virtual clock in their records (ADR 0030). */
@@ -1246,12 +1288,14 @@ export class Experiment {
       "apiVersion name target hypothesis trials seed faults checks",
       legacy
         ? "max_calls"
-        : "max_calls deadline_ms facts profile sampling tolerance confidence domains",
+        : "max_calls deadline_ms facts profile sampling tolerance confidence domains script",
     );
     const version = obj["apiVersion"];
     if (version !== VERSION && version !== LEGACY && version !== V3) {
       refuse(`Use apiVersion ${VERSION}`);
     }
+    if (version !== V3 && has(obj, "script")) refuse(`A recorded script needs apiVersion ${V3}`);
+    const script = has(obj, "script") ? recordedScript(obj["script"]) : null;
     const hypothesis = obj["hypothesis"];
     if (
       typeof hypothesis !== "string" ||
@@ -1363,6 +1407,7 @@ export class Experiment {
       facts,
       declared,
       profile,
+      script,
     );
   }
 
@@ -1405,6 +1450,7 @@ export class Experiment {
       this.facts,
       this.domains,
       this.profile,
+      this.script,
     );
   }
 
@@ -1449,10 +1495,10 @@ export class Experiment {
     if (this.sampling !== null) doc["sampling"] = this.sampling;
     if (this.tolerance !== null) doc["tolerance"] = this.tolerance;
     if (this.confidence !== null) doc["confidence"] = this.confidence;
-    // The domains come last.
     if (this.domains.length > 0) {
       doc["domains"] = Object.fromEntries(this.domains.map((d) => [d.name, [...d.operations]]));
     }
+    if (this.script !== null) doc["script"] = recordedScript(this.script);
     return doc;
   }
 
@@ -1513,6 +1559,14 @@ export class Experiment {
         if (!operations.has(member)) {
           refuse(`Domain '${d.name}' names '${member}'; register that operation before running`);
         }
+      }
+    }
+    if (this.script !== null) {
+      const tools = [...this.script.control, ...this.script.treatment].flatMap((turn) =>
+        "error" in turn ? [] : "unordered" in turn ? turn.unordered : turn,
+      );
+      for (const name of [this.script.operation, ...tools]) {
+        if (!operations.has(name)) refuse(`Script names '${name}'; register that operation before running`);
       }
     }
     this.faults.forEach((f, index) => {
@@ -1689,7 +1743,8 @@ const SHAPES: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map(
   Object.entries({
     definition:
       "name target hypothesis faults:rule checks:check facts:declaration trials seed max_calls deadline_ms " +
-      "profile:profile sampling tolerance confidence domains:map",
+      "profile:profile sampling tolerance confidence domains:map script:script",
+    script: "operation control treatment",
     rule: "operation kind agent after invocation chance start end limit ms value domain until calls",
     check:
       "kind metric limit event prior reset then steps name reference operation role min max per grant consume " +
@@ -1718,10 +1773,12 @@ const SHAPES: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map(
     call: "after operation agent invocation ordinal capability committed concurrent offers phase",
     omitted: "incompatible superset varied alone budget stopped size",
     changes:
-      "name target before:side after:side verdict new:change persisting:change masked:change unsearched:change " +
-      "fixed:change unresolved:change lost:lost reasons registered:registrations manifest:entry",
+      "name target before:side after:side verdict new:change persisting:change moved:moved masked:change " +
+      "unsearched:change fixed:change unresolved:change lost:lost reasons registered:registrations manifest:entry",
     side: "variant depth budget control complete verdict candidates findings",
     change: "finding faults:exact issues before after by",
+    moved: "finding faults:exact issues before after earlier:earlier",
+    earlier: "finding faults:exact",
     lost: "faults:exact operation agent invocation trials",
     registrations: "added:registered removed:registered",
     entry: "entry before after",

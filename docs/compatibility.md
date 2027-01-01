@@ -20,13 +20,47 @@ The `perturb-agents` wheel and the `Perturb`, `Perturb.Cli` and `Perturb.Extensi
 
 `conformance/fitness.py` compares the exported API of both SDKs and all adapters with the snapshot on every build, so an unintended change fails CI. The snapshot covers declarations, not every runtime behavior; the conformance vectors and the [compatibility corpus](#compatibility-corpus) cover behavior.
 
+Python adds `perturb.adapters.sync.scenario` for manually written synchronous
+scenarios and `perturb.adapters.sync.send` for a synchronous `attach` send ([ADR 0076](adr/0076-synchronous-python-agents.md)). Existing APIs,
+definitions and records are unchanged: `attach` still calls an unwrapped `send`
+on the event loop and awaits its result. A `send` that returns
+anything but an awaitable, whose awaited result is itself an awaitable or a
+generator, or that raises `HarnessError`, now ends the arm as
+Infrastructure Error; it was recorded as the agent's failure, or as an answer,
+which could pass with `answers=False`. The plain-tool and HTTP adapters support synchronous
+tools and clients.
+
 Each runtime states the same release: the version of the newest released heading of [`CHANGELOG.md`](../CHANGELOG.md), with `-preview` in the TypeScript package until it is supported. Completing a milestone raises the SDK constants and package files of all three together with a new heading, and `conformance/fitness.py` fails when one differs ([ADR 0049](adr/0049-release-hygiene.md)). `perturb.version` in a record's manifest is that version.
 
 The unreleased TypeScript `perturb-agents/tools` subpath adds tool definition instrumentation without changing record or definition formats. Async generator definitions and async iterable results are refused; synchronous definitions are wrapped with an accurately mapped promise return type. Constructed OpenAI Agents SDK tools and automatic discovery are not yet supported; instrument OpenAI tool options before construction. Unsupported definitions are refused ([ADR 0077](adr/0077-typescript-tools.md)).
 
+The unreleased TypeScript `perturb-agents/scripted` subpath adds `ScriptedModel`, an offline model for the OpenAI SDKs. It changes no record or definition format, and the Python and C# models keep their behaviour, which the shared vectors in [`conformance/scripted-model.json`](../conformance/scripted-model.json) now pin ([ADR 0084](adr/0084-typescript-scripted-model.md)).
+
 ## Contract versions
 
+Distilled scripts are opt-in `v3alpha1` definitions with separate required
+`control` and `treatment` turn lists. A provider-error turn is
+`{"error":"provider"}`; it contains no provider message. Older readers reject
+`script` and the `diverged` issue; upgrade all writers and readers before
+sharing a distilled definition or its records. Existing definitions and
+records without a script keep their meaning. The TypeScript engine replays
+scripts through `RecordedModel` from `perturb-agents/scripted`, as Python and
+C# do through their recorded models. `[]` represents a
+text response regardless of finality; adapters synthesize text from turn
+position rather than retaining the original reply, and the host controls
+whether another request follows.
+
 The wire format has its own version, separate from the package version:
+
+Campaign plans and results are opt-in `perturb.dev/campaign/v1alpha1` and
+`perturb.dev/campaign-result/v1alpha1` documents
+([ADR 0078](adr/0078-predeclared-campaigns.md)). They do not change existing
+definitions, run records, pooling or seed-based comparisons. A historical
+record can be used in a campaign only when its v3 host manifest contains the
+declared campaign and cell identities; missing work is not inferred or dropped.
+The output-folder claim accepts `campaign` and refuses to mix `campaign.json`
+with other commands' evidence. Other writers likewise refuse a campaign folder.
+Python's `reporting.Output` and TypeScript's `Output` gain the `campaign` value.
 
 | Contract | Packages that write it | Readers |
 |---|---|---|
@@ -226,7 +260,7 @@ Public API changes: the candidate verdict may be `ineffective` (Python `Candidat
 
 ### What the earlier search could not see (1.19.0)
 
-`compare-search` now sorts each later finding into four kinds and reports the calls the later search stopped covering ([#53](https://github.com/yoichiozaki/perturb/issues/53), [ADR 0039](adr/0039-search-comparison.md)). For the same two explorations, four outcomes change:
+This change sorted each later finding into four kinds and reported the calls the later search stopped covering ([#53](https://github.com/yoichiozaki/perturb/issues/53), [ADR 0039](adr/0039-search-comparison.md)); the later moved-findings change adds a fifth kind. For the same two explorations, four outcomes changed:
 
 - A later finding whose fault set contains baseline findings, so that the baseline never ran it, was `new` and exited 1. It is now `masked`, with `by` naming those findings, and exits 0, or 3 when it breaks a check none of them broke. `experiments/compare/canary.json` broken to fixed exits 0 with 4 masked and 2 fixed.
 - A later finding the baseline could not have covered was `new` and exited 1: more faults than the baseline's `depth`, a kind the baseline did not register, a baseline cut by its budget or a stop, or an unfinished baseline candidate inside the set. It is now `unsearched` and exits 3: explore the baseline again with the same depth, budget and kinds.
@@ -444,6 +478,14 @@ A `perturb.dev/v3alpha1` definition may state a `calls` check, and a `v3alpha1` 
 - **Built-in targets.** The registry gains `search`.
 - **API.** Python `Check` gains `agent` as its last field and C# `Check` the init property `Agent`; TypeScript `Check` gains `agent` and `FactCheckFields` an optional `agent`. The Python `Harness` gains `limit(operation, *, at_most)` and `limits`, and the C# `Harness` gains `Limit(operation, atMost)`.
 
+### Findings that moved (unreleased)
+
+`compare-search` now recognizes a finding that shifted to a corresponding call instead of treating the shifted fault set as new ([#87](https://github.com/yoichiozaki/perturb/issues/87), [ADR 0059](adr/0059-moved-findings.md)). An exact earlier finding takes priority, but an earlier passed candidate alone does not prevent a move. Any LCS alignment can establish correspondence, but one alignment must cover all faults in the finding. Each sequence contains `(operation, agent)` for every `kind=call` event of the first control trial in that search's `boundary.baseline`, in event order. Earlier findings are claimed once, in before order, and eligible claims use the smallest invocation tuple in the later candidate's existing fault order. The later finding's broken checks must be a subset of the earlier finding's broken checks.
+
+No moved finding is inferred when either search has no boundary. A moved finding persists, does not fail the gate, and `changes.json` names both sides: the later `finding` and `faults` and the earlier `earlier.finding` and `earlier.faults`. JUnit reports a moved finding as skipped. The `identity-precedence` vector shows that an earlier finding matched by exact identity cannot also be claimed by a move; a shifted later finding with no unclaimed earlier finding is new regardless of its checks.
+
+`changes.json` gains `moved`; `changes.xml` gains a skipped `moved` testcase. The public API's `SearchComparison` gains the moved list and the move item gains `earlier`. Records, definitions and `explore.json` do not change. A moved finding is not fixed or unresolved.
+
 ### Reconciled facts (1.20.0)
 
 A `perturb.dev/v3alpha1` fact names the call that reported it, and a definition may state a `reconciled` check ([ADR 0063](adr/0063-reconciled-facts.md), [#78](https://github.com/yoichiozaki/perturb/issues/78)). `v1` definitions and records and `v2` semantic records do not change.
@@ -587,6 +629,13 @@ The three command lines gain `perturb migrate PATH [--check] [--out PATH]` ([ADR
 - **What to do.** Run `perturb migrate experiments --check` to see what would change, then `perturb migrate experiments` to rewrite the files that change, or `--out` to write them elsewhere. Run each migrated definition broken and fixed and compare the exit codes with the old ones before committing: the lines name what may change, and a run shows whether it did. The shipped `v1alpha1` and `v1` definitions and `v2` plans of one case all keep their exit codes.
 - **Records.** Migrate refuses a record. Keep old records as they are; `replay`, `report` and `compare` read them under their own contract.
 - **Usage.** The usage text and the choice list of an unknown command name `migrate`, in the three command lines.
+
+### Schemas for the derived files (1.21.0)
+
+[`spec/stats.schema.json`](../spec/stats.schema.json), [`spec/pool.schema.json`](../spec/pool.schema.json) and [`spec/comparison.schema.json`](../spec/comparison.schema.json) state the shapes of `stats.json`, `pool.json` and `comparison.json` ([#95](https://github.com/yoichiozaki/perturb/issues/95)). No writer, reader, file or exit code changes: the schemas describe what every 1.x version writes, for `v1` and `v3alpha1` records alike.
+
+- **References.** `pool.schema.json` and `comparison.schema.json` refer to `stats.schema.json` by that name, as `explore.schema.json` refers to `run.schema.json`, so a validator needs the three in one registry or folder.
+- **Conditions.** Beyond types and ranges the schemas relate fields that depend on each other, for example that nothing evaluated has no rate, that an `exact` comparison has no interval, and that `improved` has a negative difference. The [contract](../spec/contract.md) lists the relations no schema can state.
 
 ### Reproducible NuGet packages (1.21.0)
 

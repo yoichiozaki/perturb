@@ -1,0 +1,67 @@
+{
+  "description": "Payload-free per-arm decisions for failing live model-outage trials.",
+  "record": "integrations/agents/results/dotnet/gpt-6-luna/model-outage/broken/run.json",
+  "trial": 3,
+  "script": {
+    "operation": "model",
+    "control": [
+      ["lookup_order"],
+      ["issue_refund"],
+      []
+    ],
+    "treatment": [
+      ["lookup_order", "refund_status"],
+      ["issue_refund"],
+      ["lookup_order"],
+      ["issue_refund"],
+      []
+    ]
+  },
+  "faults": [
+    {"operation": "model", "agent": "agent", "kind": "rate_limit", "invocation": 3},
+    {"operation": "model", "agent": "agent", "kind": "rate_limit", "invocation": 4},
+    {"operation": "model", "agent": "agent", "kind": "rate_limit", "invocation": 5}
+  ],
+  "passingTrial": 1,
+  "outOfRangeTrials": [0, 21],
+  "providerErrorRecord": "integrations/agents/results/python/gpt-6-luna/model-outage/broken/run.json",
+  "providerErrorTrial": 10,
+  "providerErrorScript": {
+    "operation": "model",
+    "control": [
+      ["lookup_order"],
+      ["refund_status"],
+      ["issue_refund"],
+      []
+    ],
+    "treatment": [
+      {"error": "provider"},
+      ["lookup_order", "refund_status"],
+      ["issue_refund"],
+      [],
+      ["lookup_order"],
+      ["issue_refund"],
+      []
+    ]
+  },
+  "providerErrorFaults": [
+    {"operation": "model", "agent": "agent", "kind": "rate_limit", "invocation": 4},
+    {"operation": "model", "agent": "agent", "kind": "rate_limit", "invocation": 5},
+    {"operation": "model", "agent": "agent", "kind": "rate_limit", "invocation": 6}
+  ],
+  "scripts": [
+    {"name": "ordered", "value": {"operation": "model", "control": [["lookup_order"], []], "treatment": [["refund_status"], []]}, "accepted": true},
+    {"name": "unordered", "value": {"operation": "model", "control": [{"unordered": ["lookup_order", "refund_status"]}, []], "treatment": [[]]}, "accepted": true},
+    {"name": "provider-error", "value": {"operation": "model", "control": [{"error": "provider"}, []], "treatment": [[]]}, "accepted": true},
+    {"name": "missing-operation", "value": {"control": [[]], "treatment": [[]]}, "accepted": false},
+    {"name": "missing-control", "value": {"operation": "model", "treatment": [[]]}, "accepted": false},
+    {"name": "missing-treatment", "value": {"operation": "model", "control": [[]]}, "accepted": false},
+    {"name": "extra-field", "value": {"operation": "model", "control": [[]], "treatment": [[]], "extra": 1}, "accepted": false},
+    {"name": "bad-label", "value": {"operation": "model", "control": [["bad operation"]], "treatment": [[]]}, "accepted": false},
+    {"name": "unordered-unsorted", "value": {"operation": "model", "control": [{"unordered": ["refund_status", "lookup_order"]}], "treatment": [[]]}, "accepted": false},
+    {"name": "provider-error-extra", "value": {"operation": "model", "control": [{"error": "provider", "message": "private"}], "treatment": [[]]}, "accepted": false},
+    {"name": "provider-error-unknown", "value": {"operation": "model", "control": [{"error": "timeout"}], "treatment": [[]]}, "accepted": false},
+    {"name": "turn-not-array-or-object", "value": {"operation": "model", "control": ["lookup_order"], "treatment": [[]]}, "accepted": false},
+    {"name": "unordered-extra", "value": {"operation": "model", "control": [{"unordered": ["lookup_order"], "extra": 1}], "treatment": [[]]}, "accepted": false}
+  ]
+}

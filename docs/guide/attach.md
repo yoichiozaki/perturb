@@ -12,6 +12,27 @@ When the agent already exists, you do not write the scenario: the harness writes
 - `environment()`: a function that builds a fresh system of record, such as an in-memory CRM. It may be a context manager, or have `aclose`/`close` (`IDisposable`/`IAsyncDisposable` in C#); the harness closes it after each arm. The harness follows each environment's and agent's identity and refuses one an earlier arm used; it refuses before any arm one whose identity it cannot follow: in Python a `dict`, a `list`, `None` or an instance with `__slots__` and no `__weakref__`, in C# `null` or a value type. Return an instance of a class of your own that holds it ([ADR 0047](../adr/0047-reproduce-what-is-stated.md));
 - `send(agent, prompt)`: the host's request handler.
 
+In Python `send` runs on the arm's event loop and returns an awaitable. If your
+handler is synchronous, opt in to a worker thread with
+`send=perturb.adapters.sync.send(handler)`: each arm runs it in a daemon thread of
+its own, with a copy of the current context. Without the wrapper a handler that
+blocks holds up the deadline, and one that returns anything but an awaitable ends the
+arm as Infrastructure Error. So does a wrapped handler that returns an awaitable or a
+generator, whose work has not run, and an `async def` handler whose result is itself
+an awaitable or a generator. A deadline abandons the worker, not the underlying
+thread: its external effects may continue after the arm ends, so isolate them
+per arm. Synchronous plain tools and HTTP clients run their blocking work in
+the worker thread; the adapter submits the operation to the arm's event loop
+and waits for the result.
+
+A synchronous tool's commit probe and stale fixture run in the worker thread that
+called the tool. The harness calls `environment()`, the `agent` factory and each rule's `measure`,
+and closes the environment, on the event loop, not in the worker. A resource
+bound to the thread that made it, such as a default `sqlite3` connection opened
+in `environment()`, therefore fails in a synchronous tool. Open it with
+`check_same_thread=False`, or keep the database's path in the environment and
+open a connection for each use.
+
 Then you register the tools and state the rules:
 
 | Option | Meaning |
@@ -122,7 +143,7 @@ return await PerturbHost.RunAsync(args, variant => Support.Harness(variant), "ma
 `perturb init --agent NAME` writes a toy refund agent with one invariant and one goal, and its host, into the current folder, with the variants `main` and `broken`: the main agent checks a refund's status before it tries again, and the broken one retries blindly, so a lost reply refunds twice. Python writes `toy_agent.py` and `perturb_host.py` for `plain`, `agent-framework`, `openai-agents` or `langgraph`; C# writes `PerturbHost.csproj`, `Program.cs` and `ToyAgent.cs` for `plain` or `extensions-ai`, pinned to the SDK's version. Neither overwrites a file, and C# refuses a folder that holds any `.cs` or `.csproj`, which its project would compile. `python perturb_host.py accept --baseline perturb-baseline` (`dotnet run -- accept ...`) then writes the baseline, and `gate --baseline perturb-baseline --variant broken` exits 1 after printing:
 
 ```text
-refund main to broken: violation; 1 new, 0 persisting, 0 masked, 0 unsearched, 0 fixed, 0 unresolved, 0 lost
+refund main to broken: violation; 1 new, 0 persisting, 0 moved, 0 masked, 0 unsearched, 0 fixed, 0 unresolved, 0 lost
   new finding-1: response_loss on issue_refund #1 by refunds (before: passed): check-1
 perturb-gate/changes
 ```

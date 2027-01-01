@@ -135,7 +135,7 @@ def test_the_gate_compares_each_case_with_the_baseline(capsys, tmp_path, monkeyp
     assert code == 1
     lines = out.splitlines()
     assert lines[0] == (
-        "charge fixed to naive: violation; 1 new, 0 persisting, 0 masked, "
+        "charge fixed to naive: violation; 1 new, 0 persisting, 0 moved, 0 masked, "
         "0 unsearched, 0 fixed, 0 unresolved, 0 lost"
     )
     assert "  new finding-1: response_loss on charge #1 by shop (before: passed): " in (

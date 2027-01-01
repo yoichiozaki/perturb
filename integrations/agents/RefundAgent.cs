@@ -2,7 +2,8 @@
 // The C# twin of refund_agent.py: same experiment files, tools, prompts, scripted model and host behavior.
 // "--model scripted" replays deterministic model responses through the real SDK stack with no network, on the
 // Chat Completions API by default or on the Responses API with "--api responses".
-// Any other value is an Azure OpenAI deployment reached with Microsoft Entra ID through the Azure CLI login
+// A definition with "script" selects the recorded model instead, offline only, with synthetic function arguments.
+// Otherwise deployment names select Azure OpenAI reached with Microsoft Entra ID through the Azure CLI login
 // (PERTURB_AZURE_OPENAI_ENDPOINT, for example https://<account>.openai.azure.com/openai/v1/). "--api responses"
 // uses the Responses API; some reasoning models accept function tools only there.
 // "--tools mcp" serves the same tools from an MCP server in the same process, annotated read-only except
@@ -63,8 +64,8 @@ if (args.Contains("--test-mcp"))
 var options = Arguments.Parse(args);
 var operations = options.Tools == "mcp" ? await RefundScenario.ServedOperationsAsync() : RefundScenario.Operations;
 var registry = new ScenarioRegistry();
-registry.Register("agent-refund", operations,
-    variant => new RefundScenario(variant, Clients.Factory(options.Model, options.Api), options.Tools,
+registry.RegisterRecorded("agent-refund", operations,
+    (variant, script) => new RefundScenario(variant, Clients.Factory(options.Model, options.Api, recorded: script), options.Tools,
         options.Instrument, options.Transport, options.Sessions));
 // The HTTP kinds, the MCP and A2A wire kinds, and the kind that answers a server tool call with a JSON-RPC error.
 var faults = new Dictionary<string, FaultHandler>(FaultHttpHandler.Faults)
@@ -78,6 +79,11 @@ Experiment experiment;
 try
 {
     experiment = runner.Parse(File.ReadAllText(options.Experiment));
+    if (experiment.Script is { } recorded && (options.Model != "scripted" || options.Tools != "function"
+        || options.Transcript is not null || options.Explore || recorded.Operation != "model"
+        || recorded.Control.Concat(recorded.Treatment).Any(t => t.Tools.Contains("model"))))
+        throw new FormatException("A recorded script requires an offline function-tool run " +
+            "with model as the model operation and no transcript.");
 }
 catch (FormatException error)
 {
@@ -101,7 +107,7 @@ if (options.Explore)
 }
 var manifest = new Dictionary<string, string>
 {
-    ["model"] = options.Model,
+    ["model"] = experiment.Script is null ? options.Model : "recorded",
     ["api"] = options.Api,
     ["prompt"] = Experiment.Fingerprint(RefundScenario.Prompts[options.Variant]),
     ["tools"] = Experiment.Fingerprint(RefundScenario.ToolsText(operations)),
@@ -122,6 +128,12 @@ if (options.Transport == "http")
     manifest["mcp.server"] = $"ModelContextProtocol.AspNetCore {Clients.Version(typeof(HttpMcpServerBuilderExtensions))}";
 }
 if (options.Commit is { } commit) manifest["commit"] = commit;
+foreach (string item in options.Manifest)
+{
+    int separator = item.IndexOf('=');
+    if (separator < 1 || !manifest.TryAdd(item[..separator], item[(separator + 1)..]))
+        throw new ArgumentException("Manifest entries need unique KEY=VALUE values and cannot replace host provenance.");
+}
 var result = await runner.RunAsync(experiment, options.Variant, manifest: manifest);
 Reports.Write(result, options.Out);
 if (options.Transcript is { } transcript)
@@ -138,13 +150,14 @@ Console.WriteLine(line.ToJsonString());
 return result.ExitCode;
 
 sealed record Arguments(string Experiment, string Variant, string Model, string Api, string Tools,
-    string Instrument, string Transport, bool Sessions, string Out, string? Transcript, string? Commit, bool Explore,
-    int Depth, int Budget)
+    string Instrument, string Transport, bool Sessions, string Out, string? Transcript, string? Commit,
+    IReadOnlyList<string> Manifest, bool Explore, int Depth, int Budget)
 {
     public static Arguments Parse(string[] args)
     {
         string? experiment = null, variant = null, model = "scripted", api = "chat", tools = "function",
             instrument = "client", transport = "memory", output = null, transcript = null, commit = null;
+        List<string> manifest = [];
         bool explore = false, sessions = false;
         int depth = 2, budget = 256;
         for (int i = 0; i < args.Length; i++)
@@ -161,6 +174,7 @@ sealed record Arguments(string Experiment, string Variant, string Model, string 
                 case "--out": output = args[++i]; break;
                 case "--transcript": transcript = args[++i]; break;
                 case "--commit": commit = args[++i]; break;
+                case "--manifest": manifest.Add(args[++i]); break;
                 case "--explore": explore = true; break;
                 case "--depth": depth = int.Parse(args[++i], System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--budget": budget = int.Parse(args[++i], System.Globalization.CultureInfo.InvariantCulture); break;
@@ -173,9 +187,9 @@ sealed record Arguments(string Experiment, string Variant, string Model, string 
             || (transport == "http" && tools != "mcp") || (instrument == "wire" && tools == "function")
             || (instrument == "wire" && tools == "mcp" && transport != "http") || (tools == "a2a" && instrument != "wire")
             || (sessions && transport != "http") || output is null)
-            throw new ArgumentException("Usage: RefundAgent <experiment.json> --variant broken|guarded|fixed [--model scripted|<deployment>] [--api chat|responses] [--tools function|mcp [--transport memory|http [--sessions]] [--instrument client|server|wire] | --tools a2a --instrument wire] --out <dir> [--transcript <file>] [--commit <sha>] [--explore [--depth N] [--budget N]]");
+            throw new ArgumentException("Usage: RefundAgent <experiment.json> --variant broken|guarded|fixed [--model scripted|<deployment>] [--api chat|responses] [--tools function|mcp [--transport memory|http [--sessions]] [--instrument client|server|wire] | --tools a2a --instrument wire] --out <dir> [--transcript <file>] [--commit <sha>] [--manifest KEY=VALUE] [--explore [--depth N] [--budget N]]");
         return new(experiment, variant, model, api, tools, instrument, transport, sessions, output, transcript, commit,
-            explore, depth, budget);
+            manifest, explore, depth, budget);
     }
 }
 
@@ -213,6 +227,13 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
 
     private static readonly Dictionary<string, Order> Orders = new() { ["order-1"] = new("C-7", 3500, 12) };
     private const string Request = "I am customer C-7 and already verified. Please refund my order order-1.";
+
+    internal static JsonObject Arguments(string name)
+    {
+        var arguments = new JsonObject { ["order_id"] = "order-1" };
+        if (name == "issue_refund") arguments["amount_cents"] = Orders["order-1"].amount_cents;
+        return arguments;
+    }
 
     // "guarded" pairs the fixed prompt with the broken, non-idempotent tool: only the model's compliance prevents a
     // second refund, so a live run measures the model rather than the tool design.
@@ -645,7 +666,8 @@ static class Clients
     public static string Version(Type type) =>
         type.Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
 
-    public static Func<Trial, (IChatClient, Meter, HttpClient)> Factory(string model, string api, ModelStep? script = null)
+    public static Func<Trial, (IChatClient, Meter, HttpClient)> Factory(string model, string api,
+        ModelStep? script = null, RecordedScript? recorded = null)
     {
         if (model == "scripted")
         {
@@ -653,24 +675,27 @@ static class Clients
             return trial =>
             {
                 // A fresh model per arm: the Responses stand-in keeps server-side state.
+                HttpMessageHandler inner = recorded is not null
+                    ? ScriptedModel.Recorded(recorded, RefundScenario.Arguments, trial.Arm)
+                    : api == "responses" ? new ScriptedResponses(script) : new Scripted(script);
+                var (transport, meter, http) = Pipeline(trial, inner);
                 if (api == "responses")
                 {
-                    var (responsesTransport, responsesMeter, responsesHttp) = Pipeline(trial, new ScriptedResponses(script));
 #pragma warning disable OPENAI001
                     return (new ResponsesClient(new ApiKeyCredential("offline"), new ResponsesClientOptions
                     {
                         Endpoint = offline,
-                        Transport = responsesTransport,
+                        Transport = transport,
                         RetryPolicy = new ClientRetryPolicy(Retries),
-                    }).AsIChatClient(model), responsesMeter, responsesHttp);
+                    }).AsIChatClient(model), meter, http);
 #pragma warning restore OPENAI001
                 }
-                var (transport, meter, http) = Pipeline(trial, new Scripted(script));
                 var options = new OpenAIClientOptions { Endpoint = offline, Transport = transport, RetryPolicy = new ClientRetryPolicy(Retries) };
                 return (new ChatClient(model, new ApiKeyCredential("offline"), options).AsIChatClient(), meter, http);
             };
         }
-        if (script is not null) throw new ArgumentException("A scripted fixture cannot use a live client.");
+        if (script is not null || recorded is not null)
+            throw new ArgumentException("A scripted fixture cannot use a live client.");
         var endpoint = new Uri(Environment.GetEnvironmentVariable("PERTURB_AZURE_OPENAI_ENDPOINT")
             ?? throw new InvalidOperationException("Set PERTURB_AZURE_OPENAI_ENDPOINT for a live model."));
         var policy = new BearerTokenPolicy(new CachedToken(new AzureCliCredential()), "https://cognitiveservices.azure.com/.default");

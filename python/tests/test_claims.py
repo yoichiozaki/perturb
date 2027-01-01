@@ -111,6 +111,16 @@ V2 = '{"apiVersion":"perturb.dev/v2"}'
             "holds pool.json; write the comparison",
         ),
         (
+            {"changes.xml": "saved comparison"},
+            ["verify-campaign", "{missing}", "{missing}"],
+            "holds changes.xml; write the campaign",
+        ),
+        (
+            {"campaign.json": "{}"},
+            ["run", "{missing}"],
+            "holds campaign.json; write the report",
+        ),
+        (
             {"run.json": V1},
             ["semantic", "run", "{missing}"],
             "holds run.json of another command; write the semantic result",

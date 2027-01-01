@@ -7,7 +7,7 @@ from typing import cast
 
 _DESIGN = (
     "apiVersion name target hypothesis faults checks facts trials seed max_calls "
-    "deadline_ms profile sampling tolerance confidence domains"
+    "deadline_ms profile sampling tolerance confidence domains script"
 )
 _RUN = "apiVersion name target variant results design registered verdict assurance manifest"
 _SEARCH = (
@@ -23,7 +23,7 @@ _ROOTS = (
     ("hypothesis", _DESIGN),
     (
         "persisting",
-        "name target before after verdict new persisting masked unsearched fixed unresolved lost reasons registered manifest",
+        "name target before after verdict new persisting moved masked unsearched fixed unresolved lost reasons registered manifest",
     ),
     ("candidates", _SEARCH),
     ("planned", _STATISTICS),
@@ -40,6 +40,7 @@ _MEMBERS = {
     "faults[]": "operation kind agent invocation domain start limit ms value until calls",
     "checks[]": "kind metric limit event prior reset then steps name reference operation role min max per grant consume revoke scope closed arm agent",
     "profile": "name case",
+    "script": "operation control treatment",
     "results[]": _ROW,
     "evidence[]": _ROW,
     "baseline[]": _ROW,
@@ -66,6 +67,8 @@ _MEMBERS = {
         for key in ("new", "persisting", "masked", "unsearched", "fixed", "unresolved")
     },
     "lost[]": "faults operation agent invocation trials",
+    "moved[]": "finding faults issues before after earlier",
+    "earlier": "finding faults",
     "manifest[]": "entry before after",
     "statistics": _STATISTICS,
     "comparison": "before after difference newcombe95 verdict method warnings paired registered",

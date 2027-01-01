@@ -376,7 +376,7 @@ export function orderedDefinition(definition: JsonObject): JsonObject {
   }
   doc["faults"] = definition["faults"];
   doc["checks"] = definition["checks"];
-  for (const key of ["facts", "sampling", "tolerance", "confidence", "domains"]) {
+  for (const key of ["facts", "sampling", "tolerance", "confidence", "domains", "script"]) {
     if (key in definition) doc[key] = definition[key];
   }
   return doc;

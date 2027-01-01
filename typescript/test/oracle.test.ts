@@ -51,12 +51,47 @@ const SCRIPTS = new Map<string, Script>(
     }),
 );
 
+test("script rejects invalid steps before running", () => {
+  for (const step of [
+    { unknown: "x" },
+    { mark: "x", extra: true },
+    { mark: "x", note: "y" },
+    { read: "x", value: "a", posted: "b" },
+    { write: "x", key: "k", commit: "unknown" },
+    { wait: -1 },
+    { expose: "unknown" },
+    { if: "x", is: "y", then: [], else: [{ count: "x", extra: 1 }] },
+    { try: [], catch: [{ unknown: "x" }] },
+    { gather: [[{ call: "x", extra: 1 }]] },
+  ]) {
+    assert.throws(() => scenario({ name: "test", operations: {}, steps: [step], metrics: {} }));
+  }
+  assert.throws(() =>
+    scenario({ name: "test", operations: {}, steps: [], metrics: {}, extra: true } as Script),
+  );
+  assert.throws(() =>
+    scenario({
+      name: "test",
+      operations: {},
+      steps: [],
+      metrics: {},
+      handlers: { outage: { effect: "continue" } },
+    }),
+  );
+});
+
 async function record(definition: Json, name: string): Promise<Json> {
   const script = SCRIPTS.get(name) as Script;
-  const result = await run(Experiment.parse(definition), scenario(script), {
+  const interventions = new Map();
+  const result = await run(
+    Experiment.parse(definition, { custom: new Set(Object.keys(script.handlers ?? {})) }),
+    scenario(script, interventions),
+    {
     target: name,
     operations: script.operations,
-  });
+    interventions,
+    },
+  );
   return JSON.parse(JSON.stringify(result.document())) as Json;
 }
 
@@ -66,6 +101,7 @@ function compact(document: Json): Record_ {
       const item: unknown[] = [e["kind"], e["name"], e["agent"], e["rule"]];
       if ("call" in e) item.push(e["call"]);
       if ("stop" in e) item.push(e["stop"], e["exposure"]);
+      if ("time" in e) item.push(["time", e["time"]]);
       if (e["gather"]) item.push("gather");
       return item;
     });
@@ -90,6 +126,9 @@ function expand(document: Json, forged: Record_): Json {
       if (rest.length > 0 && rest[rest.length - 1] === "gather") {
         rest.pop();
         event["gather"] = true;
+      }
+      if (rest.length > 0 && Array.isArray(rest[rest.length - 1]) && (rest[rest.length - 1] as unknown[])[0] === "time") {
+        event["time"] = (rest.pop() as unknown[])[1];
       }
       if (v3 && (kind === "inject" || kind === "commit")) {
         event["call"] = rest[0];

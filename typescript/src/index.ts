@@ -87,11 +87,13 @@ export {
   type FactCheckFields,
   type Outcome,
   type Phase,
+  type RecordedScript,
+  type RecordedTurn,
   type Sampling,
   type Slot,
 } from "./model.js";
 export { Decision, Fact, type FactSlots } from "./obligations.js";
-export { RECORD_LIMIT, V1_RECORD_LIMIT, readDocument, readExploration, readRecord } from "./reader.js";
+export { RECORD_LIMIT, V1_RECORD_LIMIT, distill, readDocument, readExploration, readRecord } from "./reader.js";
 export {
   MAX_POOL,
   claim,

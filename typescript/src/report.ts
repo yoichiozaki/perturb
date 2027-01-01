@@ -5,7 +5,7 @@
  * written as Python writes it, so the three command lines print the same text.
  */
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -17,6 +17,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { EOL } from "node:os";
@@ -39,6 +40,7 @@ import {
   evidenceJson,
   pythonFloat,
   pythonJson,
+  RECORD_LIMIT,
   Registered,
   ValidationError,
   type Check,
@@ -446,9 +448,12 @@ function keyed(runs: readonly Run[]): Map<string, boolean> {
  * Pair each evaluable treatment with the one of the same seed and trial. With
  * attrition an improvement is insufficient, as in the unpaired comparison.
  */
-function paired(before: readonly Run[], after: readonly Run[], method: string | null, attrition: boolean): Paired {
-  const b = keyed(before);
-  const a = keyed(after);
+function pairedTables(
+  b: ReadonlyMap<string, boolean>,
+  a: ReadonlyMap<string, boolean>,
+  method: string | null,
+  attrition: boolean,
+): Paired {
   let n = 0;
   let both = 0;
   let beforeOnly = 0;
@@ -496,6 +501,44 @@ function paired(before: readonly Run[], after: readonly Run[], method: string | 
           ? "improved"
           : "no_detectable_change";
   return { ...counts, difference: diff, newcombe95: [low, high], mcnemar_p: mcnemar(afterOnly, beforeOnly), verdict };
+}
+
+function paired(before: readonly Run[], after: readonly Run[], method: string | null, attrition: boolean): Paired {
+  return pairedTables(keyed(before), keyed(after), method, attrition);
+}
+
+/** @internal The campaign comparison file, paired by the caller's task-cell keys. */
+export function campaignComparisonJson(
+  name: string,
+  beforePlan: string,
+  beforeVerdict: string,
+  afterPlan: string,
+  afterVerdict: string,
+  before: ReadonlyMap<string, boolean>,
+  after: ReadonlyMap<string, boolean>,
+  attrition: boolean,
+): string {
+  const p = pairedTables(before, after, "newcombe", attrition);
+  return pythonJson(
+    {
+      apiVersion: "perturb.dev/campaign-comparison/v1alpha1",
+      name,
+      before: { plan: beforePlan, verdict: beforeVerdict },
+      after: { plan: afterPlan, verdict: afterVerdict },
+      paired: {
+        pairs: p.pairs,
+        both: p.both,
+        before_only: p.before_only,
+        after_only: p.after_only,
+        neither: p.neither,
+        difference: float(p.difference),
+        newcombe95: p.newcombe95?.map((x) => new Float(x)) ?? null,
+        mcnemar_p: float(p.mcnemar_p),
+        verdict: p.verdict,
+      },
+    },
+    "indented",
+  );
 }
 
 const DIFFERENT = "Compare records made with the same executable experiment definition";
@@ -856,7 +899,7 @@ function template(name: string): string {
 }
 
 /** What a writer puts in a folder; see {@link claim}. */
-export type Output = "report" | "exploration" | "pool" | "comparison" | "semantic";
+export type Output = "report" | "exploration" | "pool" | "comparison" | "semantic" | "campaign";
 
 /** The largest perturb.dev/v2 run.json and explore.json a semantic command writes. */
 const SEMANTIC_LIMITS: Readonly<Record<string, number>> = {
@@ -869,6 +912,15 @@ const SEMANTIC_LIMITS: Readonly<Record<string, number>> = {
  * only one of another command.
  */
 const CLAIMS: Readonly<Record<Output, readonly (readonly [string, string, "any" | "v2" | "other"])[]>> = {
+  campaign: [
+    ["run.json", "run.json", "any"],
+    ["explore.json", "explore.json", "any"],
+    ["pool.json", "pool.json", "any"],
+    ["comparison.json", "comparison.json", "any"],
+    ["changes.json", "changes.json", "any"],
+    ["changes.xml", "changes.xml", "any"],
+    ["changes.html", "changes.html", "any"],
+  ],
   report: [
     ["explore.json", "explore.json", "any"],
     ["a semantic run.json", "run.json", "v2"],
@@ -932,11 +984,14 @@ function isSemantic(path: string, name: string): boolean {
  * output there would mix with or remove. Each writer calls this first, and
  * each command line calls it before it runs or reads anything, so a refused
  * folder costs no work. output is "report", "exploration", "pool",
- * "comparison" or "semantic", a perturb.dev/v2 run or search, which refuses
+ * "comparison", "campaign" or "semantic", a perturb.dev/v2 run or search, which refuses
  * the other outputs and is refused by them in turn.
  */
 export function claim(directory: string, output: Output): void {
   if (!Object.hasOwn(CLAIMS, output)) throw new ValidationError(`Unknown output ${JSON.stringify(output)}`);
+  if (output !== "campaign" && existsSync(join(directory, "campaign.json"))) {
+    throw new ValidationError(`${directory} holds campaign.json; write the ${output} to another folder`);
+  }
   for (const [what, name, kind] of CLAIMS[output]) {
     const path = join(directory, name);
     if (existsSync(path) && (kind === "any" || (kind === "v2") === isSemantic(path, name))) {
@@ -944,6 +999,57 @@ export function claim(directory: string, output: Output): void {
       throw new ValidationError(`${directory} holds ${what}; write the ${noun} to another folder`);
     }
   }
+}
+
+function fileDigest(path: string): string {
+  const hash = createHash("sha256");
+  const chunk = Buffer.alloc(64 * 1024);
+  const fd = openSync(path, "r");
+  try {
+    let remaining = RECORD_LIMIT;
+    for (;;) {
+      const n = readSync(fd, chunk, 0, Math.min(chunk.length, remaining + 1), null);
+      if (n === 0) return hash.digest("hex");
+      if (n > remaining) throw new ValidationError("Campaign input too large");
+      hash.update(chunk.subarray(0, n));
+      remaining -= n;
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** @internal Check both before reading evidence and immediately before publishing. */
+export function claimCampaign(directory: string, inputs: readonly string[]): void {
+  claim(directory, "campaign");
+  // stat follows symlinks; file identity also catches hard links and alternate path spellings.
+  const destination = join(directory, "campaign.json");
+  const output = statSync(destination, { bigint: true, throwIfNoEntry: false });
+  if (output === undefined) return;
+  let digest: string | undefined;
+  for (const path of inputs) {
+    const input = statSync(path, { bigint: true });
+    const sameFile = input.dev === output.dev && input.ino === output.ino;
+    if (!sameFile && input.size !== output.size) continue;
+    // Refuse independent copies too, as on platforms without portable file identity.
+    if (sameFile || fileDigest(path) === (digest ??= fileDigest(destination))) {
+      throw new ValidationError("campaign.json would replace a campaign input; write to another folder");
+    }
+  }
+}
+
+/** @internal Publish only a complete verification, replacing the result whole. */
+export function reportCampaign(directory: string, result: JsonObject, inputs: readonly string[]): void {
+  const outputs = new Map([["campaign.json", JSON.stringify(result)]]);
+  mkdirSync(directory, { recursive: true });
+  claimCampaign(directory, inputs);
+  publish(directory, outputs);
+}
+
+/** @internal Publish a standalone campaign comparison after its output has been claimed. */
+export function reportCampaignComparison(directory: string, content: string): void {
+  mkdirSync(directory, { recursive: true });
+  publish(directory, new Map([["comparison.json", content]]));
 }
 
 /**
@@ -1115,6 +1221,7 @@ export interface SearchChange {
   readonly issues: readonly string[];
   readonly before: string;
   readonly after: string;
+  readonly earlier?: { readonly finding: number; readonly faults: readonly JsonObject[] };
   readonly by?: readonly number[];
 }
 
@@ -1154,6 +1261,7 @@ export interface SearchComparison {
   readonly verdict: Verdict;
   readonly new: readonly SearchChange[];
   readonly persisting: readonly SearchChange[];
+  readonly moved: readonly SearchChange[];
   readonly masked: readonly SearchChange[];
   readonly unsearched: readonly SearchChange[];
   readonly fixed: readonly SearchChange[];
@@ -1208,6 +1316,216 @@ function subset(part: ReadonlySet<string>, whole: ReadonlySet<string>): boolean 
 /** The checks a finding broke: its check-N and unhandled issues. */
 function broken(c: Candidate): Set<string> {
   return new Set(c.issues.filter((i) => i.startsWith("check-") || i === "unhandled"));
+}
+
+interface ControlCall {
+  readonly operation: string;
+  readonly agent: string;
+  readonly invocation: number;
+}
+
+interface CallPair {
+  readonly before: number;
+  readonly after: number;
+}
+
+interface CallAlignment {
+  readonly before: readonly ControlCall[];
+  readonly after: readonly ControlCall[];
+  readonly beforePositions: ReadonlyMap<string, number>;
+  readonly afterPositions: ReadonlyMap<string, number>;
+  readonly longest: number;
+  readonly gaps: Map<string, number>;
+}
+
+function controlCalls(e: Exploration): ControlCall[] | null {
+  const first = e.boundary?.baseline[0];
+  if (first === undefined) return null;
+  const calls: ControlCall[] = [];
+  const invocations = new Map<string, number>();
+  for (const event of first.events) {
+    if (event.kind !== "call") continue;
+    const key = JSON.stringify([event.name, event.agent]);
+    const invocation = (invocations.get(key) ?? 0) + 1;
+    invocations.set(key, invocation);
+    calls.push({ operation: event.name, agent: event.agent, invocation });
+  }
+  return calls;
+}
+
+function callKey(operation: string, agent: string, invocation: number): string {
+  return JSON.stringify([operation, agent, invocation]);
+}
+
+function callPositions(calls: readonly ControlCall[]): Map<string, number> {
+  return new Map(calls.map((call, position) => [callKey(call.operation, call.agent, call.invocation), position]));
+}
+
+function callAlignment(before: Exploration, after: Exploration): CallAlignment | null {
+  if (before.boundary === null || after.boundary === null) return null;
+  const left = controlCalls(before);
+  const right = controlCalls(after);
+  if (left === null || right === null) return null;
+  return {
+    before: left,
+    after: right,
+    beforePositions: callPositions(left),
+    afterPositions: callPositions(right),
+    longest: lcsLength(left, right),
+    gaps: new Map(),
+  };
+}
+
+function faultShape(fault: Fault): string {
+  return JSON.stringify([fault.operation, fault.kind, fault.agent, fault.ms, fault.value, fault.calls]);
+}
+
+function lcsLength(
+  before: readonly ControlCall[],
+  after: readonly ControlCall[],
+  leftStart = 0,
+  leftEnd = before.length,
+  rightStart = 0,
+  rightEnd = after.length,
+): number {
+  const row = new Uint32Array(rightEnd - rightStart + 1);
+  for (let i = leftStart; i < leftEnd; i += 1) {
+    const left = before[i] as ControlCall;
+    let diagonal = 0;
+    for (let j = 1; j <= rightEnd - rightStart; j += 1) {
+      const above = row[j] as number;
+      const right = after[rightStart + j - 1] as ControlCall;
+      row[j] =
+        left.operation === right.operation && left.agent === right.agent
+          ? diagonal + 1
+          : Math.max(above, row[j - 1] as number);
+      diagonal = above;
+    }
+  }
+  return row[rightEnd - rightStart] as number;
+}
+
+/**
+ * Whether the fault pairs can all occur in one longest common subsequence.
+ * Repeated faults on one call retain their multiplicity but share one
+ * position pair for the gap calculation.
+ */
+function fitsLcs(alignment: CallAlignment, pairs: readonly CallPair[]): boolean {
+  if (pairs.length === 0) return false;
+  const unique = new Map<string, CallPair>();
+  for (const pair of pairs) {
+    const left = alignment.before[pair.before];
+    const right = alignment.after[pair.after];
+    if (
+      left === undefined ||
+      right === undefined ||
+      left.operation !== right.operation ||
+      left.agent !== right.agent
+    ) {
+      return false;
+    }
+    unique.set(`${String(pair.before)}:${String(pair.after)}`, pair);
+  }
+  const ordered = [...unique.values()].sort((a, b) => a.before - b.before || a.after - b.after);
+  for (let i = 1; i < ordered.length; i += 1) {
+    const prior = ordered[i - 1] as CallPair;
+    const current = ordered[i] as CallPair;
+    if (current.before <= prior.before || current.after <= prior.after) return false;
+  }
+
+  let covered = 0;
+  let left = -1;
+  let right = -1;
+  for (const pair of ordered) {
+    const key = `${String(left + 1)}:${String(pair.before)}:${String(right + 1)}:${String(pair.after)}`;
+    let gap = alignment.gaps.get(key);
+    if (gap === undefined) {
+      gap = lcsLength(alignment.before, alignment.after, left + 1, pair.before, right + 1, pair.after);
+      alignment.gaps.set(key, gap);
+    }
+    covered += gap + 1;
+    left = pair.before;
+    right = pair.after;
+  }
+  const tailKey = `${String(left + 1)}:${String(alignment.before.length)}:${String(right + 1)}:${String(alignment.after.length)}`;
+  let tail = alignment.gaps.get(tailKey);
+  if (tail === undefined) {
+    tail = lcsLength(
+      alignment.before,
+      alignment.after,
+      left + 1,
+      alignment.before.length,
+      right + 1,
+      alignment.after.length,
+    );
+    alignment.gaps.set(tailKey, tail);
+  }
+  return covered + tail === alignment.longest;
+}
+
+function faultMultiset(candidate: Candidate): string {
+  return JSON.stringify(candidate.faults.map(faultShape).sort());
+}
+
+function movedAlignment(
+  earlier: Candidate,
+  later: Candidate,
+  alignment: CallAlignment,
+): boolean {
+  if (earlier.faults.length !== later.faults.length || earlier.faults.length === 0) return false;
+  const oldGroups = new Map<string, Fault[]>();
+  const newGroups = new Map<string, Fault[]>();
+  for (const fault of earlier.faults) oldGroups.set(faultShape(fault), [...(oldGroups.get(faultShape(fault)) ?? []), fault]);
+  for (const fault of later.faults) newGroups.set(faultShape(fault), [...(newGroups.get(faultShape(fault)) ?? []), fault]);
+  if (
+    oldGroups.size !== newGroups.size ||
+    [...oldGroups].some(([shape, faults]) => newGroups.get(shape)?.length !== faults.length)
+  ) {
+    return false;
+  }
+
+  const pairs: CallPair[] = [];
+  for (const [shape, oldFaults] of oldGroups) {
+    const newFaults = [...(newGroups.get(shape) as Fault[])];
+    const order = (a: Fault, b: Fault): number => (a.invocation ?? -1) - (b.invocation ?? -1);
+    const orderedOld = [...oldFaults].sort(order);
+    newFaults.sort(order);
+    for (let i = 0; i < orderedOld.length; i += 1) {
+      const oldFault = orderedOld[i] as Fault;
+      const newFault = newFaults[i] as Fault;
+      const oldPosition =
+        oldFault.invocation === null
+          ? undefined
+          : alignment.beforePositions.get(callKey(oldFault.operation, oldFault.agent ?? "", oldFault.invocation));
+      const newPosition =
+        newFault.invocation === null
+          ? undefined
+          : alignment.afterPositions.get(callKey(newFault.operation, newFault.agent ?? "", newFault.invocation));
+      if (
+        oldPosition === undefined ||
+        newPosition === undefined ||
+        oldFault.invocation === null ||
+        newFault.invocation === null
+      ) {
+        return false;
+      }
+      pairs.push({ before: oldPosition, after: newPosition });
+    }
+  }
+  return fitsLcs(alignment, pairs);
+}
+
+function invocationTuple(candidate: Candidate): number[] {
+  return candidate.faults.map((fault) => fault.invocation ?? 0);
+}
+
+function compareInvocationTuples(a: Candidate, b: Candidate): number {
+  const left = invocationTuple(a);
+  const right = invocationTuple(b);
+  for (let i = 0; i < Math.min(left.length, right.length); i += 1) {
+    if (left[i] !== right[i]) return (left[i] as number) - (right[i] as number);
+  }
+  return left.length - right.length;
 }
 
 function plural(n: number, one: string, many: string): string {
@@ -1294,37 +1612,106 @@ export function compareSearches(before: Exploration, after: Exploration): Search
 
   const fresh: SearchChange[] = [];
   const persisting: SearchChange[] = [];
+  const moved: SearchChange[] = [];
   const masked: SearchChange[] = [];
   const unsearched: SearchChange[] = [];
   const fixed: SearchChange[] = [];
   const unresolved: SearchChange[] = [];
+  const exactFindings = new Set<string>();
+  const laterViolations: { readonly candidate: Candidate; readonly number: number; readonly index: number }[] = [];
   let hidden = 0;
-  after.candidates
-    .filter((c) => c.verdict === "violation")
-    .forEach((c, i) => {
-      const set = faultKeys(c.faults);
-      const first = known.get(faultSet(c.faults));
-      const status = first === undefined ? "not run" : first.verdict;
-      if (first !== undefined && status === "violation") {
-        (subset(broken(c), broken(first)) ? persisting : fresh).push(change(i + 1, c, status, "violation"));
-        return;
+  let findingNumber = 0;
+  after.candidates.forEach((c, index) => {
+    if (c.verdict !== "violation") return;
+    findingNumber += 1;
+    const key = faultSet(c.faults);
+    const first = known.get(key);
+    const status = first === undefined ? "not run" : first.verdict;
+    if (first !== undefined && status === "violation") {
+      exactFindings.add(key);
+      (subset(broken(c), broken(first)) ? persisting : fresh).push(change(findingNumber, c, status, "violation"));
+    } else {
+      laterViolations.push({ candidate: c, number: findingNumber, index });
+    }
+  });
+
+  const laterBySignature = new Map<
+    string,
+    { readonly candidate: Candidate; readonly number: number; readonly index: number }[]
+  >();
+  for (const later of laterViolations) {
+    const signature = faultMultiset(later.candidate);
+    laterBySignature.set(signature, [...(laterBySignature.get(signature) ?? []), later]);
+  }
+  for (const candidates of laterBySignature.values()) {
+    candidates.sort(
+      (a, b) => compareInvocationTuples(a.candidate, b.candidate) || a.number - b.number,
+    );
+  }
+
+  let alignment: CallAlignment | null | undefined;
+  const claimedLater = new Set<number>();
+  const movedEarlier = new Set<string>();
+  for (const earlier of found) {
+    const earlierKey = faultSet(earlier.candidate.faults);
+    if (exactFindings.has(earlierKey)) continue;
+    const candidates = laterBySignature.get(faultMultiset(earlier.candidate)) ?? [];
+    let selected: (typeof laterViolations)[number] | undefined;
+    for (const later of candidates) {
+      if (
+        claimedLater.has(later.index) ||
+        !subset(broken(later.candidate), broken(earlier.candidate)) ||
+        faultSet(later.candidate.faults) === earlierKey
+      ) {
+        continue;
       }
-      const held = covered(c);
-      const by = first === undefined ? found.filter((f) => subset(f.set, held)).map((f) => f.number) : [];
-      if (by.length > 0) {
-        const hiddenBy = new Set(found.filter((f) => by.includes(f.number)).flatMap((f) => [...broken(f.candidate)]));
-        if (!subset(broken(c), hiddenBy)) hidden += 1;
-        masked.push({ ...change(i + 1, c, status, "violation"), by });
-      } else if ((status === "not run" || status === "incomplete") && uncovered(set, c)) {
-        unsearched.push(change(i + 1, c, status, "violation"));
-      } else {
-        fresh.push(change(i + 1, c, status, "violation"));
+      if (alignment === undefined) alignment = callAlignment(before, after);
+      if (alignment !== null && movedAlignment(earlier.candidate, later.candidate, alignment)) {
+        selected = later;
+        break;
       }
-    });
+    }
+    const later = selected;
+    if (later !== undefined) {
+      moved.push({
+        ...change(later.number, later.candidate, "violation", "violation"),
+        earlier: {
+          finding: earlier.number,
+          faults: earlier.candidate.faults.map(exact),
+        },
+      });
+      claimedLater.add(later.index);
+      movedEarlier.add(earlierKey);
+    }
+  }
+
+  for (const later of laterViolations) {
+    if (claimedLater.has(later.index)) continue;
+    const c = later.candidate;
+    const set = faultKeys(c.faults);
+    const first = known.get(faultSet(c.faults));
+    const status = first === undefined ? "not run" : first.verdict;
+    const held = covered(c);
+    const by = first === undefined ? found.filter((f) => subset(f.set, held)).map((f) => f.number) : [];
+    if (by.length > 0) {
+      const hiddenBy = new Set(found.filter((f) => by.includes(f.number)).flatMap((f) => [...broken(f.candidate)]));
+      if (!subset(broken(c), hiddenBy)) hidden += 1;
+      masked.push({ ...change(later.number, c, status, "violation"), by });
+    } else if ((status === "not run" || status === "incomplete") && uncovered(set, c)) {
+      unsearched.push(change(later.number, c, status, "violation"));
+    } else {
+      fresh.push(change(later.number, c, status, "violation"));
+    }
+  }
   for (const { number, candidate } of found) {
-    const status = now.get(faultSet(candidate.faults))?.verdict ?? "not run";
+    const key = faultSet(candidate.faults);
+    if (exactFindings.has(key) || movedEarlier.has(key)) continue;
+    const status = now.get(key)?.verdict ?? "not run";
     if (status === "passed") fixed.push(change(number, candidate, "violation", status));
     else if (status !== "violation") unresolved.push(change(number, candidate, "violation", status));
+  }
+  for (const category of [fresh, persisting, masked, unsearched]) {
+    category.sort((a, b) => a.finding - b.finding);
   }
 
   const prefixes = (e: Exploration): string[] => ["", ...e.candidates.map((c) => faultSet(c.faults))];
@@ -1391,6 +1778,7 @@ export function compareSearches(before: Exploration, after: Exploration): Search
     verdict,
     new: fresh,
     persisting,
+    moved,
     masked,
     unsearched,
     fixed,
@@ -1467,6 +1855,14 @@ function searchEntries(change: SearchComparison): [string, string][] {
   for (const c of change.persisting) {
     entries.push(["persisting", `persisting finding-${c.finding}: ${trigger(c.faults)}: ${c.issues.join(" ")}`]);
   }
+  for (const c of change.moved) {
+    const earlier = c.earlier as { finding: number; faults: readonly JsonObject[] };
+    entries.push([
+      "moved",
+      `moved finding-${c.finding}: ${trigger(c.faults)} ` +
+        `(from finding-${earlier.finding}: ${trigger(earlier.faults)}): ${c.issues.join(" ")}`,
+    ]);
+  }
   for (const c of change.masked) {
     entries.push([
       "masked",
@@ -1492,7 +1888,7 @@ export function searchLines(change: SearchComparison): string[] {
   const lines = [
     `${change.name} ${change.before.variant} to ${change.after.variant}: ${change.verdict}; ` +
       `${change.new.length} new, ${change.persisting.length} persisting, ` +
-      `${change.masked.length} masked, ${change.unsearched.length} unsearched, ` +
+      `${change.moved.length} moved, ${change.masked.length} masked, ${change.unsearched.length} unsearched, ` +
       `${change.fixed.length} fixed, ${change.unresolved.length} unresolved, ${change.lost.length} lost`,
   ];
   for (const [, text] of searchEntries(change)) lines.push(`  ${text}`);
@@ -1507,7 +1903,8 @@ export function searchLines(change: SearchComparison): string[] {
 /**
  * One testcase for the later search, one per finding and one per lost call: a
  * new finding fails, a persisting, masked or unresolved one is skipped, an
- * unsearched finding and a lost call are errors, and a fixed finding passes.
+ * unsearched finding and a lost call are errors, a moved finding is skipped,
+ * and a fixed finding passes.
  */
 function searchJunit(change: SearchComparison): string {
   const cases: [string, [string, string, string] | null][] = [];
@@ -1519,6 +1916,17 @@ function searchJunit(change: SearchComparison): string {
     cases.push([trigger(c.faults), ["failure", "new", `before: ${c.before}; ${c.issues.join(" ")}`]]);
   }
   for (const c of change.persisting) cases.push([trigger(c.faults), ["skipped", "persisting", c.issues.join(" ")]]);
+  for (const c of change.moved) {
+    const earlier = c.earlier as { finding: number; faults: readonly JsonObject[] };
+    cases.push([
+      trigger(c.faults),
+      [
+        "skipped",
+        "moved",
+        `from finding-${earlier.finding}: ${trigger(earlier.faults)}; ${c.issues.join(" ")}`,
+      ],
+    ]);
+  }
   for (const c of change.masked) {
     cases.push([trigger(c.faults), ["skipped", "masked", `by ${by(c)}; ${c.issues.join(" ")}`]]);
   }
@@ -1660,6 +2068,13 @@ const SARIF_RULES: readonly (readonly [string, string, string, string])[] = [
     "A run that declares independent sampling states whether its treatments rule out the failure rate the " +
       "definition tolerates. A warning means too few treatments or no tolerance; a note means the arms already " +
       "show the failure or the missing treatments.",
+  ],
+  [
+    "moved",
+    "note",
+    "A finding shifted from an earlier invocation",
+    "compare-search matched a finding to an earlier finding at shifted invocations: it is known and does not " +
+      "fail the comparison.",
   ],
 ];
 

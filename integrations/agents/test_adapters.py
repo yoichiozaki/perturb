@@ -6,6 +6,8 @@ import asyncio
 import contextlib
 import json
 import os
+import subprocess
+import sys
 import time
 from dataclasses import replace
 from decimal import Decimal
@@ -24,6 +26,7 @@ from perturb import (
     Fact,
     Fault,
     Receipt,
+    RecordedScript,
     SemanticPlan,
     SemanticRun,
     Session,
@@ -34,13 +37,14 @@ from perturb import (
     run,
     run_semantic,
 )
+from perturb._campaign import compare_campaign, plan_campaign, verify_campaign
 from perturb.adapters.a2a import INTERVENTIONS as A2A
 from perturb.adapters.a2a import WireTransport as A2AWireTransport
 from perturb.adapters.agent_framework import PerturbMiddleware
 from perturb.adapters.agent_framework import attach as attach_agent
 from perturb.adapters.mcp import INTERVENTIONS as WIRE
 from perturb.adapters.mcp import WireTransport
-from perturb.adapters.scripted import ScriptedModel, ToolCall, Turn
+from perturb.adapters.scripted import RecordedModel, ScriptedModel, ToolCall, Turn
 from perturb.adapters.transport import (
     INTERVENTIONS,
     PROPOSAL_INTERVENTIONS,
@@ -73,6 +77,79 @@ PLAN = Experiment(
 REPLIES = json.loads((FIXTURES / "refund-replies.json").read_bytes())
 PROPOSALS = json.loads((FIXTURES / "semantic-proposal.json").read_bytes())
 SWAP = SemanticPlan(PROPOSALS["profile"], PROPOSALS["case"])
+
+
+def test_live_campaign_runs_only_declared_cells_offline(tmp_path):
+    agents = Path(__file__).resolve().parent
+    definition = agents / "campaign-ack-loss.json"
+    design = Experiment.load(definition)
+    plan = tmp_path / "plan.json"
+    plan_campaign(
+        design, ["offline"], 1, "refund-service", "scripted-v1", "fixture", "v1", plan
+    )
+    records = {}
+    for language in ("python", "dotnet"):
+        for variant in ("broken", "fixed"):
+            output = tmp_path / f"{language}-{variant}"
+            process = subprocess.run(
+                [
+                    sys.executable,
+                    str(agents / "live.py"),
+                    "--campaign",
+                    str(plan),
+                    "--model",
+                    "scripted:chat",
+                    "--language",
+                    language,
+                    "--variant",
+                    variant,
+                    "--out",
+                    str(output),
+                ],
+                cwd=agents.parents[1],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert process.returncode == 0, process.stdout + process.stderr
+            record_path = (
+                output
+                / language
+                / "scripted"
+                / design.name
+                / "offline"
+                / "replicate-1"
+                / "seed-1"
+                / variant
+                / "run.json"
+            )
+            result = read_record(record_path)
+            records[language, variant] = (record_path, result)
+            assert {
+                "campaign": design.name,
+                "task": "offline",
+                "replicate": "1",
+                "system": "refund-service",
+                "revision": "scripted-v1",
+                "dataset": "fixture@v1",
+            }.items() <= result.manifest.items()
+            treatment = next(row for row in result.results if row.arm == "treatment")
+            assert any(event.kind == "inject" for event in treatment.events)
+            assert treatment.metrics["refunds"] == (2 if variant == "broken" else 1)
+
+    for language in ("python", "dotnet"):
+        reports = []
+        for variant in ("broken", "fixed"):
+            record_path, _ = records[language, variant]
+            report_path = tmp_path / f"{language}-{variant}-verified"
+            verify_campaign(plan, [record_path], report_path)
+            reports.append(report_path / "campaign.json")
+        comparison, _, _ = compare_campaign(
+            reports[0], reports[1], tmp_path / f"{language}-comparison"
+        )
+        assert comparison["paired"]["pairs"] == 1
+        assert comparison["paired"]["before_only"] == 1
+        assert comparison["paired"]["after_only"] == 0
 
 
 def thirds(text):
@@ -495,13 +572,16 @@ def test_proposal_rejected(api):
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 10)
         for profile in (False, True):
+            # The treatment waits forever, so any bound ends it; the control
+            # must finish inside it, on a loaded runner too.
             run, _, _ = await proposal_run(
                 api,
                 "fixed",
                 waiting=asyncio.Event(),
-                plan=replace(SWAP, deadline_ms=250),
+                plan=replace(SWAP, deadline_ms=2000),
                 profile=profile,
             )
+            assert len(run.results) == 2, [r.issues for r in run.results]
             assert run.results[1].issues == ("deadline",)
 
     asyncio.run(check())
@@ -1716,6 +1796,57 @@ def test_exploration_cuts_filters_and_truncates_every_model_call_unasked():
     assert (fixed.verdict, len(fixed.candidates)) == ("passed", 154)
     document = json.dumps(broken.document(), indent=2) + "\n"
     assert document == EXPLORE_MODEL.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+def test_recorded_error_survives_sdk_retries_within_one_invocation(api):
+    script = RecordedScript.parse(
+        {
+            "operation": "model",
+            "control": [],
+            "treatment": [{"error": "provider"}, [], ["lookup"], []],
+        }
+    )
+    model = RecordedModel(script, lambda _: {}, arm="treatment")
+    statuses = []
+
+    async def observe(response):
+        statuses.append(response.status_code)
+
+    async def exercise():
+        async with openai.AsyncOpenAI(
+            base_url="https://offline.invalid/v1/",
+            api_key="offline",
+            max_retries=2,
+            http_client=httpx2.AsyncClient(
+                transport=model, event_hooks={"response": [observe]}
+            ),
+        ) as client:
+
+            async def ask():
+                if api == "chat":
+                    reply = await client.chat.completions.create(
+                        model="m", messages=[{"role": "user", "content": "x"}]
+                    )
+                    message = reply.choices[0].message
+                    if message.tool_calls:
+                        return message.tool_calls[0].function.name
+                    return message.content
+                reply = await client.responses.create(model="m", input="x")
+                if reply.output[0].type == "function_call":
+                    return reply.output[0].name
+                return reply.output_text
+
+            with pytest.raises(openai.InternalServerError):
+                await ask()
+            assert statuses == [503, 503, 503]
+            assert await ask() == ""
+            assert await ask() == "lookup"
+            assert await ask() == "Done."
+            assert await ask() == "Done."  # Overrun; the engine judges divergence.
+            assert statuses == [503, 503, 503, 200, 200, 200, 200]
+
+    asyncio.run(exercise())
 
 
 def test_transport_notes_real_provider_errors_but_not_injected_ones():
@@ -4214,3 +4345,71 @@ def test_harness_scripted_model_reads_a_json_string_result_as_the_string():
         )
         asyncio.run(ScriptedModel(script).handle_async_request(request))
         assert seen.pop() == (("t", text),)
+
+
+SCRIPTED_VECTORS = json.loads(
+    (ROOT / "conformance" / "scripted-model.json").read_bytes()
+)["cases"]
+
+
+def _parsed_arguments(node: Any) -> Any:
+    """The node with each call's arguments parsed: the runtimes may space their JSON differently."""
+    if isinstance(node, dict):
+        return {
+            k: json.loads(v)
+            if k == "arguments" and isinstance(v, str)
+            else _parsed_arguments(v)
+            for k, v in node.items()
+        }
+    if isinstance(node, list):
+        return [_parsed_arguments(v) for v in node]
+    return node
+
+
+@pytest.mark.parametrize(
+    "vector", SCRIPTED_VECTORS, ids=[v["name"] for v in SCRIPTED_VECTORS]
+)
+def test_harness_scripted_model_answers_the_shared_vectors(
+    vector: dict[str, Any],
+) -> None:
+    steps = [e["step"] for e in vector["exchanges"] if "step" in e]
+    turns: list[Turn] = []
+
+    def script(turn: Turn) -> str | list[ToolCall]:
+        turns.append(turn)
+        step = steps[len(turns) - 1]
+        if "answer" in step:
+            return str(step["answer"])
+        return [ToolCall(c["name"], c.get("arguments", {})) for c in step["call"]]
+
+    async def exchange_all() -> None:
+        model = ScriptedModel(script)
+        for exchange in vector["exchanges"]:
+            seen = len(turns)
+            request = httpx2.Request(
+                "POST",
+                "https://scripted.invalid" + exchange["path"],
+                json=exchange["body"],
+            )
+            if exchange.get("refused"):
+                with pytest.raises(TypeError):
+                    await model.handle_async_request(request)
+                continue
+            response = await model.handle_async_request(request)
+            assert response.status_code == exchange["status"]
+            answer = json.loads(response.content)
+            assert _parsed_arguments(answer) == _parsed_arguments(exchange["answer"])
+            if "turn" not in exchange:
+                assert len(turns) == seen
+                continue
+            assert len(turns) == seen + 1
+            turn = turns[-1]
+            assert {
+                "instructions": turn.instructions,
+                "prompt": turn.prompt,
+                "results": [list(r) for r in turn.results],
+                "tools": list(turn.tools),
+            } == exchange["turn"]
+        assert model.requests == len(vector["exchanges"])
+
+    asyncio.run(exchange_all())

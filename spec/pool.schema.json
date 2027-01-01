@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Perturb pool (pool.json)",
+  "description": "One set of treatment statistics over 1 to 100 records of one executable definition, apart from the seed, of one variant and with the same manifest entries outside the perturb. prefix and the same registrations. This schema cannot relate the fields to the records; writers and the conformance suite hold what the contract states beyond it: runs is the number of records, seeds and verdicts state each record's in input order, verdict is violation if any record has it, else incomplete if any, else passed, unless the definition declares independent sampling, when it is the assurance's, statistics counts every record's treatments, and the assurance's evaluated and failed are the statistics'.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["runs", "seeds", "verdicts", "verdict", "statistics", "warnings"],
+  "properties": {
+    "runs": {"type": "integer", "minimum": 1, "maximum": 100},
+    "seeds": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "integer", "minimum": 0, "maximum": 1000000}},
+    "verdicts": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"$ref": "#/$defs/verdict"}},
+    "verdict": {"$ref": "#/$defs/verdict"},
+    "statistics": {"$ref": "stats.schema.json"},
+    "warnings": {"$ref": "#/$defs/warnings"},
+    "assurance": {"$ref": "#/$defs/assurance"}
+  },
+  "$defs": {
+    "verdict": {"enum": ["passed", "violation", "incomplete"]},
+    "warnings": {
+      "enum": [
+        [],
+        ["stopped_early"],
+        ["attrition"],
+        ["repeated_seed"],
+        ["stopped_early", "attrition"],
+        ["stopped_early", "repeated_seed"],
+        ["attrition", "repeated_seed"],
+        ["stopped_early", "attrition", "repeated_seed"]
+      ],
+      "description": "In this order: stopped_early when a record holds an Aborted or Infrastructure Error arm, attrition when fewer treatments were evaluated than planned, and repeated_seed when records repeat a seed modulo 10,000 while a fault has a chance below 10000, so that their draws repeat."
+    },
+    "assurance": {
+      "description": "With pool --bound, or when the definition declares independent sampling (ADR 0027), whether the evaluable treatments rule out a failure rate of bound basis points at confidence basis points; required is the fewest failure-free evaluable treatments that do. A definition that declares independent sampling but no tolerance has null bound, confidence and required. The first reason that holds decides: failure, attrition, no_tolerance, repeated_seed, too_few and, for a pool whose definition declares no sampling, uniform.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bound", "confidence", "evaluated", "failed", "required", "verdict", "reason"],
+      "properties": {
+        "bound": {"type": ["integer", "null"], "minimum": 10, "maximum": 9999},
+        "confidence": {"type": ["integer", "null"], "minimum": 5000, "maximum": 9999},
+        "evaluated": {"type": "integer", "minimum": 0, "maximum": 10000},
+        "failed": {"type": "integer", "minimum": 0, "maximum": 10000},
+        "required": {"type": ["integer", "null"], "minimum": 1},
+        "verdict": {"$ref": "#/$defs/verdict"},
+        "reason": {"enum": [null, "failure", "attrition", "no_tolerance", "repeated_seed", "too_few", "uniform"]}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"verdict": {"const": "passed"}}},
+          "then": {"properties": {"reason": {"const": null}, "failed": {"const": 0}}},
+          "else": {"properties": {"reason": {"not": {"const": null}}}}
+        },
+        {
+          "if": {"properties": {"verdict": {"const": "violation"}}},
+          "then": {"properties": {"reason": {"const": "failure"}}},
+          "else": {"properties": {"reason": {"not": {"const": "failure"}}}}
+        },
+        {
+          "if": {"properties": {"bound": {"const": null}}},
+          "then": {"properties": {"confidence": {"const": null}, "required": {"const": null}, "reason": {"enum": ["failure", "attrition", "no_tolerance"]}}},
+          "else": {"properties": {"confidence": {"type": "integer"}, "required": {"type": "integer"}, "reason": {"not": {"const": "no_tolerance"}}}}
+        }
+      ]
+    }
+  }
+}

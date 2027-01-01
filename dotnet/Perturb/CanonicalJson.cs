@@ -33,14 +33,14 @@ internal static class CanonicalJson
     private const string Rule = "operation kind agent after invocation chance start end limit ms value domain until calls";
 
     private const string Definition = "name target hypothesis faults checks facts trials seed max_calls deadline_ms profile " +
-        "sampling tolerance confidence domains";
+        "sampling tolerance confidence domains script";
 
     // A root is the first of these documents that has the key; a run has none of them.
     private static readonly (string Key, string Fields)[] Roots =
     [
         ("hypothesis", Definition),
-        ("persisting", "name target before after verdict new persisting masked unsearched fixed unresolved lost reasons " +
-            "registered manifest"),
+        ("persisting", "name target before after verdict new persisting moved masked unsearched fixed unresolved lost " +
+            "reasons registered manifest"),
         ("candidates", "name target variant depth budget control complete verdict candidates findings varied boundary design " +
             "registered"),
         ("planned", Statistics),
@@ -58,6 +58,7 @@ internal static class CanonicalJson
         ["checks[]"] = "kind metric limit event prior reset then steps name reference operation role min max per grant " +
             "consume revoke scope closed arm agent",
         ["profile"] = "name case",
+        ["script"] = "operation control treatment",
         ["results[]"] = Row,
         ["evidence[]"] = Row,
         ["baseline[]"] = Row,
@@ -86,6 +87,8 @@ internal static class CanonicalJson
         ["fixed[]"] = Change,
         ["unresolved[]"] = Change,
         ["lost[]"] = "faults operation agent invocation trials",
+        ["moved[]"] = "finding faults issues before after earlier",
+        ["earlier"] = "finding faults",
         ["manifest[]"] = "entry before after",
         ["statistics"] = Statistics,
         ["paired"] = "pairs both before_only after_only neither difference newcombe95 mcnemar_p verdict"

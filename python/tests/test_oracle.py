@@ -18,6 +18,8 @@ from perturb.model import V3
 from perturb.reporting import _read_document
 from script import scenario
 
+from conformance.oracle import validate
+
 ROOT = Path(__file__).resolve().parents[2]
 # generate.py --sweep points the tests at more sampled cases.
 VECTORS = Path(os.environ.get("PERTURB_ORACLE", ROOT / "conformance" / "oracle.json"))
@@ -32,14 +34,68 @@ SCRIPTS = {
 FORGERIES = [(case, rule) for case in CASES for rule in case["forgeries"]]
 
 
+@pytest.mark.parametrize(
+    "step",
+    [
+        {"unknown": "x"},
+        {"mark": "x", "extra": True},
+        {"mark": "x", "note": "y"},
+        {"read": "x", "value": "a", "posted": "b"},
+        {"write": "x", "key": "k", "commit": "unknown"},
+        {"wait": -1},
+        {"expose": "unknown"},
+        {"if": "x", "is": "y", "then": [], "else": [{"count": "x", "extra": 1}]},
+        {"try": [], "catch": [{"unknown": "x"}]},
+        {"gather": [[{"call": "x", "extra": 1}]]},
+    ],
+)
+def test_script_rejects_invalid_steps_before_running(step):
+    script = {"name": "test", "operations": {}, "steps": [step], "metrics": {}}
+    with pytest.raises(ValueError):
+        scenario(script)
+    with pytest.raises(ValueError):
+        validate(script)
+
+
+def test_oracle_rejects_unknown_script_fields():
+    script = {
+        "name": "test",
+        "operations": {},
+        "steps": [],
+        "metrics": {},
+        "extra": True,
+    }
+    with pytest.raises(ValueError):
+        validate(script)
+    with pytest.raises(ValueError):
+        scenario(script)
+
+
+def test_script_rejects_builtin_custom_handlers():
+    script = {
+        "name": "test",
+        "operations": {},
+        "steps": [],
+        "metrics": {},
+        "handlers": {"outage": {"effect": "continue"}},
+    }
+    with pytest.raises(ValueError):
+        validate(script)
+    with pytest.raises(ValueError):
+        scenario(script)
+
+
 def _record(definition: dict[str, Any], name: str) -> dict[str, Any]:
     script = SCRIPTS[name]
+    interventions: dict[str, Any] = {}
+    scenario_fn = scenario(script, interventions)
     result = asyncio.run(
         run(
-            Experiment.parse(definition),
-            scenario(script),
+            Experiment.parse(definition, custom=frozenset(interventions)),
+            scenario_fn,
             target=name,
             operations=script["operations"],
+            interventions=interventions,
         )
     )
     return json.loads(json.dumps(result.document()))
@@ -55,6 +111,8 @@ def _compact(document: dict[str, Any]) -> dict[str, Any]:
                 item.append(e["call"])
             if "stop" in e:
                 item += [e["stop"], e["exposure"]]
+            if "time" in e:
+                item.append(["time", e["time"]])
             if e.get("gather"):
                 item.append("gather")
             events.append(item)
@@ -84,6 +142,8 @@ def _expand(document: dict[str, Any], forged: dict[str, Any]) -> dict[str, Any]:
             if rest and rest[-1] == "gather":
                 rest.pop()
                 event["gather"] = True
+            if rest and isinstance(rest[-1], list) and rest[-1][0] == "time":
+                event["time"] = rest.pop()[1]
             if v3 and kind in ("inject", "commit"):
                 event["call"] = rest[0]
                 if kind == "inject":

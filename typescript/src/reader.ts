@@ -1,5 +1,7 @@
 /** Bounded, strict record reader: it recomputes every verdict from the evidence. */
 
+import { createHash } from "node:crypto";
+
 import {
   Event,
   Facts,
@@ -7,8 +9,11 @@ import {
   Run,
   Schedule,
   Trial,
+  assurance,
+  evaluable,
   evaluate,
   exhausted,
+  modelTurns,
   type Arm,
   type Transition,
   type Verdict,
@@ -72,6 +77,7 @@ import {
   type Fault,
   type JsonObject,
   type Outcome,
+  type RecordedTurn,
 } from "./model.js";
 import { decide, readDecisions, readFacts, type Fact } from "./obligations.js";
 
@@ -631,14 +637,18 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
   return [injected, pending.length > 0 || owed !== null || queue.length > 0 || before > 0 || owing];
 }
 
-/** Replay a v1 or v1alpha1 trace; returns what attempts returns. */
-function trace(row: Trial, plan: Experiment): [boolean, boolean] {
+/**
+ * Replay a v1 or v1alpha1 trace; returns what attempts returns. For
+ * distillation, retain the owner of each injection, even when a deferred
+ * write lost its reply after another operation ran.
+ */
+function trace(row: Trial, plan: Experiment, owners?: Map<number, Event>): [boolean, boolean] {
   const schedule = new Schedule(plan, row.trial, row.arm === "treatment");
   const reads = new Set(plan.faults.filter((f) => f.kind === "replace").map((f) => f.operation));
   const loss = (n: number): boolean =>
     n >= 1 && n <= plan.faults.length && (plan.faults[n - 1] as Fault).kind === "response_loss";
   let call: Event | null = null;
-  let lastCommit: Event | null = null;
+  let committed: Event | null = null;
   let pending: number[] = [];
   let selectedLoss: number | null = null;
   let injected = false;
@@ -692,6 +702,7 @@ function trace(row: Trial, plan: Experiment): [boolean, boolean] {
         .filter(([[c]]) => c.name === event.name && c.agent === event.agent)
         .map(([, n]) => n);
       if (same && (selectedLoss === wanted || !candidates.some((n) => (held[n] as [Event, number | null])[1] === wanted))) {
+        committed = call;
         call = null;
         owedRule = selectedLoss;
       } else {
@@ -699,7 +710,7 @@ function trace(row: Trial, plan: Experiment): [boolean, boolean] {
         if (match === undefined) refuse("Commit must match a call");
         // An intervening non-deferred call must have finished before a held call resumed.
         call = null;
-        owedRule = (held.splice(match, 1)[0] as [Event, number | null])[1];
+        [committed, owedRule] = held.splice(match, 1)[0]!;
       }
       owedLoss = owedRule !== null;
     } else if (event.kind === "inject") {
@@ -708,7 +719,7 @@ function trace(row: Trial, plan: Experiment): [boolean, boolean] {
       let source: Event | null;
       let expectedRule: number | null;
       if (fault.kind === "response_loss") {
-        source = lastCommit;
+        source = committed;
         expectedRule = owedRule;
       } else {
         source = call;
@@ -722,6 +733,7 @@ function trace(row: Trial, plan: Experiment): [boolean, boolean] {
       ) {
         refuse("Injection does not match schedule or phase");
       }
+      owners?.set(event.seq, source);
       schedule.hits[index] = (schedule.hits[index] ?? 0) + 1;
       injected = true;
       if (fault.kind === "response_loss") {
@@ -735,7 +747,7 @@ function trace(row: Trial, plan: Experiment): [boolean, boolean] {
         deferredCall = false;
       }
     }
-    lastCommit = event.kind === "commit" ? event : null;
+    if (event.kind !== "commit") committed = null;
   });
   return [injected, pending.length > 0 || owedLoss];
 }
@@ -751,6 +763,11 @@ function verdict(row: Trial, plan: Experiment, legacy: boolean, control: readonl
   let lastCheck = 0;
   let lastMiss = 0;
   for (const issue of row.issues) {
+    if (issue === "diverged") {
+      if (row.issues.at(-1) !== issue) refuse("Divergence follows the checks and injections");
+      declared.push(issue);
+      continue;
+    }
     const dash = issue.indexOf("-");
     const kind = dash < 0 ? issue : issue.slice(0, dash);
     const suffix = dash < 0 ? "" : issue.slice(dash + 1);
@@ -783,7 +800,7 @@ function verdict(row: Trial, plan: Experiment, legacy: boolean, control: readonl
   }
   const status: Outcome = row.issues.some((i) => i.startsWith("check-"))
     ? "Failed"
-    : row.issues.some((i) => i.startsWith("missing-"))
+    : row.issues.some((i) => i.startsWith("missing-") || i === "diverged")
       ? "Inconclusive"
       : row.issues.length > 0
         ? "Not Exercised"
@@ -814,10 +831,11 @@ export function withinStructure(data: Uint8Array): void {
   const declared = 32 * 6 + 32 * 4;
   const facts = 64;
   const decisions = 32;
-  const objects = 64 + 32 + text + rows * (events + 2 + facts + decisions);
-  const arrays = 64 + declared + text + rows * 4;
+  const script = 1 + 2 * (1 + 256);
+  const objects = 64 + 32 + text + script + rows * (events + 2 + facts + decisions);
+  const arrays = 64 + declared + text + script + rows * 4;
   // Per row: 10 commas per fact (#78) and 4 per decision.
-  const values = 8192 + 32 * 64 + text + rows * (events * 9 + 322 + facts * 10 + decisions * 4);
+  const values = 8192 + 32 * 64 + text + script * 16 + rows * (events * 9 + 322 + facts * 10 + decisions * 4);
   if (count(data, 0x7b) > objects || count(data, 0x5b) > arrays || count(data, 0x2c) > values) {
     refuse("Record has more entries than a valid record can have");
   }
@@ -836,6 +854,83 @@ export function readRecord(path: string): Run {
   return readDocument(document);
 }
 
+function decisionsOf(row: Trial, operation: string, stopped?: ReadonlySet<number>): RecordedTurn[] {
+  return modelTurns(row.events, operation, stopped).map((tools): RecordedTurn => {
+    if (tools === null) return { error: "provider" };
+    const names = tools.map((e) => e.name);
+    return tools.some((e) => e.gather) ? { unordered: names.sort() } : names;
+  });
+}
+
+/** Verify a run and project one pair onto its exact fault sites and payload-free model turns. */
+export function distill(path: string, trial: number, operation = "model"): Experiment {
+  const record = readRecord(path);
+  if (record.apiVersion === LEGACY) refuse("Distillation needs a v1 or v3alpha1 run record");
+  integer(trial, 1, record.design.trials);
+  label(operation);
+  const row = record.results.find((r) => r.trial === trial && r.arm === "treatment");
+  if (
+    !row ||
+    (row.outcome !== "Failed" && row.outcome !== "Inconclusive") ||
+    row.issues.includes("unhandled") ||
+    row.issues.includes("exhausted") ||
+    row.issues.some((i) => i.startsWith("miss-") || i.startsWith("unexposed-"))
+  ) {
+    refuse("Distill a non-passing treatment that reached a decision with every rule applied");
+  }
+
+  // A distilled rule names its agent and has no after condition. Count its
+  // invocations from the start of the arm, not the source rule's first match.
+  const counts = new Map<string, number>();
+  const invocations = new Map<number, number>();
+  const owners = new Map<number, Event>();
+  if (record.apiVersion === VERSION) trace(row, record.design, owners);
+  const stopped = new Set<number>();
+  const faults: JsonObject[] = [];
+  const custom = new Set<string>();
+  for (const event of row.events) {
+    if (event.kind === "call") {
+      const key = `${event.name}\0${event.agent}`;
+      const n = (counts.get(key) ?? 0) + 1;
+      counts.set(key, n);
+      invocations.set(event.seq, n);
+    }
+    if (event.kind !== "inject") continue;
+    const source = record.design.faults[event.rule - 1]!;
+    const call = owners.get(event.seq) ?? row.events[event.call - 1]!;
+    // v1 has no stop field. Its injected model failures (e.g. rate_limit)
+    // ended the request; delays and deferrals alone did not.
+    if (event.stop ?? (source.kind !== "delay" && source.kind !== "defer")) stopped.add(call.seq);
+    if (event.exposure !== null && event.exposure !== "applied") continue;
+    if (source.kind === "outage") refuse("An outage cannot be placed on one invocation");
+    if (faults.length === 16) refuse("Distill a treatment with 1..16 applied injections");
+    custom.add(source.kind);
+    faults.push({
+      operation: call.name,
+      agent: call.agent,
+      invocation: invocations.get(call.seq),
+      kind: source.kind,
+      ...(source.ms === null ? {} : { ms: source.ms }),
+      ...(source.value === null ? {} : { value: source.value }),
+      ...(source.calls === null ? {} : { calls: source.calls }),
+    });
+  }
+  // The verified treatment always follows the passing control of this trial.
+  const paired = record.results.find((r) => r.trial === trial && r.arm === "control")!;
+  const control = decisionsOf(paired, operation);
+  const treatment = decisionsOf(row, operation, stopped);
+  if (treatment.every((turn) => "error" in turn)) refuse("The treatment has no answered model request");
+  const doc = record.design.definition();
+  delete doc["tolerance"];
+  delete doc["confidence"];
+  Object.assign(doc, {
+    apiVersion: V3, trials: 1, sampling: "scripted", faults, script: { operation, control, treatment },
+  });
+  const plan = Experiment.parse(doc, { custom });
+  if (record.registered !== null) fits(plan, record.registered);
+  return plan;
+}
+
 /** A canonical JSON text with sorted keys, in which true never stands for 1. */
 function canonical(value: unknown): string {
   if (value instanceof JsonFloat) return `float:${value.lexeme}`;
@@ -850,6 +945,337 @@ function canonical(value: unknown): string {
 /** @internal Equal JSON values of the same types, as Python compares json.dumps(sort_keys=True). */
 export function same(a: unknown, b: unknown): boolean {
   return canonical(a) === canonical(b);
+}
+
+const CAMPAIGN = "perturb.dev/campaign/v1alpha1";
+const MAX_CELLS = 100000;
+
+function digest(value: unknown): string {
+  return `sha256:${createHash("sha256").update(canonical(value), "utf8").digest("hex")}`;
+}
+
+function definitionDigest(design: Experiment): string {
+  const { seed, trials, ...definition } = design.withHypothesis("redacted").definition();
+  return digest(definition);
+}
+
+function alias(value: unknown): string {
+  if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?![\s\S])/.test(value)) {
+    refuse("Expected a short campaign alias, not a payload");
+  }
+  return value;
+}
+
+interface Cell {
+  task: string;
+  replicate: number;
+  seed: number;
+  trial: number;
+}
+
+function cellKey(cell: Cell): string {
+  return `${cell.task}:${cell.replicate}:${cell.seed}:${cell.trial}`;
+}
+
+/** @internal An ordered cohort, not necessarily rectangular or sorted. */
+export function readCampaign(document: unknown) {
+  const obj = fields(
+    document,
+    "apiVersion name definition system dataset sampling tolerance confidence stopping exclusions cells",
+  );
+  const definition = obj["definition"];
+  if (
+    obj["apiVersion"] !== CAMPAIGN ||
+    typeof definition !== "string" || !/^sha256:[0-9a-f]{64}(?![\s\S])/.test(definition) ||
+    obj["sampling"] !== "independent" || obj["stopping"] !== "fixed" || obj["exclusions"] !== "none"
+  ) {
+    refuse("Expected a fixed independent campaign with a definition digest and no exclusions");
+  }
+  const name = alias(obj["name"]);
+  if (!/^[A-Za-z]/.test(name)) refuse("A campaign name must start with an ASCII letter");
+  const source = fields(obj["system"], "id revision");
+  const data = fields(obj["dataset"], "id version");
+  const system = { id: alias(source["id"]), revision: alias(source["revision"]) };
+  const dataset = { id: alias(data["id"]), version: alias(data["version"]) };
+  if (dataset.id.length > 63 || dataset.version.length > 63) {
+    refuse("Dataset aliases must fit the manifest value limit");
+  }
+  const tolerance = integer(obj["tolerance"], 10, 9999);
+  const confidence = integer(obj["confidence"], 5000, 9999);
+  const seen = new Set<string>();
+  const cells: Cell[] = [];
+  for (const raw of items(obj["cells"], MAX_CELLS)) {
+    const fieldsOfCell = fields(raw, "task replicate seed trial");
+    const cell = {
+      task: alias(fieldsOfCell["task"]),
+      replicate: integer(fieldsOfCell["replicate"], 1, 1000),
+      seed: integer(fieldsOfCell["seed"], 0, 1000000),
+      trial: integer(fieldsOfCell["trial"], 1, 100),
+    };
+    const key = JSON.stringify([cell.task, cell.replicate, cell.trial]);
+    if (seen.has(key)) refuse("Duplicate campaign cell");
+    seen.add(key);
+    cells.push(cell);
+  }
+  return {
+    apiVersion: CAMPAIGN, name, definition, system, dataset,
+    sampling: "independent", tolerance, confidence, stopping: "fixed", exclusions: "none", cells,
+  };
+}
+
+/** @internal Expand the declared tasks before reading any observations. */
+export function planCampaign(
+  design: Experiment,
+  tasks: readonly string[],
+  replicates: number,
+  system: { id: string; revision: string },
+  dataset: { id: string; version: string },
+) {
+  if (design.sampling !== "independent" || design.tolerance === null) {
+    refuse("A campaign needs independent sampling and a tolerance");
+  }
+  integer(replicates, 1, 1000);
+  if (new Set(tasks).size !== tasks.length) refuse("Campaign tasks must be unique");
+  const groups = tasks.length * replicates;
+  integer(groups * design.trials, 1, MAX_CELLS);
+  integer(design.seed + groups - 1, 0, 1000000);
+  const cells: Cell[] = [];
+  let seed = design.seed;
+  for (const task of tasks) {
+    for (let replicate = 1; replicate <= replicates; replicate++, seed++) {
+      for (let trial = 1; trial <= design.trials; trial++) cells.push({ task, replicate, seed, trial });
+    }
+  }
+  return readCampaign({
+    apiVersion: CAMPAIGN, name: design.name, definition: definitionDigest(design), system, dataset,
+    sampling: design.sampling, tolerance: design.tolerance, confidence: design.confidence,
+    stopping: "fixed", exclusions: "none", cells,
+  });
+}
+
+/** @internal A verified campaign result, keyed by task, replicate and trial. */
+export function readCampaignResult(document: unknown) {
+  const result = fields(
+    document,
+    "apiVersion name plan cells counts assurance verdict reasons",
+  );
+  const plan = result["plan"];
+  const verdict = result["verdict"];
+  if (
+    result["apiVersion"] !== "perturb.dev/campaign-result/v1alpha1" ||
+    typeof plan !== "string" ||
+    !/^sha256:[0-9a-f]{64}(?![\s\S])/.test(plan) ||
+    (verdict !== "passed" && verdict !== "violation" && verdict !== "incomplete")
+  ) {
+    refuse("Expected a verified campaign result");
+  }
+  const name = alias(result["name"]);
+  if (!/^[A-Za-z]/.test(name)) refuse("A campaign name must start with an ASCII letter");
+  const cells = items(result["cells"], MAX_CELLS);
+  if (cells.length === 0) refuse("Campaign result must contain at least one cell");
+  const keys = new Set<string>();
+  const outcomes = new Map<string, boolean>();
+  for (const raw of cells) {
+    const cell = fields(raw, "task replicate seed trial outcome evaluated");
+    const task = alias(cell["task"]);
+    const replicate = integer(cell["replicate"], 1, 1000);
+    integer(cell["seed"], 0, 1000000);
+    const trial = integer(cell["trial"], 1, 100);
+    const outcome = cell["outcome"];
+    if (
+      typeof outcome !== "string" ||
+      !["Passed", "Failed", "Aborted", "Infrastructure Error", "Not Exercised", "Inconclusive", "absent", "duplicated"]
+        .includes(outcome) ||
+      typeof cell["evaluated"] !== "boolean" ||
+      (cell["evaluated"] && outcome !== "Passed" && outcome !== "Failed")
+    ) {
+      refuse("Invalid campaign cell outcome");
+    }
+    const key = JSON.stringify([task, replicate, trial]);
+    if (keys.has(key)) refuse("Duplicate campaign comparison cell");
+    keys.add(key);
+    if (cell["evaluated"]) outcomes.set(key, outcome === "Failed");
+  }
+  const counts = fields(result["counts"], "planned evaluated failed");
+  if (
+    integer(counts["planned"], 1, MAX_CELLS) !== cells.length ||
+    integer(counts["evaluated"], 0, MAX_CELLS) !== outcomes.size ||
+    integer(counts["failed"], 0, MAX_CELLS) !== [...outcomes.values()].filter(Boolean).length
+  ) {
+    refuse("Campaign result counts do not match its cells");
+  }
+  const assuranceResult = result["assurance"];
+  const assuranceFields = ["bound", "confidence", "evaluated", "failed", "required", "verdict", "reason"];
+  if (
+    !isObject(assuranceResult) ||
+    Object.keys(assuranceResult).length !== assuranceFields.length ||
+    assuranceFields.some((key) => !has(assuranceResult, key))
+  ) {
+    refuse("Invalid campaign assurance");
+  }
+  const bound = integer(assuranceResult["bound"], 10, 9999);
+  const confidence = integer(assuranceResult["confidence"], 5000, 9999);
+  const assuranceEvaluated = integer(assuranceResult["evaluated"], 0, MAX_CELLS);
+  const assuranceFailed = integer(assuranceResult["failed"], 0, MAX_CELLS);
+  integer(assuranceResult["required"], 1, Number.MAX_SAFE_INTEGER);
+  if (
+    assuranceEvaluated !== outcomes.size ||
+    assuranceFailed !== [...outcomes.values()].filter(Boolean).length ||
+    assuranceResult["verdict"] !== verdict ||
+    !(
+      assuranceResult["reason"] === null ||
+      (typeof assuranceResult["reason"] === "string" &&
+        ["failure", "attrition", "repeated_seed", "too_few"].includes(assuranceResult["reason"]))
+    ) ||
+    (verdict === "passed" ? assuranceResult["reason"] !== null : assuranceResult["reason"] === null) ||
+    (verdict === "violation" && assuranceResult["reason"] !== "failure") ||
+    (verdict === "incomplete" && assuranceResult["reason"] === "failure")
+  ) {
+    refuse("Campaign assurance does not match its cells");
+  }
+  const reasons = result["reasons"];
+  const allowedReasons = [
+    "absent", "duplicated", "revision", "system", "dataset", "definition", "control",
+    "exposure", "excluded", "task", "failure", "attrition", "repeated_seed", "too_few",
+  ];
+  if (
+    !Array.isArray(reasons) ||
+    reasons.length > 32 ||
+    reasons.some((reason) => typeof reason !== "string" || !allowedReasons.includes(reason)) ||
+    new Set(reasons).size !== reasons.length
+  ) {
+    refuse("Invalid campaign reasons");
+  }
+  const failed = [...outcomes.values()].filter(Boolean).length;
+  const expectedAssurance = assurance(
+    bound,
+    confidence,
+    cells.length,
+    outcomes.size,
+    failed,
+    null,
+    assuranceResult["reason"] === "too_few" || assuranceResult["reason"] === "repeated_seed" ? "passed" : verdict,
+    reasons.includes("repeated_seed"),
+  );
+  if (!same(assuranceResult, expectedAssurance)) {
+    refuse("Campaign assurance does not match its cells");
+  }
+  return {
+    name,
+    plan,
+    verdict,
+    keys,
+    outcomes,
+    planned: cells.length,
+  };
+}
+
+const REASONS = ["absent", "duplicated", "revision", "system", "dataset", "definition", "control", "exposure", "excluded", "task"];
+const CAMPAIGN_ENTRIES = new Set(["campaign", "system", "revision", "dataset", "task", "replicate", "excluded", "exclusion"]);
+
+function bindings(plan: ReturnType<typeof readCampaign>, record: Run): string[] {
+  const { design, manifest } = record;
+  const issues: string[] = [];
+  if (manifest["campaign"] !== plan.name) issues.push("task");
+  if (manifest["revision"] !== plan.system.revision) issues.push("revision");
+  if (manifest["system"] !== plan.system.id) issues.push("system");
+  if (manifest["dataset"] !== `${plan.dataset.id}@${plan.dataset.version}`) issues.push("dataset");
+  if (has(manifest, "excluded") || has(manifest, "exclusion")) issues.push("excluded");
+  if (
+    design.name !== plan.name || definitionDigest(design) !== plan.definition ||
+    design.sampling !== plan.sampling || design.tolerance !== plan.tolerance || design.confidence !== plan.confidence
+  ) {
+    issues.push("definition");
+  }
+  return issues;
+}
+
+/** @internal Verify against the whole plan, not just the submitted sample. */
+export function verifyCampaign(path: string, records: readonly string[]) {
+  const data = boundedRead(path, 16 * 1024 * 1024, "Campaign plan");
+  if (count(data, 0x7b) > 100003 || count(data, 0x5b) > 1 || count(data, 0x2c) > 400012) {
+    refuse("Campaign plan has too many entries");
+  }
+  const plan = readCampaign(decode(utf8(data)));
+  const expected = new Set(plan.cells.map(cellKey));
+  const observed = new Map<string, Outcome | "duplicated">();
+  const evaluated = new Set<string>();
+  const issues = new Set<string>();
+  const residues = new Set<number>();
+  const receipts = new Set<string>();
+  let system: string | undefined;
+  let mixed = false;
+  let violation = false;
+  for (const file of records) {
+    const record = readRecord(file);
+    if (record.apiVersion !== V3) refuse(`Campaigns accept only ${V3} records`);
+    // A repeated record may not have a single matching treatment key.
+    const receipt = digest(record.document());
+    if (receipts.has(receipt)) issues.add("duplicated");
+    receipts.add(receipt);
+    const { design, manifest } = record;
+    const binding = bindings(plan, record);
+    for (const reason of binding) issues.add(reason);
+    residues.add(design.seed % 10000);
+    const host = Object.fromEntries(Object.entries(manifest).filter(
+      ([key]) => !CAMPAIGN_ENTRIES.has(key) && !key.startsWith("perturb."),
+    ));
+    const identity = canonical([record.variant, record.registered?.document() ?? null, host]);
+    system ??= identity;
+    if (identity !== system) mixed = true;
+    const task = manifest["task"];
+    const replicate = manifest["replicate"] ?? "";
+    const identified = task !== undefined && /^[1-9][0-9]{0,3}$/.test(replicate);
+    for (const row of record.results) {
+      if (row.outcome === "Failed") violation = true;
+      if (row.arm === "control" && row.outcome === "Passed") continue;
+      const key = identified ? cellKey({ task, replicate: Number(replicate), seed: design.seed, trial: row.trial }) : "";
+      if (!expected.has(key)) issues.add("task");
+      const interrupted = row.outcome === "Aborted" || row.outcome === "Infrastructure Error";
+      if (interrupted) issues.add("excluded");
+      if (row.arm === "control") {
+        issues.add("control");
+        continue;
+      }
+      const problem = interrupted ? "excluded" : !exposedCount([row], design.faults.length) ? "exposure"
+        : !evaluable(record, row) ? "excluded" : null;
+      if (problem !== null) issues.add(problem);
+      if (!expected.has(key)) continue;
+      if (observed.has(key)) {
+        issues.add("duplicated");
+        observed.set(key, "duplicated");
+        evaluated.delete(key);
+      } else {
+        observed.set(key, row.outcome);
+        if (problem === null && binding.length === 0) evaluated.add(key);
+      }
+    }
+  }
+  if (mixed) {
+    issues.add("system");
+    evaluated.clear();
+  }
+  if (observed.size < expected.size) issues.add("absent");
+  const failed = [...evaluated].filter((key) => observed.get(key) === "Failed").length;
+  const counts = { planned: expected.size, evaluated: evaluated.size, failed };
+  const value = assurance(
+    plan.tolerance, plan.confidence, counts.planned, counts.evaluated, counts.failed, null,
+    violation ? "violation" : issues.size ? "incomplete" : "passed", residues.size < records.length,
+  );
+  const reasons = REASONS.filter((reason) => issues.has(reason));
+  if (reasons.length === 0 && value.reason !== null) reasons.push(value.reason);
+  return {
+    apiVersion: "perturb.dev/campaign-result/v1alpha1",
+    name: plan.name,
+    plan: digest(plan),
+    cells: plan.cells.map((cell) => ({
+      ...cell, outcome: observed.get(cellKey(cell)) ?? "absent", evaluated: evaluated.has(cellKey(cell)),
+    })),
+    counts,
+    assurance: value,
+    verdict: value.verdict,
+    reasons,
+  };
 }
 
 /** Verify a decoded record and return its run. */
@@ -882,7 +1308,7 @@ function readRun(document: unknown, controls: boolean, given: Registered | null)
     obj["design"],
     "apiVersion name target hypothesis seed trials faults checks max_calls" +
       (legacy ? "" : " deadline_ms"),
-    withAttempts ? "facts profile sampling tolerance confidence domains" : "",
+    withAttempts ? "facts profile sampling tolerance confidence domains script" : "",
   );
   // A v3alpha1 design may name only the custom kinds its record registered.
   const kinds =
@@ -993,7 +1419,7 @@ function readRun(document: unknown, controls: boolean, given: Registered | null)
       issues.some(
         (i: unknown) =>
           typeof i !== "string" ||
-          !/^(?:(?:check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure|exhausted)$/.test(
+          !/^(?:(?:check|missing|miss|unexposed)-[1-9][0-9]*|diverged|unhandled|aborted|deadline|infrastructure|exhausted)$/.test(
             i,
           ),
       ) ||
@@ -1211,7 +1637,7 @@ function choice<T extends string>(value: unknown, choices: readonly T[]): T {
 const VERDICTS: readonly Verdict[] = ["passed", "violation", "incomplete"];
 const CANDIDATE_VERDICTS: readonly CandidateVerdict[] = [...VERDICTS, "ineffective"];
 const CAPABILITIES: readonly Capability[] = ["read", "write", "call"];
-const ISSUE = /^(?:(check|missing|miss|unexposed)-([1-9][0-9]*)|unhandled|aborted|deadline|infrastructure|exhausted)$/;
+const ISSUE = /^(?:(check|missing|miss|unexposed)-([1-9][0-9]*)|diverged|unhandled|aborted|deadline|infrastructure|exhausted)$/;
 
 /**
  * Whether an arm of a candidate with that many checks and rules can show the
@@ -1372,7 +1798,9 @@ function readCandidate(
     refuse("A candidate's exposed treatments must include every one that passed or failed and none that missed");
   }
   const listed = list(obj["issues"], 128);
-  const issues = listed.filter((i): i is string => issue(i, plan.checks.length, faults.length));
+  const issues = listed.filter(
+    (i): i is string => issue(i, plan.checks.length, faults.length) && (i !== "diverged" || plan.script !== null),
+  );
   if (new Set(issues).size !== listed.length || (issues.length > 0) === (verdict === "passed")) {
     refuse("A candidate lists the issues of its arms that did not pass");
   }
@@ -1504,7 +1932,7 @@ export function readExplorationDocument(document: JsonObject): Exploration {
   const design = fields(
     obj["design"],
     "apiVersion name target hypothesis seed trials faults checks max_calls deadline_ms",
-    "facts profile sampling tolerance confidence domains",
+    "facts profile sampling tolerance confidence domains script",
   );
   const plan = Experiment.parse(design, { custom: new Set(kinds) });
   if (plan.sampling === "independent") refuse(SAMPLED);

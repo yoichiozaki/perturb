@@ -42,12 +42,12 @@ F16, carbon F7 and astra F12 of the [2.0 review](../reviews/2.0.0-review.md)).
   when the path began with a separator, and percent-encodes every UTF-8
   byte outside `A-Z a-z 0-9 - . _ ~ /` with upper-case hex: `C:\work\x.json`
   becomes `C%3A/work/x.json`.
-- **Rules.** Every log lists the same ten rules in this order, each with a
+- **Rules.** Every log lists the same eleven rules in this order, each with a
   short and a full description, help that links to
   [the CI guide](../guide/ci.md#sarif), and a default level: `violation`,
   `finding` and `new` (error); `incomplete`, `unsearched`, `lost` and
   `unresolved` (warning); `persisting` and `masked` (note); `assurance`
-  (warning). A result names its rule's id and index.
+  (warning); and `moved` (note). A result names its rule's id and index.
 - **Results.** They mirror the testcases of the JUnit file that did not pass,
   in its order, each message beginning with the definition's name:
   - a run's Failed arm is a `violation` error and every other arm that did
@@ -60,7 +60,7 @@ F16, carbon F7 and astra F12 of the [2.0 review](../reviews/2.0.0-review.md)).
     not find, with the reasons of its `search` testcase, and each finding is
     a `finding` error, `finding-N.json: <faults>: <issues>`;
   - a comparison of searches states the later search as its `search`
-    testcase does, then each new, persisting, masked, unsearched and
+    testcase does, then each new, persisting, moved, masked, unsearched and
     unresolved finding and each lost call at its rule's level, with the line
     the command lines print for it. A fixed finding is no result.
 - **Bytes.** The log is JSON as Python's `json.dumps(indent=2)` writes it,
@@ -96,4 +96,4 @@ F16, carbon F7 and astra F12 of the [2.0 review](../reviews/2.0.0-review.md)).
   `--sarif` yet: it has no definition file to point at.
 - `conformance/compare.py` `verify_sarif` runs fourteen commands in the three
   command lines and requires the same bytes, every result at the given path,
-  all ten rules raised and the levels that the JUnit files count.
+  all eleven rules raised and the levels that the JUnit files count.

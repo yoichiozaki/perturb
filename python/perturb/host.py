@@ -45,7 +45,7 @@ PROG = "perturb-host"
 PROGRESS = 10
 # The most a finding's definition holds, as the command line reads one.
 _DEFINITION_LIMIT = 65536
-_EVIDENCE = ("run.json", "pool.json", "explore.json")
+_EVIDENCE = ("run.json", "pool.json", "explore.json", "campaign.json")
 _FINDING = re.compile(r"(.+)-finding-[0-9]+")
 
 

@@ -2,7 +2,9 @@
 
 ``--model scripted`` replays deterministic model responses through the real SDK stack
 with no network, on Chat Completions or, with ``--api responses``, on a stateful
-Responses API stand-in. Any other value is an Azure OpenAI deployment reached with
+Responses API stand-in. A definition with ``script`` selects the recorded model
+instead, offline only, with synthetic function arguments. Without a script,
+deployment names select Azure OpenAI reached with
 Microsoft Entra ID (``PERTURB_AZURE_OPENAI_ENDPOINT``, for example
 ``https://<account>.openai.azure.com/openai/v1/``). ``--api responses`` uses the
 Responses API instead of Chat Completions; some reasoning models accept function tools
@@ -65,6 +67,7 @@ from perturb import (
     Experiment,
     FaultContext,
     Injected,
+    RecordedScript,
     Session,
     explore,
     fingerprint,
@@ -76,8 +79,10 @@ from perturb.adapters.a2a import WireTransport as DelegationTransport
 from perturb.adapters.agent_framework import PerturbMiddleware
 from perturb.adapters.mcp import INTERVENTIONS as WIRE
 from perturb.adapters.mcp import WireTransport, operations
+from perturb.adapters.scripted import RecordedModel
 from perturb.adapters.tools import instrument
 from perturb.adapters.transport import INTERVENTIONS, FaultTransport
+from perturb.model import check_manifest
 from perturb.reporting import exit_code, report, report_exploration, statistics
 from starlette.applications import Starlette
 
@@ -713,13 +718,33 @@ Factory = Callable[
 ]
 
 
+def refund_arguments(name: str) -> dict[str, object]:
+    arguments: dict[str, object] = {"order_id": "order-1"}
+    if name == "issue_refund":
+        arguments["amount_cents"] = ORDERS["order-1"]["amount_cents"]
+    return arguments
+
+
 def client_factory(
-    model: str, api: str = "chat", *, script: Script = decide
+    model: str,
+    api: str = "chat",
+    *,
+    script: Script = decide,
+    recorded: RecordedScript | None = None,
 ) -> Factory:
     if model == "scripted":
 
-        def inner() -> httpx2.AsyncBaseTransport:
+        def inner(session: Session) -> httpx2.AsyncBaseTransport:
             # A fresh model per arm: the Responses stand-in keeps server-side state.
+            if recorded is not None:
+                return cast(
+                    httpx2.AsyncBaseTransport,
+                    RecordedModel(
+                        recorded,
+                        refund_arguments,
+                        arm="treatment" if session.treatment else "control",
+                    ),
+                )
             return httpx2.MockTransport(
                 functools.partial(scripted_model, script=script)
                 if api == "chat"
@@ -729,7 +754,7 @@ def client_factory(
         base_url, api_key = "https://offline.invalid/v1/", "offline"
         token: str | Callable[[], Awaitable[str]] = api_key
     else:
-        if script is not decide:
+        if script is not decide or recorded is not None:
             raise ValueError("A scripted fixture cannot use a live client.")
         from azure.identity.aio import AzureCliCredential, get_bearer_token_provider
 
@@ -737,14 +762,16 @@ def client_factory(
         token = get_bearer_token_provider(
             AzureCliCredential(), "https://cognitiveservices.azure.com/.default"
         )
-        inner = httpx2.AsyncHTTPTransport
+
+        def inner(session: Session) -> httpx2.AsyncBaseTransport:
+            return httpx2.AsyncHTTPTransport()
 
     def create(
         session: Session,
     ) -> tuple[
         OpenAIChatClient | OpenAIChatCompletionClient, Meter, openai.AsyncOpenAI
     ]:
-        meter = Meter(inner())
+        meter = Meter(inner(session))
         # FaultTransport is structurally an async transport for httpx and httpx2.
         transport = cast(
             httpx2.AsyncBaseTransport,
@@ -957,6 +984,13 @@ async def main() -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--commit", help="source commit to record in the manifest")
     parser.add_argument(
+        "--manifest",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="add a validated provenance entry",
+    )
+    parser.add_argument(
         "--explore",
         action="store_true",
         help="search the faults the definition allows instead of running it",
@@ -964,6 +998,16 @@ async def main() -> int:
     parser.add_argument("--depth", type=int, default=2, metavar="N")
     parser.add_argument("--budget", type=int, default=256, metavar="N")
     args = parser.parse_args()
+    additions = {}
+    for item in args.manifest:
+        key, separator, value = item.partition("=")
+        if not separator or not key or key in additions:
+            parser.error("--manifest needs unique KEY=VALUE entries")
+        additions[key] = value
+    try:
+        additions = check_manifest(additions)
+    except ValueError as error:
+        parser.error(str(error))
     if args.instrument == "server" and args.tools != "mcp":
         parser.error("--instrument server needs --tools mcp")
     if args.transport == "http" and args.tools != "mcp":
@@ -983,6 +1027,21 @@ async def main() -> int:
     served = OPERATIONS if args.tools != "mcp" else await served_operations()
     try:
         plan = Experiment.load(args.experiment, custom=frozenset(KINDS))
+        if plan.script is not None and (
+            args.model != "scripted"
+            or args.tools != "function"
+            or args.transcript is not None
+            or args.explore
+            or plan.script.operation != "model"
+            or any(
+                "model" in turn.tools
+                for turn in plan.script.control + plan.script.treatment
+            )
+        ):
+            raise ValueError(
+                "A recorded script requires an offline function-tool run "
+                "with model as the model operation and no transcript."
+            )
         # A definition this registration refuses, such as two effects in one
         # phase of one call, exits 2 before any arm runs, as the CLIs do.
         plan.validate(
@@ -996,7 +1055,7 @@ async def main() -> int:
         return 2
     arm = scenario(
         args.variant,
-        client_factory(args.model, args.api),
+        client_factory(args.model, args.api, recorded=plan.script),
         args.tools,
         args.instrument,
         args.transport,
@@ -1026,6 +1085,40 @@ async def main() -> int:
         )
         return exit_code(found)
     tools = json.dumps(sorted(served.items()))
+    manifest = {
+        "model": "recorded" if plan.script is not None else args.model,
+        "api": args.api,
+        "prompt": fingerprint(PROMPTS[args.variant]),
+        "tools": fingerprint(tools),
+        "framework": f"agent-framework-core {metadata.version('agent-framework-core')}",
+        "client": f"openai {metadata.version('openai')}",
+        **({"mcp": f"mcp {metadata.version('mcp')}"} if args.tools == "mcp" else {}),
+        **(
+            {
+                "a2a": f"a2a-sdk {metadata.version('a2a-sdk')}",
+                "a2a.client": "agent-framework-a2a "
+                + metadata.version("agent-framework-a2a"),
+            }
+            if args.tools == "a2a"
+            else {}
+        ),
+        **({"instrument": args.instrument} if args.instrument != "client" else {}),
+        **(
+            {
+                "transport": "streamable-http sessions"
+                if args.sessions
+                else "streamable-http",
+                "mcp.server": f"mcp {metadata.version('mcp')}",
+            }
+            if args.transport == "http"
+            else {}
+        ),
+        "retries": str(RETRIES),
+        **({"commit": args.commit} if args.commit else {}),
+    }
+    if manifest.keys() & additions.keys():
+        parser.error("--manifest cannot replace a host provenance entry")
+    manifest.update(additions)
     result = await run(
         plan,
         arm,
@@ -1033,39 +1126,8 @@ async def main() -> int:
         operations=served,
         variant=args.variant,
         interventions=KINDS,
-        manifest={
-            "model": args.model,
-            "api": args.api,
-            "prompt": fingerprint(PROMPTS[args.variant]),
-            "tools": fingerprint(tools),
-            "framework": f"agent-framework-core {metadata.version('agent-framework-core')}",
-            "client": f"openai {metadata.version('openai')}",
-            **(
-                {"mcp": f"mcp {metadata.version('mcp')}"} if args.tools == "mcp" else {}
-            ),
-            **(
-                {
-                    "a2a": f"a2a-sdk {metadata.version('a2a-sdk')}",
-                    "a2a.client": "agent-framework-a2a "
-                    + metadata.version("agent-framework-a2a"),
-                }
-                if args.tools == "a2a"
-                else {}
-            ),
-            **({"instrument": args.instrument} if args.instrument != "client" else {}),
-            **(
-                {
-                    "transport": "streamable-http sessions"
-                    if args.sessions
-                    else "streamable-http",
-                    "mcp.server": f"mcp {metadata.version('mcp')}",
-                }
-                if args.transport == "http"
-                else {}
-            ),
-            "retries": str(RETRIES),
-            **({"commit": args.commit} if args.commit else {}),
-        },
+        recorded=plan.script,
+        manifest=manifest,
     )
     report(result, args.out)
     if args.transcript is not None:

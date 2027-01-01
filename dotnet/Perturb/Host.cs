@@ -32,7 +32,7 @@ public static partial class PerturbHost
 
     private static readonly string[] Commands = ["capabilities", "explore", "accept", "gate", "reproduce"];
 
-    private static readonly string[] Evidence = ["run.json", "pool.json", "explore.json"];
+    private static readonly string[] Evidence = ["run.json", "pool.json", "explore.json", "campaign.json"];
 
     // A finding is named after its case: refund-finding-1 reproduces refund.
     [GeneratedRegex(@"\A(.+)-finding-[0-9]+\z", RegexOptions.CultureInvariant | RegexOptions.Singleline)]

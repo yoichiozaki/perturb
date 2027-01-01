@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Perturb campaign result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "name", "plan", "cells", "counts", "assurance", "verdict", "reasons"],
+  "properties": {
+    "apiVersion": {"const": "perturb.dev/campaign-result/v1alpha1"},
+    "name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,63}(?![\\s\\S])"},
+    "plan": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}(?![\\s\\S])"},
+    "cells": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["task", "replicate", "seed", "trial", "outcome", "evaluated"],
+        "properties": {
+          "task": {"$ref": "campaign.schema.json#/$defs/alias"},
+          "replicate": {"type": "integer", "minimum": 1, "maximum": 1000},
+          "seed": {"$ref": "experiment.schema.json#/$defs/number"},
+          "trial": {"type": "integer", "minimum": 1, "maximum": 100},
+          "outcome": {"enum": ["Passed", "Failed", "Aborted", "Infrastructure Error", "Not Exercised", "Inconclusive", "absent", "duplicated"]},
+          "evaluated": {"type": "boolean"}
+        },
+        "allOf": [
+          {"if": {"properties": {"evaluated": {"const": true}}}, "then": {"properties": {"outcome": {"enum": ["Passed", "Failed"]}}}}
+        ]
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["planned", "evaluated", "failed"],
+      "properties": {
+        "planned": {"type": "integer", "minimum": 1, "maximum": 100000},
+        "evaluated": {"type": "integer", "minimum": 0, "maximum": 100000},
+        "failed": {"type": "integer", "minimum": 0, "maximum": 100000}
+      }
+    },
+    "assurance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bound", "confidence", "evaluated", "failed", "required", "verdict", "reason"],
+      "properties": {
+        "bound": {"type": "integer", "minimum": 10, "maximum": 9999},
+        "confidence": {"type": "integer", "minimum": 5000, "maximum": 9999},
+        "evaluated": {"type": "integer", "minimum": 0, "maximum": 100000},
+        "failed": {"type": "integer", "minimum": 0, "maximum": 100000},
+        "required": {"type": "integer", "minimum": 1},
+        "verdict": {"enum": ["passed", "violation", "incomplete"]},
+        "reason": {"enum": [null, "failure", "attrition", "repeated_seed", "too_few"]}
+      },
+      "allOf": [
+        {"if": {"properties": {"verdict": {"const": "passed"}}}, "then": {"properties": {"reason": {"const": null}}}, "else": {"properties": {"reason": {"not": {"const": null}}}}},
+        {"if": {"properties": {"verdict": {"const": "violation"}}}, "then": {"properties": {"reason": {"const": "failure"}}}, "else": {"properties": {"reason": {"not": {"const": "failure"}}}}}
+      ]
+    },
+    "verdict": {"enum": ["passed", "violation", "incomplete"]},
+    "reasons": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 32,
+      "items": {"enum": ["absent", "duplicated", "revision", "system", "dataset", "definition", "control", "exposure", "excluded", "task", "failure", "attrition", "repeated_seed", "too_few"]}
+    }
+  }
+}
