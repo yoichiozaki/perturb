@@ -40,6 +40,7 @@ from .obligations import KINDS
 from .reporting import (
     MAX_POOL,
     _publish,
+    _replace_file,
     _trigger,
     claim,
     comparison,
@@ -143,7 +144,7 @@ def _migrate(path: Path, check: bool, out: Path | None) -> int:
             temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
             try:
                 temporary.write_text(text, encoding="utf-8")
-                os.replace(temporary, target)
+                _replace_file(temporary, target)
             except BaseException:
                 temporary.unlink(missing_ok=True)
                 raise

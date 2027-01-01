@@ -7,7 +7,7 @@
  * incomplete).
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { EOL } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -68,6 +68,7 @@ import {
   reportPool,
   reportSearchComparison,
   reportSemantic,
+  replaceFile,
   searchLines,
   statistics,
   statisticsJson,
@@ -725,7 +726,7 @@ async function main(argv: readonly string[]): Promise<number> {
           const temporary = join(dirname(target), `.${basename(target)}.${process.pid}.tmp`);
           try {
             writeFileSync(temporary, text.replaceAll("\n", EOL), "utf8");
-            renameSync(temporary, target);
+            replaceFile(temporary, target);
           } catch (error) {
             rmSync(temporary, { force: true });
             throw error;

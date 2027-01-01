@@ -3248,6 +3248,13 @@ def check():
             'if owing and row.issues == ("unhandled",):',
             'if owing and row.issues == ("unhandled-",):',
         ),
+        # Windows refuses to replace a file that another process holds for a
+        # moment; each replace waits out such a hold before it gives up.
+        (
+            "reporting.py",
+            "            if not windows or wait is None:\n",
+            "            if True:\n",
+        ),
         (
             "scenarios.py",
             "            if fixed and token != current:",
@@ -8972,6 +8979,9 @@ def check_dotnet():
             'if (owing && row.Issues is ["unhandled"])',
             'if (owing && row.Issues is ["unhandled-"])',
         ),
+        # Windows refuses to replace a file that another process holds for a
+        # moment; each replace waits out such a hold before it gives up.
+        ("Reports.cs", "attempt < ReplaceWaits.Length", "attempt < 0"),
         (
             "Additional.cs",
             "if (fenced && token != current) return",
@@ -10992,6 +11002,9 @@ TYPESCRIPT = [
         'if (owing && row.issues.length === 1 && row.issues[0] === "unhandled") {',
         'if (owing && row.issues.length === 1 && row.issues[0] === "unhandled-") {',
     ),
+    # Windows refuses to replace a file that another process holds for a
+    # moment; each replace waits out such a hold before it gives up.
+    ("report.ts", "attempt >= REPLACE_WAITS.length", "attempt >= 0"),
     ("reader.ts", "floor = start + (fault.ms ?? 0);", "floor = start;"),
     (
         "reader.ts",

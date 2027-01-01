@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text;
 using System.Text.Json.Nodes;
 using Perturb.Cli;
@@ -170,5 +171,84 @@ public sealed class ClaimTests : IDisposable
         Assert.True(code is 0 or 1, error);
         Assert.Equal(["finding-x.json", "report.html", "run.json"],
             Directory.GetFiles(folder).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+    }
+
+    private static readonly Action<string, string, Action<string, string>, Action<int>, bool> Replace =
+        typeof(Reports).GetMethod("Replace", BindingFlags.NonPublic | BindingFlags.Static,
+                [typeof(string), typeof(string), typeof(Action<string, string>), typeof(Action<int>), typeof(bool)])!
+            .CreateDelegate<Action<string, string, Action<string, string>, Action<int>, bool>>();
+
+    private static readonly int[] ReplaceWaits = (int[])typeof(Reports)
+        .GetField("ReplaceWaits", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+
+    private static readonly Action<string, List<(string Name, string Content)>, IReadOnlyList<string>?> Publish =
+        typeof(Reports).GetMethod("Publish", BindingFlags.NonPublic | BindingFlags.Static)!
+            .CreateDelegate<Action<string, List<(string Name, string Content)>, IReadOnlyList<string>?>>();
+
+    // A virus scanner or an indexer may hold a new file for a moment, and Windows then refuses to replace it. Each
+    // refusal waits longer; a hold that outlasts the waits, or any other error, fails.
+    [Fact]
+    public void AReplaceWaitsOutABriefHoldOnWindows()
+    {
+        static (bool Failed, int Calls, List<int> Waits) Attempt(int times, bool windows, Func<Exception> error)
+        {
+            int calls = 0;
+            var waits = new List<int>();
+            try
+            {
+                Replace("a", "b", (_, _) =>
+                {
+                    if (++calls <= times) throw error();
+                }, waits.Add, windows);
+            }
+            catch (Exception)
+            {
+                return (true, calls, waits);
+            }
+            return (false, calls, waits);
+        }
+
+        Func<Exception> shared = () => new IOException("shared", unchecked((int)0x80070020));
+        Func<Exception> denied = () => new UnauthorizedAccessException("denied");
+        var brief = Attempt(2, true, shared);
+        Assert.Equal((false, 3), (brief.Failed, brief.Calls));
+        Assert.Equal([10, 20], brief.Waits);
+        var held = Attempt(99, true, denied);
+        Assert.Equal((true, 8), (held.Failed, held.Calls));
+        Assert.Equal(ReplaceWaits, held.Waits);
+        var missing = Attempt(1, true, () => new IOException("missing", unchecked((int)0x80070002)));
+        Assert.Equal((true, 1, 0), (missing.Failed, missing.Calls, missing.Waits.Count));
+        // Elsewhere nothing holds a file this way, so the first refusal is final.
+        var elsewhere = Attempt(1, false, shared);
+        Assert.Equal((true, 1, 0), (elsewhere.Failed, elsewhere.Calls, elsewhere.Waits.Count));
+    }
+
+    [Fact]
+    public void AReportReplacesAFileThatAnotherHandleHoldsForAMoment()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string folder = Path.Combine(root, "out");
+        Directory.CreateDirectory(folder);
+        string target = Path.Combine(folder, "run.json");
+        File.WriteAllText(target, "old");
+        // Without FileShare.Delete, as such a scanner opens a file.
+        var handle = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        var release = new Thread(() =>
+        {
+            Thread.Sleep(100);
+            handle.Dispose();
+        });
+        release.Start();
+        try
+        {
+            Publish(folder, [("run.json", "new")], null);
+        }
+        finally
+        {
+            release.Join();
+            handle.Dispose();
+        }
+        Assert.Equal("new", File.ReadAllText(target));
+        Assert.Equal(["run.json"], Directory.GetFiles(folder).Select(Path.GetFileName));
     }
 }

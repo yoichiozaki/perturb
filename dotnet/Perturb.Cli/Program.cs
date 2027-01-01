@@ -793,7 +793,7 @@ namespace Perturb.Cli
                     try
                     {
                         File.WriteAllText(temporary, text);
-                        File.Move(temporary, target, overwrite: true);
+                        Reports.Replace(temporary, target);
                     }
                     catch
                     {

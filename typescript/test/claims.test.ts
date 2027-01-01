@@ -11,6 +11,7 @@ import { join, relative } from "node:path";
 import { after, describe, test } from "node:test";
 
 import { claim, type Output } from "../src/index.js";
+import { REPLACE_WAITS, replaceFile } from "../src/report.js";
 import { ROOT } from "./support.js";
 
 interface File {
@@ -176,4 +177,30 @@ describe("a command claims its folder before it runs or reads anything", () => {
     assert.ok(code === 0 || code === 1, error);
     assert.deepEqual(readdirSync(out).sort(), ["finding-x.json", "report.html", "run.json"]);
   });
+});
+
+// A virus scanner or an indexer may hold a new file for a moment, and Windows
+// then refuses to replace it. Each refusal waits longer; a hold that outlasts
+// the waits, or any other error, fails. Node opens files with delete sharing,
+// so the hold is made up here.
+test("a replace waits out a brief hold on Windows", () => {
+  const attempt = (times: number, windows: boolean, code = "EBUSY"): [boolean, number, number[]] => {
+    let calls = 0;
+    const waits: number[] = [];
+    const move = (): void => {
+      calls += 1;
+      if (calls <= times) throw Object.assign(new Error(code), { code });
+    };
+    try {
+      replaceFile("a", "b", move, (ms) => void waits.push(ms), windows);
+    } catch {
+      return [true, calls, waits];
+    }
+    return [false, calls, waits];
+  };
+  assert.deepEqual(attempt(2, true), [false, 3, [10, 20]]);
+  assert.deepEqual(attempt(99, true, "EPERM"), [true, 8, [...REPLACE_WAITS]]);
+  assert.deepEqual(attempt(1, true, "ENOENT"), [true, 1, []]);
+  // Elsewhere nothing holds a file this way, so the first refusal is final.
+  assert.deepEqual(attempt(1, false), [true, 1, []]);
 });

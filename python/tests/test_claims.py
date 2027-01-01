@@ -4,13 +4,21 @@ anything, with the shared cases of conformance/claims.json."""
 import asyncio
 import base64
 import json
+import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 from perturb import Experiment, run
-from perturb.reporting import claim, read_record
+from perturb.reporting import (
+    _REPLACE_WAITS,
+    _publish,
+    _replace_file,
+    claim,
+    read_record,
+)
 from perturb.scenarios import builtin
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -225,3 +233,55 @@ def test_the_pytest_plugin_keeps_every_report_of_a_test(perturb_report, request)
     assert not read_record(second / "run.json").passed
     properties = [v for k, v in request.node.user_properties if k == "perturb_report"]
     assert properties == [str(first / "report.html"), str(second / "report.html")]
+
+
+def test_a_replace_waits_out_a_brief_hold_on_windows(tmp_path):
+    # A virus scanner or an indexer may hold a new file for a moment, and
+    # Windows then refuses to replace it. Each refusal waits longer; a hold
+    # that outlasts the waits, or any other error, fails.
+    def attempt(times, windows, error=PermissionError):
+        calls, waits = [], []
+
+        def move(source, target):
+            calls.append(target)
+            if len(calls) <= times:
+                raise error(13, "The process cannot access the file")
+
+        try:
+            _replace_file(
+                tmp_path / "a",
+                tmp_path / "b",
+                move=move,
+                sleep=waits.append,
+                windows=windows,
+            )
+        except OSError:
+            return True, len(calls), waits
+        return False, len(calls), waits
+
+    assert attempt(2, True) == (False, 3, [0.01, 0.02])
+    assert attempt(99, True) == (True, 8, list(_REPLACE_WAITS))
+    assert attempt(1, True, FileNotFoundError) == (True, 1, [])
+    # Elsewhere nothing holds a file this way, so the first refusal is final.
+    assert attempt(1, False) == (True, 1, [])
+
+
+@pytest.mark.skipif(
+    os.name != "nt", reason="only Windows refuses to replace an open file"
+)
+def test_a_report_replaces_a_file_that_another_handle_holds_for_a_moment(tmp_path):
+    folder = tmp_path / "out"
+    folder.mkdir()
+    target = folder / "run.json"
+    target.write_bytes(b"old")
+    # Python opens a file without delete sharing, as such a scanner does.
+    handle = open(target, "rb")  # noqa: SIM115
+    release = threading.Timer(0.1, handle.close)
+    release.start()
+    try:
+        _publish(folder, {"run.json": "new"})
+    finally:
+        release.join()
+        handle.close()
+    assert target.read_bytes() == b"new"
+    assert [p.name for p in folder.iterdir()] == ["run.json"]

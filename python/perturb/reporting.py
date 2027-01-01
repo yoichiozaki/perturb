@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from fractions import Fraction
@@ -3603,13 +3604,39 @@ def _publish(
             if derived not in outputs:
                 (directory / derived).unlink(missing_ok=True)
         for temporary, final in staged:
-            os.replace(temporary, final)
+            _replace_file(temporary, final)
         for stale in remove:
             stale.unlink(missing_ok=True)
     except BaseException:
         for temporary, _ in staged:
             temporary.unlink(missing_ok=True)
         raise
+
+
+# Windows refuses to replace a file while another process holds it open
+# without delete sharing, as a virus scanner or a search indexer may for a
+# moment after it was written. Such a replace is tried again after each of
+# these waits, in seconds, 1.27 s in all; elsewhere it fails at once.
+_REPLACE_WAITS = (0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64)
+
+
+def _replace_file(
+    temporary: Path,
+    final: Path,
+    *,
+    move: Callable[[Path, Path], None] = os.replace,
+    sleep: Callable[[float], None] = time.sleep,
+    windows: bool = os.name == "nt",
+) -> None:
+    """Replace ``final`` by ``temporary`` whole, waiting out a brief hold."""
+    for wait in (*_REPLACE_WAITS, None):
+        try:
+            move(temporary, final)
+            return
+        except PermissionError:
+            if not windows or wait is None:
+                raise
+            sleep(wait)
 
 
 Output = Literal["report", "exploration", "pool", "comparison", "semantic", "campaign"]

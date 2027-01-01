@@ -881,11 +881,43 @@ function publish(directory: string, outputs: ReadonlyMap<string, string>, remove
     for (const derived of [...DERIVED, ...SARIF_LOGS]) {
       if (!outputs.has(derived)) rmSync(join(directory, derived), { force: true });
     }
-    for (const [temporary, final] of staged) renameSync(temporary, final);
+    for (const [temporary, final] of staged) replaceFile(temporary, final);
     for (const stale of remove) rmSync(stale, { force: true });
   } catch (error) {
     for (const [temporary] of staged) rmSync(temporary, { force: true });
     throw error;
+  }
+}
+
+/**
+ * Windows refuses to replace a file while another process holds it open
+ * without delete sharing, as a virus scanner or a search indexer may for a
+ * moment after it was written. Such a replace is tried again after each of
+ * these waits, in milliseconds, 1,270 ms in all; elsewhere it fails at once.
+ */
+export const REPLACE_WAITS: readonly number[] = [10, 20, 40, 80, 160, 320, 640];
+
+/** Replace `final` by `temporary` whole, waiting out a brief hold. */
+export function replaceFile(
+  temporary: string,
+  final: string,
+  move: (from: string, to: string) => void = renameSync,
+  sleep: (ms: number) => void = (ms) => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
+  windows: boolean = process.platform === "win32",
+): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      move(temporary, final);
+      return;
+    } catch (error) {
+      // Access denied or a sharing violation, as Python's PermissionError.
+      const code = (error as NodeJS.ErrnoException).code;
+      const held = code === "EPERM" || code === "EACCES" || code === "EBUSY";
+      if (!windows || attempt >= REPLACE_WAITS.length || !held) {
+        throw error;
+      }
+      sleep(REPLACE_WAITS[attempt]!);
+    }
   }
 }
 

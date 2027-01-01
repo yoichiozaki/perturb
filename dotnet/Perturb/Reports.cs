@@ -343,7 +343,7 @@ public static class Reports
             }
             foreach (var derived in Derived.Concat(SarifLogs))
                 if (!outputs.Any(o => o.Name == derived)) File.Delete(Path.Combine(directory, derived));
-            foreach (var (temporary, final) in staged) File.Move(temporary, final, overwrite: true);
+            foreach (var (temporary, final) in staged) Replace(temporary, final);
             if (remove is not null)
                 foreach (var stale in remove) File.Delete(stale);
         }
@@ -355,6 +355,37 @@ public static class Reports
             throw;
         }
     }
+
+    // Windows refuses to replace a file while another process holds it open without delete sharing, as a virus
+    // scanner or a search indexer may for a moment after it was written. Such a replace is tried again after each of
+    // these waits, in milliseconds, 1,270 ms in all; elsewhere it fails at once.
+    internal static readonly int[] ReplaceWaits = [10, 20, 40, 80, 160, 320, 640];
+
+    // Replace final by temporary whole, waiting out a brief hold.
+    internal static void Replace(string temporary, string final) =>
+        Replace(temporary, final, (from, to) => File.Move(from, to, overwrite: true), Thread.Sleep,
+            OperatingSystem.IsWindows());
+
+    internal static void Replace(string temporary, string final, Action<string, string> move, Action<int> sleep,
+        bool windows)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                move(temporary, final);
+                return;
+            }
+            catch (Exception error) when (windows && attempt < ReplaceWaits.Length && Held(error))
+            {
+                sleep(ReplaceWaits[attempt]);
+            }
+        }
+    }
+
+    // Access denied, or a sharing or lock violation (Windows errors 32 and 33), as Python's PermissionError.
+    private static bool Held(Exception error) =>
+        error is UnauthorizedAccessException || (error is IOException && (error.HResult & 0xFFFF) is 32 or 33);
 
     // A fact check or an attested check, and what the row's facts decided for it (ADR 0026, ADR 0028).
     private static string Obligation(Check c, int number, Result row, Experiment design)
