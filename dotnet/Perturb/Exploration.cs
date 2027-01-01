@@ -777,6 +777,15 @@ public sealed partial class Runner
         // The phases of the registered kinds, which a v3alpha1 search uses to put a second effect on a call that its
         // last one continued.
         var phases = stated?.Kinds;
+        bool halted = false;
+        // Once seen, by the search or by a running arm, a stop holds: no later proposal starts and no arm goes on, even
+        // if the host's predicate changes its answer. Arms run in parallel, so the latch is only ever set.
+        bool Stopped()
+        {
+            if (!halted && (Environment.GetEnvironmentVariable("PERTURB_STOP") == "1" || stop?.Invoke() == true))
+                halted = true;
+            return halted;
+        }
         // The definition's own treatments are not candidates, and one that ended its run would keep the later
         // controls from running (#54). A verified resume already carries those controls.
         var controls = resume is null
@@ -807,10 +816,7 @@ public sealed partial class Runner
             used = PythonJson.Write(skeleton.ToJson(indented: false), PythonJson.Layout.Compact).Length + Digits;
         }
         int pending = 0;
-        bool sized = false, halted = false;
-        // Once seen, a stop holds: no later proposal starts, even if the host's predicate changes its answer.
-        bool Stopped() => halted = halted || Environment.GetEnvironmentVariable("PERTURB_STOP") == "1"
-            || stop?.Invoke() == true;
+        bool sized = false;
         if (resume is null && complete)
         {
             var (every, found, others) = Frontier(0, controls);
@@ -933,7 +939,7 @@ public sealed partial class Runner
             CancellationToken? token = null)
         {
             List<IReadOnlyDictionary<int, CallFacts>> facts = [];
-            var result = await RunCoreAsync(design, variant, null, facts, token ?? cancellationToken, controls)
+            var result = await RunCoreAsync(design, variant, null, facts, token ?? cancellationToken, controls, Stopped)
                 .ConfigureAwait(false);
             // Arms that share an environment or an agent cannot run at once; any other error is its arm's outcome.
             if (parallel > 1 && result.Results.Select(r => r.Error).OfType<HarnessException>()

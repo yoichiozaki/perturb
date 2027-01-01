@@ -112,10 +112,10 @@ public sealed partial class Runner
         RunCoreAsync(experiment, variant, manifest, null, cancellationToken);
 
     // RunAsync; with facts, also adds the facts of each row's calls, and with controls, runs only the control arms, as
-    // an exploration's baseline does (#54).
+    // an exploration's baseline does (#54). A search passes its own latched stop for the runner's.
     private async Task<Run> RunCoreAsync(Experiment experiment, string variant,
         IReadOnlyDictionary<string, string>? manifest, List<IReadOnlyDictionary<int, CallFacts>>? facts,
-        CancellationToken cancellationToken, bool controls = false)
+        CancellationToken cancellationToken, bool controls = false, Func<bool>? halted = null)
     {
         Experiment.ValidateLabel(variant);
         var target = Resolve(experiment);
@@ -130,7 +130,7 @@ public sealed partial class Runner
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                var trial = new Trial(experiment, target, i, arm, handlers, stop, cancellationToken, cancellation);
+                var trial = new Trial(experiment, target, i, arm, handlers, halted ?? stop, cancellationToken, cancellation);
                 // A treatment follows the passing control of its trial.
                 var control = arm == "treatment" ? results[^1].Facts : null;
                 var result = await ExecuteAsync(trial, experiment, () => target.Create(variant), control, cancellationToken)

@@ -297,6 +297,33 @@ public sealed class ExploreTests
         Assert.Equal(whole.ToJson(), resumed.ToJson());
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public async Task AStopSeenOnceByARunningCandidateStopsTheSearch(int parallel)
+    {
+        int halt = 0;
+        bool armed = true;
+        var runner = Probe(async trial =>
+        {
+            try { await trial.ReadAsync("get", Ok); }
+            catch (InjectedFault fault) when (fault.Kind == "fail") { if (armed) Volatile.Write(ref halt, 1); }
+            catch (InjectedFault) { }
+            await trial.ReadAsync("backup", Ok);
+            return Count("count", 0);
+        }, stop: () => Interlocked.Exchange(ref halt, 0) == 1);
+        var plan = PlanV3(new Check("max", "count", 0), new Fault("get", "fail"));
+        var cut = await runner.ExploreAsync(plan, "custom", depth: 1, parallel: parallel);
+
+        Assert.DoesNotContain(cut.Candidates, c => c.Issues.Contains("aborted"));
+        Assert.False(cut.Complete);
+        armed = false;
+        var resumed = await runner.ExploreAsync(plan, "custom", depth: 1, parallel: parallel, resume: cut);
+        var whole = await runner.ExploreAsync(plan, "custom", depth: 1);
+        Assert.True(whole.Complete);
+        Assert.Equal(whole.ToJson(), resumed.ToJson());
+    }
+
     [Fact]
     public async Task AStopWhileTheFirstCandidateRunsLeavesEveryProposalPending()
     {
@@ -557,7 +584,9 @@ public sealed class ExploreTests
         var limit = (AsyncLocal<int?>)typeof(Runner)
             .GetField("ReadLimit", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
         int compact = Encoding.UTF8.GetByteCount(JsonNode.Parse(saved.ToJson())!.ToJsonString());
-        int indented = Encoding.UTF8.GetByteCount(saved.ToJson());
+        // A v3alpha1 record is written compact; measuring its indented form would refuse what the search kept.
+        int indented = Encoding.UTF8.GetByteCount(JsonNode.Parse(saved.ToJson())!
+            .ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         try
         {
             limit.Value = indented - 1;
@@ -604,9 +633,10 @@ public sealed class ExploreTests
             [new Check("max", "count", 0)], trials: 100, maxCalls: calls, apiVersion: Experiment.V3);
         var saved = await runner.ExploreAsync(plan, "custom", depth: 2, budget: budget);
         Assert.Equal((false, budget), (saved.Complete, saved.Candidates.Count));
-        // The search kept its compact record within the limit; the indented one that ToJson returns is past it.
+        // The search kept its compact record within the limit; its indented form is past it.
         Assert.Equal(0, saved.Boundary!.Size);
-        byte[] indented = Encoding.UTF8.GetBytes(saved.ToJson());
+        byte[] indented = Encoding.UTF8.GetBytes(JsonNode.Parse(saved.ToJson())!
+            .ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         Assert.True(indented.Length > Exploration.ByteLimit, $"The indented record takes {indented.Length} bytes.");
         Assert.Equal("Exploration exceeds 128 MiB.",
             Assert.Throws<FormatException>(() => Exploration.Parse(indented)).Message);
@@ -614,7 +644,7 @@ public sealed class ExploreTests
         executions = 0;
         var resumed = await runner.ExploreAsync(plan, "custom", depth: 2, budget: budget, resume: saved);
         Assert.Equal(0, executions);
-        Assert.True(indented.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(resumed.ToJson())));
+        Assert.Equal(saved.ToJson(), resumed.ToJson());
     }
 
     [Fact]

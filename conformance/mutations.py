@@ -360,6 +360,8 @@ def check():
         ),
         ("exploration.py", "if resume.variant != variant:", "if False:"),
         ("exploration.py", "if search.discard(faults):", "if False:"),
+        # A stop a running arm saw holds for the search (#85).
+        ("exploration.py", "stop=halted,", "stop=stop,"),
         (
             "harness.py",
             "if any(r() is value for r in seen):",
@@ -4965,6 +4967,18 @@ def check_dotnet():
             "",
         ),
         ("Exploration.cs", "if (search.BecameSuperset(faults)) continue;", ""),
+        # A stop a running arm saw holds for the search, and a resume measures
+        # the compact form its search bounded (#85).
+        (
+            "Runner.cs",
+            "handlers, halted ?? stop, cancellationToken",
+            "handlers, stop, cancellationToken",
+        ),
+        (
+            "Exploration.cs",
+            "resume.ToJson(indented: false)",
+            "resume.ToJson(indented: true)",
+        ),
         (
             "Harness.cs",
             "if (seen.TryGetValue(value, out _))",
@@ -12724,6 +12738,12 @@ TYPESCRIPT = [
         "exploration.ts",
         "if (search.discardIfSuperset(faults)) continue;",
         "if (false) continue;",
+    ),
+    # A stop a running arm saw holds for the search.
+    (
+        "exploration.ts",
+        "{ ...settings, stop, ...(signal !== undefined",
+        "{ ...settings, stop: requested, ...(signal !== undefined",
     ),
     # The canonical v3 bytes (#95, ADR 0080), as check() breaks them.
     (

@@ -1179,6 +1179,43 @@ def test_a_stop_is_latched_and_starts_no_more_work():
 
 
 @pytest.mark.parametrize("parallel", [1, 3])
+def test_a_stop_seen_once_by_a_running_candidate_stops_the_search(tmp_path, parallel):
+    armed = True
+    halt = False
+
+    def once():
+        nonlocal halt
+        seen, halt = halt, False
+        return seen
+
+    async def scenario(s):
+        nonlocal halt
+        for _ in range(2):
+            try:
+                await s.read("get", lambda: asyncio.sleep(0, "ok"))
+            except Injected:
+                halt = halt or armed
+        return {"count": 0}
+
+    cut = asyncio.run(v3_search(scenario, depth=1, parallel=parallel, stop=once))
+    assert not any("aborted" in c.issues for c in cut.candidates)
+    assert cut.control == "passed" and not cut.complete
+    armed = False
+    report_exploration(cut, tmp_path / "cut")
+    resumed = asyncio.run(
+        v3_search(
+            scenario,
+            depth=1,
+            parallel=parallel,
+            resume=tmp_path / "cut" / "explore.json",
+        )
+    )
+    whole = asyncio.run(v3_search(scenario, depth=1))
+    assert whole.complete
+    assert resumed.document() == whole.document()
+
+
+@pytest.mark.parametrize("parallel", [1, 3])
 def test_an_arm_the_scenario_aborts_is_recorded_when_nothing_stopped_the_search(
     parallel,
 ):
