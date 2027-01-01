@@ -2315,6 +2315,18 @@ The documentation site now publishes `typescript/README.md` as its TypeScript en
 
 CI of `edd0046`: push run [52463987451](https://github.com/yoichiozaki/perturb/actions/runs/52463987451) passed every job (38) in 50 minutes, and Website run [52463987449](https://github.com/yoichiozaki/perturb/actions/runs/52463987449) published the TypeScript page.
 
+### TypeScript tool definitions (#89, part)
+
+Merged from pull request #110 as `43a3bf7` ([ADR 0077](adr/0077-typescript-tools.md)). The preview subpath `perturb-agents/tools` instruments a map of tool definitions through the native session. It accepts definitions whose `execute` is exposed and the tested LangChain `_call`, and it imports no SDK. It refuses what it cannot observe: an unregistered definition, a missing probe, an async generator or iterable result, and a constructed OpenAI Agents tool. The host instruments that tool's options before construction instead.
+
+Qualified by run 53031377943, dispatched on the branch at `e478515`: all jobs passed on Windows and Linux. The branch lacked only main's CI fixes and #112, which merged without a conflict; the push run of main checks the merge.
+
+Remaining for #89:
+- constructed OpenAI Agents tools;
+- detection of calls made outside the adapter;
+- shared cross-runtime vectors;
+- the scripted model, the Node.js host, the harness API and the TypeScript reference application.
+
 ## Resume here
 
 1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md), [1.15](reviews/1.15.0.md) and [1.16](reviews/1.16.0.md), the [adoption review log](reviews/adoption.md), the [TypeScript review log](reviews/typescript.md), the [2.0 roadmap review](reviews/2.0.0-roadmap.md) and the [second 2.0 review](reviews/2.0.0-review.md).
