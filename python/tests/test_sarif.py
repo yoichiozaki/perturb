@@ -30,6 +30,7 @@ RULES = [
     "persisting",
     "masked",
     "assurance",
+    "moved",
 ]
 
 

@@ -2346,6 +2346,24 @@ class MaskedChange(SearchChange):
     by: list[int]
 
 
+class MovedSource(TypedDict):
+    """The earlier finding whose aligned fault moved to another invocation."""
+
+    finding: int
+    faults: list[dict[str, object]]
+
+
+class MovedChange(TypedDict):
+    """A later finding aligned with an earlier finding at a moved invocation."""
+
+    finding: int
+    faults: list[dict[str, object]]
+    issues: list[str]
+    before: Literal["violation"]
+    after: Literal["violation"]
+    earlier: MovedSource
+
+
 class LostCall(TypedDict):
     """A call the earlier search placed faults on after ``faults`` (none for
     the control) that the later search made in only ``trials`` of its arms
@@ -2380,6 +2398,7 @@ class SearchComparison(TypedDict):
     verdict: Verdict
     new: list[SearchChange]
     persisting: list[SearchChange]
+    moved: list[MovedChange]
     masked: list[MaskedChange]
     unsearched: list[SearchChange]
     fixed: list[SearchChange]
@@ -2422,6 +2441,128 @@ def _fault_set(faults: Sequence[Fault]) -> frozenset[tuple[object, ...]]:
     )
 
 
+def _baseline_calls(e: Exploration) -> tuple[tuple[str, str, int], ...]:
+    """The first control's calls, with invocation numbers per operation/agent."""
+    if e.boundary is None or not e.boundary.baseline:
+        return ()
+    counts: dict[tuple[str, str], int] = {}
+    calls: list[tuple[str, str, int]] = []
+    for event in e.boundary.baseline[0].events:
+        if event.kind != "call":
+            continue
+        key = (event.name, event.agent)
+        counts[key] = counts.get(key, 0) + 1
+        calls.append((*key, counts[key]))
+    return tuple(calls)
+
+
+def _call_lcs_length(
+    left: Sequence[tuple[str, str]], right: Sequence[tuple[str, str]]
+) -> int:
+    """The length of an LCS of two control call streams."""
+    lengths = [0] * (len(right) + 1)
+    for a in left:
+        previous = 0
+        for j, b in enumerate(right, 1):
+            old = lengths[j]
+            lengths[j] = previous + 1 if a == b else max(lengths[j], lengths[j - 1])
+            previous = old
+    return lengths[-1]
+
+
+class _CallAlignment:
+    """Cached LCS evidence for two bounded control call streams."""
+
+    def __init__(
+        self,
+        left: Sequence[tuple[str, str, int]],
+        right: Sequence[tuple[str, str, int]],
+    ) -> None:
+        self.left = tuple((op, agent) for op, agent, _ in left)
+        self.right = tuple((op, agent) for op, agent, _ in right)
+        self.length = _call_lcs_length(self.left, self.right)
+        self.left_positions = {site: i for i, site in enumerate(left)}
+        self.right_positions = {site: i for i, site in enumerate(right)}
+        self._gaps: dict[tuple[int, int, int, int], int] = {}
+
+    def _gap(self, i: int, end_i: int, j: int, end_j: int) -> int:
+        key = (i, end_i, j, end_j)
+        if key not in self._gaps:
+            self._gaps[key] = _call_lcs_length(self.left[i:end_i], self.right[j:end_j])
+        return self._gaps[key]
+
+    def supports(self, anchors: Sequence[tuple[int, int]]) -> bool:
+        """Whether one maximum LCS contains every paired call position."""
+        if not anchors or not self.length:
+            return False
+        previous_i = previous_j = -1
+        covered = 0
+        for i, j in anchors:
+            if i <= previous_i or j <= previous_j or self.left[i] != self.right[j]:
+                return False
+            covered += self._gap(previous_i + 1, i, previous_j + 1, j) + 1
+            previous_i, previous_j = i, j
+        covered += self._gap(
+            previous_i + 1,
+            len(self.left),
+            previous_j + 1,
+            len(self.right),
+        )
+        return covered == self.length
+
+
+def _move_identity(fault: Fault) -> tuple[object, ...]:
+    """What a moved fault must keep: all but its invocation (ADR 0059)."""
+    return (
+        fault.operation,
+        fault.kind,
+        fault.agent or "",
+        fault.ms or 0,
+        fault.value or "",
+        fault.calls or 0,
+    )
+
+
+def _moved_alignment(
+    earlier: Candidate,
+    later: Candidate,
+    alignment: _CallAlignment,
+) -> bool:
+    """Whether equal fault sets differing only by invocation share a control LCS."""
+    if len(earlier.faults) != len(later.faults):
+        return False
+    if any(fault.invocation is None for fault in (*earlier.faults, *later.faults)):
+        return False
+
+    earlier_faults = sorted(
+        earlier.faults, key=lambda f: (*_move_identity(f), f.invocation or 0)
+    )
+    later_faults = sorted(
+        later.faults, key=lambda f: (*_move_identity(f), f.invocation or 0)
+    )
+    aligned = list(zip(earlier_faults, later_faults, strict=True))
+    if any(_move_identity(a) != _move_identity(b) for a, b in aligned):
+        return False
+    if not any(a.invocation != b.invocation for a, b in aligned):
+        return False
+
+    anchors = set[tuple[int, int]]()
+    for a, b in aligned:
+        if (
+            a.agent is None
+            or b.agent is None
+            or a.invocation is None
+            or b.invocation is None
+        ):
+            return False
+        i = alignment.left_positions.get((a.operation, a.agent, a.invocation))
+        j = alignment.right_positions.get((b.operation, b.agent, b.invocation))
+        if i is None or j is None:
+            return False
+        anchors.add((i, j))
+    return alignment.supports(sorted(anchors))
+
+
 def _broken(c: Candidate) -> frozenset[str]:
     """The checks a finding broke: its ``check-N`` and ``unhandled`` issues."""
     return frozenset(i for i in c.issues if i.startswith("check-") or i == "unhandled")
@@ -2433,8 +2574,8 @@ def _plural(n: int, one: str, many: str) -> str:
 
 def compare_searches(before: Exploration, after: Exploration) -> SearchComparison:
     """The findings of ``after`` against those of ``before``, two explorations
-    of the same executable definition, matched by their exact fault sets
-    (ADR 0039, #53).
+    of the same executable definition, matched first by exact fault sets
+    (ADR 0039, #53), then by a supported move in their control call streams.
 
     A finding of ``after`` whose fault set violated a check in ``before`` is
     ``persisting`` when it breaks no check the earlier finding did not, and
@@ -2445,10 +2586,14 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
     is ``unsearched`` when ``before`` could not cover it:
     the set has more faults than its depth or a kind it did not register, a
     budget or a stop ended it, or one of its incomplete candidates is the set
-    or a part of it. Any other finding of ``after`` is ``new``. A finding of
-    ``before`` is ``fixed`` when ``after`` ran its fault set and passed, and
-    ``unresolved`` when ``after`` left it incomplete or ineffective or did not
-    run it. A call that ``before`` placed faults on after some fault set (or
+    or a part of it. A finding whose fault set differs only by invocation can
+    be ``moved`` when it breaks no new check and one LCS of the first control
+    trials' calls contains all corresponding call positions. Exact identities
+    take precedence, and each earlier finding claims at most one later finding.
+    Any other finding of ``after`` is ``new``. A finding of ``before`` is
+    ``fixed`` when ``after`` ran its fault set and passed, and ``unresolved``
+    when ``after`` left it incomplete or ineffective or did not run it. A
+    call that ``before`` placed faults on after some fault set (or
     after none) is ``lost`` when ``after`` made it in only some of its arms
     after the same set, so it explored it no more; a call ``after`` no longer
     makes at all is not lost.
@@ -2460,8 +2605,8 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
     ended it or a candidate did not finish; a masked finding broke a check its
     earlier findings did not; a finding was unsearched; a call was lost), and
     ``passed`` otherwise. A placement that changed nothing is no reason by
-    itself. A persisting or masked finding is known, so it does not fail the
-    comparison; ``after``'s own verdict still does.
+    itself. A persisting, moved or masked finding is known, so it does not fail
+    the comparison; ``after``'s own verdict still does.
     """
 
     def design(e: Exploration) -> dict[str, object]:
@@ -2533,19 +2678,97 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
 
     new: list[SearchChange] = []
     persisting: list[SearchChange] = []
+    moved: list[MovedChange] = []
     masked: list[MaskedChange] = []
     unsearched: list[SearchChange] = []
     fixed: list[SearchChange] = []
     unresolved: list[SearchChange] = []
     hidden = 0
-    later = (c for c in after.candidates if c.verdict == "violation")
-    for n, c in enumerate(later, 1):
+    later = list(
+        enumerate((c for c in after.candidates if c.verdict == "violation"), 1)
+    )
+    source_numbers: dict[frozenset[tuple[object, ...]], int] = {}
+    for n, key, _ in found:
+        source_numbers.setdefault(key, n)
+    exact_finding_keys = set(source_numbers)
+    exact_sources: set[int] = set()
+    for _, c in later:
+        first = known.get(_fault_set(c.faults))
+        if first is not None and first.verdict == "violation":
+            exact_source_number = source_numbers.get(_fault_set(first.faults))
+            if exact_source_number is not None:
+                exact_sources.add(exact_source_number)
+
+    left_calls, right_calls = _baseline_calls(before), _baseline_calls(after)
+    alignment: _CallAlignment | None = None
+    claimed_sources = set(exact_sources)
+    claimed_later: set[int] = set()
+    moved_sources: dict[int, tuple[int, Candidate]] = {}
+
+    def fault_pattern(candidate: Candidate) -> tuple[tuple[object, ...], ...]:
+        return tuple(sorted(_move_identity(fault) for fault in candidate.faults))
+
+    later_by_pattern: dict[
+        tuple[tuple[object, ...], ...], list[tuple[int, Candidate]]
+    ] = {}
+    for later_n, candidate in later:
+        later_by_pattern.setdefault(fault_pattern(candidate), []).append(
+            (later_n, candidate)
+        )
+    for candidates in later_by_pattern.values():
+        candidates.sort(
+            key=lambda pair: (
+                # Preserve the canonical candidate-fault order for tie-breaking.
+                tuple(fault.invocation or 0 for fault in pair[1].faults),
+                pair[0],
+            )
+        )
+
+    for source_n, key, source in found:
+        if source_n in exact_sources or known.get(key) is not source:
+            continue
+        if not left_calls or not right_calls:
+            break
+        for later_n, candidate in later_by_pattern.get(fault_pattern(source), ()):
+            later_key = _fault_set(candidate.faults)
+            if (
+                later_n in claimed_later
+                or later_key in exact_finding_keys
+                or not _broken(candidate) <= _broken(source)
+            ):
+                continue
+            if alignment is None:
+                alignment = _CallAlignment(left_calls, right_calls)
+            if not _moved_alignment(source, candidate, alignment):
+                continue
+            moved_sources[later_n] = (source_n, source)
+            claimed_sources.add(source_n)
+            claimed_later.add(later_n)
+            break
+
+    for n, c in later:
         key = _fault_set(c.faults)
         first = known.get(key)
         status = "not run" if first is None else first.verdict
         if first is not None and status == "violation":
             (persisting if _broken(c) <= _broken(first) else new).append(
                 change(n, c, status, "violation")
+            )
+            continue
+        if n in moved_sources:
+            earlier_n, earlier_candidate = moved_sources[n]
+            moved.append(
+                {
+                    "finding": n,
+                    "faults": [_exact(f) for f in c.faults],
+                    "issues": list(c.issues),
+                    "before": "violation",
+                    "after": "violation",
+                    "earlier": {
+                        "finding": earlier_n,
+                        "faults": [_exact(f) for f in earlier_candidate.faults],
+                    },
+                }
             )
             continue
         held = covered(c)
@@ -2561,6 +2784,8 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
         else:
             new.append(change(n, c, status, "violation"))
     for n, key, c in found:
+        if n in claimed_sources:
+            continue
         later_first = now.get(key)
         status = "not run" if later_first is None else later_first.verdict
         if status == "passed":
@@ -2633,6 +2858,7 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
         if reasons
         else "passed"
     )
+    moved.sort(key=lambda item: item["earlier"]["finding"])
     return {
         "name": after.design.name,
         "target": after.design.target,
@@ -2641,6 +2867,7 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
         "verdict": verdict,
         "new": new,
         "persisting": persisting,
+        "moved": moved,
         "masked": masked,
         "unsearched": unsearched,
         "fixed": fixed,
@@ -2723,6 +2950,15 @@ def _search_entries(change: SearchComparison) -> list[tuple[str, str]]:
     ]
     entries += [
         (
+            "moved",
+            f"moved finding-{move['finding']}: {_trigger(move['faults'])} "
+            f"(from finding-{move['earlier']['finding']}: "
+            f"{_trigger(move['earlier']['faults'])}): {' '.join(move['issues'])}",
+        )
+        for move in change["moved"]
+    ]
+    entries += [
+        (
             "masked",
             f"masked finding-{m['finding']}: {_trigger(m['faults'])} "
             f"(by {', '.join(f'finding-{n}' for n in m['by'])} before): "
@@ -2763,7 +2999,8 @@ def search_lines(change: SearchComparison) -> list[str]:
         f"{change['name']} {change['before']['variant']} to "
         f"{change['after']['variant']}: {change['verdict']}; "
         f"{len(change['new'])} new, {len(change['persisting'])} persisting, "
-        f"{len(change['masked'])} masked, {len(change['unsearched'])} unsearched, "
+        f"{len(change['moved'])} moved, {len(change['masked'])} masked, "
+        f"{len(change['unsearched'])} unsearched, "
         f"{len(change['fixed'])} fixed, {len(change['unresolved'])} unresolved, "
         f"{len(change['lost'])} lost"
     ]
@@ -2797,6 +3034,13 @@ def _search_junit(change: SearchComparison) -> str:
         cases.append(
             (_trigger(c["faults"]), ("skipped", "persisting", " ".join(c["issues"])))
         )
+    for move in change["moved"]:
+        earlier = move["earlier"]
+        text = (
+            f"from finding-{earlier['finding']}: "
+            f"{_trigger(earlier['faults'])}; {' '.join(move['issues'])}"
+        )
+        cases.append((_trigger(move["faults"]), ("skipped", "moved", text)))
     for m in change["masked"]:
         by = ", ".join(f"finding-{n}" for n in m["by"])
         text = f"by {by}; {' '.join(m['issues'])}"
@@ -2982,6 +3226,13 @@ _SARIF_RULES: tuple[tuple[str, str, str, str], ...] = (
         "treatments rule out the failure rate the definition tolerates. A "
         "warning means too few treatments or no tolerance; a note means the "
         "arms already show the failure or the missing treatments.",
+    ),
+    (
+        "moved",
+        "note",
+        "A finding shifted from an earlier invocation",
+        "compare-search matched a finding to an earlier finding at shifted "
+        "invocations: it is known and does not fail the comparison.",
     ),
 )
 _SARIF_INDEX = {rule[0]: n for n, rule in enumerate(_SARIF_RULES)}

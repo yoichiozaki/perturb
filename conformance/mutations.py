@@ -499,6 +499,35 @@ def _tap_failures(stdout: bytes) -> bytes:
 
 def check():
     cases = [
+        # A moved finding needs one control alignment, identity precedence, no
+        # newly broken checks, and an unclaimed later finding (#87).
+        (
+            "reporting.py",
+            "return alignment.supports(sorted(anchors))",
+            "return bool(anchors)",
+        ),
+        (
+            "reporting.py",
+            "if source_n in exact_sources or known.get(key) is not source:",
+            "if known.get(key) is not source:",
+        ),
+        (
+            "reporting.py",
+            "or not _broken(candidate) <= _broken(source)",
+            "or not _broken(candidate) <= _broken(candidate)",
+        ),
+        (
+            "reporting.py",
+            "later_n in claimed_later",
+            "later_n in ()",
+        ),
+        # A moved fault keeps all but its invocation, and a later finding the
+        # earlier search also had is never a move target (#87).
+        ("reporting.py", "fault.kind,\n        fault.agent", "fault.agent"),
+        ("reporting.py", "fault.ms or 0,", ""),
+        ("reporting.py", 'fault.value or "",', ""),
+        ("reporting.py", "fault.calls or 0,", ""),
+        ("reporting.py", "or later_key in exact_finding_keys", "or False"),
         (
             "semantic_search.py",
             'json.dumps(r, separators=(",", ":")).encode()',
@@ -3023,6 +3052,13 @@ def check():
         ),
         ("_encoding.py", 'keys.append("manifest")', 'keys.insert(0, "manifest")'),
         ("_encoding.py", "return _number(item)", "return repr(item)"),
+        # A moved finding keeps changes.schema.json's place and field order.
+        ("_encoding.py", "new persisting moved masked", "new persisting masked"),
+        (
+            "_encoding.py",
+            '"earlier": "finding faults",\n',
+            "",
+        ),
         # A recorded script keeps experiment.schema.json's field order.
         (
             "_encoding.py",
@@ -5273,6 +5309,48 @@ DISTILL_DOTNET = [
 
 def check_dotnet():
     cases = [
+        # Moved findings must satisfy alignment, precedence, subset and claiming.
+        (
+            "SearchComparison.cs",
+            "return common == wholeLcs;",
+            "return common == wholeLcs || wholeLcs >= 0;",
+        ),
+        (
+            "SearchComparison.cs",
+            "if (matchedEarlier.Contains(earlier.Number)) continue;",
+            "if (matchedEarlier.Contains(earlier.Number) && laterFindings.Count == 0) continue;",
+        ),
+        (
+            "SearchComparison.cs",
+            "!Broken(later.Candidate).IsSubsetOf(Broken(earlier.Candidate))",
+            "!Broken(later.Candidate).IsSubsetOf(Broken(later.Candidate))",
+        ),
+        (
+            "SearchComparison.cs",
+            "if (claimedLater.Contains(later.Finding)",
+            "if (claimedLater.Contains(-later.Finding)",
+        ),
+        (
+            "SearchComparison.cs",
+            "new FaultIdentity(fault.Operation, fault.Kind, fault.Agent, fault.Ms, fault.Value, fault.Calls)",
+            'new FaultIdentity(fault.Operation, "", fault.Agent, fault.Ms, fault.Value, fault.Calls)',
+        ),
+        (
+            "SearchComparison.cs",
+            "new FaultIdentity(fault.Operation, fault.Kind, fault.Agent, fault.Ms, fault.Value, fault.Calls)",
+            "new FaultIdentity(fault.Operation, fault.Kind, fault.Agent, null, fault.Value, fault.Calls)",
+        ),
+        (
+            "SearchComparison.cs",
+            "new FaultIdentity(fault.Operation, fault.Kind, fault.Agent, fault.Ms, fault.Value, fault.Calls)",
+            "new FaultIdentity(fault.Operation, fault.Kind, fault.Agent, fault.Ms, null, fault.Calls)",
+        ),
+        (
+            "SearchComparison.cs",
+            "new FaultIdentity(fault.Operation, fault.Kind, fault.Agent, fault.Ms, fault.Value, fault.Calls)",
+            "new FaultIdentity(fault.Operation, fault.Kind, fault.Agent, fault.Ms, fault.Value, null)",
+        ),
+        ("SearchComparison.cs", "claimedLater.Add(n);", ""),
         ("Experiment.cs", "Facts: facts,", "Facts: null,"),
         ("Experiment.cs", "Profile: profile,", "Profile: null,"),
         ("Experiment.cs", "Sampling: sampling,", "Sampling: null,"),
@@ -8659,6 +8737,52 @@ DISTILL_TYPESCRIPT = [
 # The package compiles with noUnusedLocals and noUnusedParameters, so a mutant
 # keeps every symbol it disables referenced.
 TYPESCRIPT = [
+    # Moved findings must satisfy alignment, precedence, subset and claiming.
+    (
+        "report.ts",
+        "return covered + tail === alignment.longest;",
+        "return covered + tail <= alignment.longest;",
+    ),
+    (
+        "report.ts",
+        "if (exactFindings.has(earlierKey)) continue;",
+        "if (exactFindings.has(earlierKey) && laterViolations.length === 0) continue;",
+    ),
+    (
+        "report.ts",
+        "!subset(broken(later.candidate), broken(earlier.candidate))",
+        "!subset(broken(later.candidate), broken(later.candidate))",
+    ),
+    (
+        "report.ts",
+        "claimedLater.has(later.index) ||",
+        "claimedLater.has(-later.index - 1) ||",
+    ),
+    (
+        "report.ts",
+        "JSON.stringify([fault.operation, fault.kind, fault.agent, fault.ms, fault.value, fault.calls])",
+        "JSON.stringify([fault.operation, fault.agent, fault.ms, fault.value, fault.calls])",
+    ),
+    (
+        "report.ts",
+        "JSON.stringify([fault.operation, fault.kind, fault.agent, fault.ms, fault.value, fault.calls])",
+        "JSON.stringify([fault.operation, fault.kind, fault.agent, fault.value, fault.calls])",
+    ),
+    (
+        "report.ts",
+        "JSON.stringify([fault.operation, fault.kind, fault.agent, fault.ms, fault.value, fault.calls])",
+        "JSON.stringify([fault.operation, fault.kind, fault.agent, fault.ms, fault.calls])",
+    ),
+    (
+        "report.ts",
+        "JSON.stringify([fault.operation, fault.kind, fault.agent, fault.ms, fault.value, fault.calls])",
+        "JSON.stringify([fault.operation, fault.kind, fault.agent, fault.ms, fault.value])",
+    ),
+    (
+        "report.ts",
+        "    } else {\n      laterViolations.push({ candidate: c, number: findingNumber, index });",
+        "    }\n    {\n      laterViolations.push({ candidate: c, number: findingNumber, index });",
+    ),
     (
         "tools.ts",
         'if (typeof value !== "object" || value === null) {',

@@ -23,7 +23,7 @@ _ROOTS = (
     ("hypothesis", _DESIGN),
     (
         "persisting",
-        "name target before after verdict new persisting masked unsearched fixed unresolved lost reasons registered manifest",
+        "name target before after verdict new persisting moved masked unsearched fixed unresolved lost reasons registered manifest",
     ),
     ("candidates", _SEARCH),
     ("planned", _STATISTICS),
@@ -67,6 +67,8 @@ _MEMBERS = {
         for key in ("new", "persisting", "masked", "unsearched", "fixed", "unresolved")
     },
     "lost[]": "faults operation agent invocation trials",
+    "moved[]": "finding faults issues before after earlier",
+    "earlier": "finding faults",
     "manifest[]": "entry before after",
     "statistics": _STATISTICS,
     "comparison": "before after difference newcombe95 verdict method warnings paired registered",

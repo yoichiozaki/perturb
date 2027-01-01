@@ -230,7 +230,7 @@ Public API changes: the candidate verdict may be `ineffective` (Python `Candidat
 
 ### What the earlier search could not see (1.19.0)
 
-`compare-search` now sorts each later finding into four kinds and reports the calls the later search stopped covering ([#53](https://github.com/yoichiozaki/perturb/issues/53), [ADR 0039](adr/0039-search-comparison.md)). For the same two explorations, four outcomes change:
+This change sorted each later finding into four kinds and reported the calls the later search stopped covering ([#53](https://github.com/yoichiozaki/perturb/issues/53), [ADR 0039](adr/0039-search-comparison.md)); the later moved-findings change adds a fifth kind. For the same two explorations, four outcomes changed:
 
 - A later finding whose fault set contains baseline findings, so that the baseline never ran it, was `new` and exited 1. It is now `masked`, with `by` naming those findings, and exits 0, or 3 when it breaks a check none of them broke. `experiments/compare/canary.json` broken to fixed exits 0 with 4 masked and 2 fixed.
 - A later finding the baseline could not have covered was `new` and exited 1: more faults than the baseline's `depth`, a kind the baseline did not register, a baseline cut by its budget or a stop, or an unfinished baseline candidate inside the set. It is now `unsearched` and exits 3: explore the baseline again with the same depth, budget and kinds.
@@ -447,6 +447,14 @@ A `perturb.dev/v3alpha1` definition may state a `calls` check, and a `v3alpha1` 
 - **Records.** `spec/run.schema.json` and `spec/explore.schema.json` accept the issue `exhausted`. A 1.19 reader refuses a record or search with it, and with a `calls` check, as an unknown issue and check kind.
 - **Built-in targets.** The registry gains `search`.
 - **API.** Python `Check` gains `agent` as its last field and C# `Check` the init property `Agent`; TypeScript `Check` gains `agent` and `FactCheckFields` an optional `agent`. The Python `Harness` gains `limit(operation, *, at_most)` and `limits`, and the C# `Harness` gains `Limit(operation, atMost)`.
+
+### Findings that moved (unreleased)
+
+`compare-search` now recognizes a finding that shifted to a corresponding call instead of treating the shifted fault set as new ([#87](https://github.com/yoichiozaki/perturb/issues/87), [ADR 0059](adr/0059-moved-findings.md)). An exact earlier finding takes priority, but an earlier passed candidate alone does not prevent a move. Any LCS alignment can establish correspondence, but one alignment must cover all faults in the finding. Each sequence contains `(operation, agent)` for every `kind=call` event of the first control trial in that search's `boundary.baseline`, in event order. Earlier findings are claimed once, in before order, and eligible claims use the smallest invocation tuple in the later candidate's existing fault order. The later finding's broken checks must be a subset of the earlier finding's broken checks.
+
+No moved finding is inferred when either search has no boundary. A moved finding persists, does not fail the gate, and `changes.json` names both sides: the later `finding` and `faults` and the earlier `earlier.finding` and `earlier.faults`. JUnit reports a moved finding as skipped. The `identity-precedence` vector shows that an earlier finding matched by exact identity cannot also be claimed by a move; a shifted later finding with no unclaimed earlier finding is new regardless of its checks.
+
+`changes.json` gains `moved`; `changes.xml` gains a skipped `moved` testcase. The public API's `SearchComparison` gains the moved list and the move item gains `earlier`. Records, definitions and `explore.json` do not change. A moved finding is not fixed or unresolved.
 
 ### Reconciled facts (1.20.0)
 

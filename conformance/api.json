@@ -171,6 +171,10 @@
     "Perturb.Domain.System.String Name read:True write:True",
     "Perturb.Domain.Void .ctor(System.String, System.Collections.Generic.IReadOnlyList`1[System.String]) Name,Operations",
     "Perturb.Domain: System.Object System.IEquatable`1[Perturb.Domain]",
+    "Perturb.EarlierFinding.Int32 Finding read:True write:True",
+    "Perturb.EarlierFinding.System.Collections.Generic.IReadOnlyList`1[Perturb.Fault] Faults read:True write:True",
+    "Perturb.EarlierFinding.Void .ctor(Int32, System.Collections.Generic.IReadOnlyList`1[Perturb.Fault]) Finding,Faults",
+    "Perturb.EarlierFinding: System.Object System.IEquatable`1[Perturb.EarlierFinding]",
     "Perturb.Entry.Int32 Actor read:True write:True",
     "Perturb.Entry.Int32 Amount read:True write:True",
     "Perturb.Entry.Int32 CommittedAt read:True write:True",
@@ -612,6 +616,7 @@
     "Perturb.Search.Void AssertPassed()",
     "Perturb.Search: System.Object ",
     "Perturb.SearchChange.Int32 Finding read:True write:True",
+    "Perturb.SearchChange.Perturb.EarlierFinding Earlier read:True write:True",
     "Perturb.SearchChange.System.Collections.Generic.IReadOnlyList`1[Perturb.Fault] Faults read:True write:True",
     "Perturb.SearchChange.System.Collections.Generic.IReadOnlyList`1[System.Int32] By read:True write:True",
     "Perturb.SearchChange.System.Collections.Generic.IReadOnlyList`1[System.String] Issues read:True write:True",
@@ -629,6 +634,7 @@
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.ManifestChange] Manifest read:True write:True",
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] Fixed read:True write:True",
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] Masked read:True write:True",
+    "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] Moved read:True write:True",
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] New read:True write:True",
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] Persisting read:True write:True",
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] Unresolved read:True write:True",
@@ -1545,10 +1551,10 @@
       "export type Scenario = (session: Session) => Promise<MetricsLike> | MetricsLike;"
     ],
     "SearchChange": [
-      "export interface SearchChange { readonly finding: number; readonly faults: readonly JsonObject[]; readonly issues: readonly string[]; readonly before: string; readonly after: string; readonly by?: readonly number[]; }"
+      "export interface SearchChange { readonly finding: number; readonly faults: readonly JsonObject[]; readonly issues: readonly string[]; readonly before: string; readonly after: string; readonly earlier?: { readonly finding: number; readonly faults: readonly JsonObject[]; }; readonly by?: readonly number[]; }"
     ],
     "SearchComparison": [
-      "export interface SearchComparison { readonly name: string; readonly target: string; readonly before: SearchSide; readonly after: SearchSide; readonly verdict: Verdict; readonly new: readonly SearchChange[]; readonly persisting: readonly SearchChange[]; readonly masked: readonly SearchChange[]; readonly unsearched: readonly SearchChange[]; readonly fixed: readonly SearchChange[]; readonly unresolved: readonly SearchChange[]; readonly lost: readonly LostCall[]; readonly reasons: readonly string[]; readonly registered: RegisteredChange; readonly manifest: readonly ManifestChange[]; }"
+      "export interface SearchComparison { readonly name: string; readonly target: string; readonly before: SearchSide; readonly after: SearchSide; readonly verdict: Verdict; readonly new: readonly SearchChange[]; readonly persisting: readonly SearchChange[]; readonly moved: readonly SearchChange[]; readonly masked: readonly SearchChange[]; readonly unsearched: readonly SearchChange[]; readonly fixed: readonly SearchChange[]; readonly unresolved: readonly SearchChange[]; readonly lost: readonly LostCall[]; readonly reasons: readonly string[]; readonly registered: RegisteredChange; readonly manifest: readonly ManifestChange[]; }"
     ],
     "SearchSide": [
       "export interface SearchSide { readonly variant: string; readonly depth: number; readonly budget: number; readonly control: Verdict; readonly complete: boolean; readonly verdict: Verdict; readonly candidates: number; readonly findings: number; }"

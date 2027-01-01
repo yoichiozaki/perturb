@@ -10,9 +10,14 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 
 import {
+  Boundary,
+  Candidate,
+  Event,
   Experiment,
   Exploration,
+  Fault,
   Registered,
+  Trial,
   builtin,
   compareSearches,
   explore,
@@ -72,10 +77,67 @@ function registering(e: Exploration): Exploration {
   );
 }
 
+function movedSearch(e: Exploration): Exploration {
+  const source = e.candidates.find((c) => c.verdict === "violation");
+  assert.ok(source && e.boundary);
+  const baseline = e.boundary.baseline.map((row) => {
+    const events = [...row.events];
+    const at = events.findIndex((event) => event.kind === "call" && event.name === "issue_refund");
+    assert.notEqual(at, -1);
+    const original = events[at] as Event;
+    events.splice(at, 0, new Event(original.seq, "call", original.name, original.agent));
+    return new Trial(row.trial, row.arm, row.outcome, row.issues, row.metrics, events, row.error, row.facts, row.decisions);
+  });
+  const boundary = new Boundary(
+    baseline,
+    e.boundary.extended,
+    e.boundary.calls,
+    e.boundary.eligible,
+    e.boundary.attempted,
+    e.boundary.passed,
+    e.boundary.violation,
+    e.boundary.incomplete,
+    e.boundary.ineffective,
+    e.boundary.exposed,
+    e.boundary.incompatible,
+    e.boundary.superset,
+    e.boundary.varied,
+    e.boundary.budget,
+    e.boundary.stopped,
+    e.boundary.size,
+    e.boundary.alone,
+    e.boundary.combined,
+  );
+  const candidate = new Candidate(
+    [new Fault("issue_refund", "response_loss", "agent", null, 2)],
+    "violation",
+    [...source.issues],
+    source.evidence,
+    source.treatments,
+    source.exposures,
+    source.exposed,
+  );
+  return new Exploration(
+    e.design,
+    e.variant,
+    e.depth,
+    e.budget,
+    e.control,
+    [candidate],
+    e.complete,
+    e.varied,
+    boundary,
+    e.baseline,
+    e.registered,
+    e.manifest,
+  );
+}
+
 test("the page states each comparison as the command lines print it", async () => {
   const gate = "experiments/explore/refund-gate.json";
   const fixed = await search(gate, "fixed");
   const broken = await search(gate, "broken");
+  const moved = compareSearches(broken, movedSearch(broken));
   const comparisons = [
     compareSearches(fixed, broken),
     compareSearches(broken, fixed),
@@ -98,6 +160,7 @@ test("the page states each comparison as the command lines print it", async () =
       fixed,
       registering(await search(gate, "fixed", { manifest: { "app.version": "2" } })),
     ),
+    moved,
   ];
   const [regressed, repaired] = comparisons as [SearchComparison, SearchComparison];
   const covered = new Set<string>();

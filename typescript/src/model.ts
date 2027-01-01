@@ -1773,10 +1773,12 @@ const SHAPES: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map(
     call: "after operation agent invocation ordinal capability committed concurrent offers phase",
     omitted: "incompatible superset varied alone budget stopped size",
     changes:
-      "name target before:side after:side verdict new:change persisting:change masked:change unsearched:change " +
-      "fixed:change unresolved:change lost:lost reasons registered:registrations manifest:entry",
+      "name target before:side after:side verdict new:change persisting:change moved:moved masked:change " +
+      "unsearched:change fixed:change unresolved:change lost:lost reasons registered:registrations manifest:entry",
     side: "variant depth budget control complete verdict candidates findings",
     change: "finding faults:exact issues before after by",
+    moved: "finding faults:exact issues before after earlier:earlier",
+    earlier: "finding faults:exact",
     lost: "faults:exact operation agent invocation trials",
     registrations: "added:registered removed:registered",
     entry: "entry before after",

@@ -33,6 +33,7 @@ With `--sarif`, `run`, `report`, `compare`, `explore` and `compare-search` also 
 | `persisting` | note | a finding the earlier search had too |
 | `masked` | note | a finding the earlier search skipped as a superset of its findings |
 | `assurance` | warning, or note | independent treatments that cannot bound the failure rate; a note when the arms already show it |
+| `moved` | note | a finding matched to an earlier finding at shifted invocations |
 
 The results mirror the JUnit testcases that did not pass, so a violated check is an error and missing evidence a warning, as `<failure>` and `<error>` are in JUnit; an unresolved finding is a warning, though JUnit skips it and the comparison can still exit 0. The three command lines write the same bytes. On GitHub, upload the log after the step, even when it fails:
 

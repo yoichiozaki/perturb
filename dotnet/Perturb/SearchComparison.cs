@@ -12,10 +12,17 @@ public sealed record SearchSide(string Variant, int Depth, int Budget, string Co
 /// <c>passed</c>, <c>incomplete</c>, <c>ineffective</c> or <c>not run</c>. <c>Finding</c> numbers it among the findings
 /// (<c>finding-N.json</c>) of the later exploration for a new, persisting, masked or unsearched finding, else of the
 /// earlier one; <c>Issues</c> are that candidate's. <c>By</c>, for a masked finding only, numbers the earlier findings
-/// it contains.
+/// it contains. <c>Earlier</c>, for a moved finding only, names the earlier finding and its faults.
 /// </summary>
 public sealed record SearchChange(int Finding, IReadOnlyList<Fault> Faults, IReadOnlyList<string> Issues, string Before,
-    string After, IReadOnlyList<int>? By = null);
+    string After, IReadOnlyList<int>? By = null)
+{
+    /// <summary>For a moved finding, the earlier finding and its unshifted faults.</summary>
+    public EarlierFinding? Earlier { get; init; }
+}
+
+/// <summary>The earlier finding corresponding to a later finding whose call invocation moved.</summary>
+public sealed record EarlierFinding(int Finding, IReadOnlyList<Fault> Faults);
 
 /// <summary>
 /// A call the earlier search placed faults on after <c>Faults</c> (none for the control) that the later search made in
@@ -46,6 +53,9 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
     IReadOnlyList<SearchChange> Unsearched, IReadOnlyList<SearchChange> Fixed, IReadOnlyList<SearchChange> Unresolved,
     IReadOnlyList<LostCall> Lost, IReadOnlyList<string> Reasons)
 {
+    /// <summary>The later findings matched to an earlier finding after invocation numbers shifted.</summary>
+    public IReadOnlyList<SearchChange> Moved { get; init; } = [];
+
     /// <summary>
     /// What the hosts of the two searches registered differently (ADR 0052). It never decides the verdict: a kind only
     /// the later search registered makes the findings that use it unsearched.
@@ -101,20 +111,88 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
         bool Uncovered(HashSet<string> set, Candidate c) => c.Faults.Count > before.Depth || !before.Complete ||
             c.Faults.Any(f => unregistered.Contains(f.Kind)) || stalledBefore.Any(part => part.IsSubsetOf(set));
 
-        List<SearchChange> fresh = [], persisting = [], masked = [], unsearched = [], repaired = [], unresolved = [];
-        int n = 0, hidden = 0;
-        foreach (var c in after.Candidates.Where(c => c.Verdict == "violation"))
+        List<SearchChange> fresh = [], persisting = [], moved = [], masked = [], unsearched = [], repaired = [],
+            unresolved = [];
+        var laterFindings = after.Candidates.Where(candidate => candidate.Verdict == "violation")
+            .Select((candidate, index) => (Candidate: candidate, Finding: index + 1)).ToList();
+        var claimedLater = new HashSet<int>();
+        var matchedEarlier = new HashSet<int>();
+
+        // Exact identity takes precedence over movement. A shifted counterpart must not hide an exact finding that
+        // remains in the later search.
+        foreach (var later in laterFindings)
         {
-            ++n;
-            var set = Set(c.Faults);
+            var c = later.Candidate;
+            int n = later.Finding;
             var first = known.GetValueOrDefault(Key(c.Faults));
             string status = first?.Verdict ?? "not run";
             if (first is not null && status == "violation")
             {
                 (Broken(c).IsSubsetOf(Broken(first)) ? persisting : fresh)
                     .Add(new(n, c.Faults, c.Issues, status, "violation"));
-                continue;
+                claimedLater.Add(n);
+                int exactEarlier = found.FindIndex(f => Key(f.Candidate.Faults) == Key(c.Faults));
+                if (exactEarlier >= 0) matchedEarlier.Add(found[exactEarlier].Number);
             }
+        }
+
+        var beforeCalls = found.Count > 0 && laterFindings.Count > 0 ? ControlCalls(before) : null;
+        var afterCalls = found.Count > 0 && laterFindings.Count > 0 ? ControlCalls(after) : null;
+        if (beforeCalls is not null && afterCalls is not null)
+        {
+            var earlierProfiles = found.ToDictionary(f => f.Number, f => FaultProfile.Create(f.Candidate.Faults));
+            var laterProfiles = laterFindings.ToDictionary(later => later.Finding,
+                later => FaultProfile.Create(later.Candidate.Faults));
+            var laterBySignature = laterFindings
+                .Where(later => laterProfiles[later.Finding] is not null)
+                .GroupBy(later => laterProfiles[later.Finding]!.Signature, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
+            foreach (var earlier in found)
+            {
+                if (matchedEarlier.Contains(earlier.Number)) continue;
+                var earlierProfile = earlierProfiles[earlier.Number];
+                if (earlierProfile is null || !laterBySignature.TryGetValue(earlierProfile.Signature, out var matches))
+                    continue;
+                var options = new List<(Candidate Candidate, int Finding)>();
+                int? wholeLcs = null;
+                foreach (var later in matches)
+                {
+                    var laterProfile = laterProfiles[later.Finding]!;
+                    if (claimedLater.Contains(later.Finding)
+                        || !Broken(later.Candidate).IsSubsetOf(Broken(earlier.Candidate))
+                        || !HasInvocationChange(earlierProfile, laterProfile)
+                        || !HasCallPairs(earlierProfile, laterProfile, beforeCalls, afterCalls)) continue;
+                    wholeLcs ??= LcsLength(beforeCalls.Calls, 0, beforeCalls.Calls.Count,
+                        afterCalls.Calls, 0, afterCalls.Calls.Count);
+                    if (Corresponds(earlierProfile, laterProfile, beforeCalls, afterCalls, wholeLcs.Value))
+                        options.Add(later);
+                }
+                options.Sort((left, right) =>
+                {
+                    int order = InvocationTupleComparer.Instance.Compare(left.Candidate.Faults,
+                        right.Candidate.Faults);
+                    return order != 0 ? order : left.Finding.CompareTo(right.Finding);
+                });
+                if (options.Count == 0) continue;
+                var selected = options[0];
+                moved.Add(new SearchChange(selected.Finding, selected.Candidate.Faults, selected.Candidate.Issues,
+                    "violation", "violation")
+                {
+                    Earlier = new(earlier.Number, earlier.Candidate.Faults)
+                });
+                claimedLater.Add(selected.Finding);
+                matchedEarlier.Add(earlier.Number);
+            }
+        }
+
+        int hidden = 0;
+        foreach (var later in laterFindings.Where(later => !claimedLater.Contains(later.Finding)))
+        {
+            var c = later.Candidate;
+            int n = later.Finding;
+            var set = Set(c.Faults);
+            var first = known.GetValueOrDefault(Key(c.Faults));
+            string status = first?.Verdict ?? "not run";
             var held = Covered(c);
             List<int> by = first is null ? [.. found.Where(f => f.Set.IsSubsetOf(held)).Select(f => f.Number)] : [];
             if (by.Count > 0)
@@ -130,6 +208,7 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
         }
         foreach (var (number, _, c) in found)
         {
+            if (matchedEarlier.Contains(number)) continue;
             string status = now.GetValueOrDefault(Key(c.Faults))?.Verdict ?? "not run";
             if (status == "passed") repaired.Add(new(number, c.Faults, c.Issues, "violation", status));
             else if (status != "violation") unresolved.Add(new(number, c.Faults, c.Issues, "violation", status));
@@ -172,10 +251,12 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
                 (lost.Count == 1 ? "varies" : "vary"));
         string verdict = fresh.Count > 0 || after.Control == "violation" ? "violation"
             : reasons.Count > 0 ? "incomplete" : "passed";
-        return new(after.Design.Name, after.Design.Target, Side(before), Side(after), verdict, fresh.AsReadOnly(),
-            persisting.AsReadOnly(), masked.AsReadOnly(), unsearched.AsReadOnly(), repaired.AsReadOnly(),
-            unresolved.AsReadOnly(), lost.AsReadOnly(), reasons.AsReadOnly())
+        return new(after.Design.Name, after.Design.Target, Side(before), Side(after), verdict,
+            fresh.OrderBy(c => c.Finding).ToArray().AsReadOnly(), persisting.AsReadOnly(), masked.AsReadOnly(),
+            unsearched.AsReadOnly(),
+            repaired.AsReadOnly(), unresolved.AsReadOnly(), lost.AsReadOnly(), reasons.AsReadOnly())
         {
+            Moved = moved.AsReadOnly(),
             Provenance = new(after.Design.ApiVersion),
             Registered = Perturb.Registered.Change(Stated(before), Stated(after)),
             // The perturb.* entries describe the SDK, not the system under test.
@@ -199,6 +280,163 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
         .ToHashSet(StringComparer.Ordinal);
 
     private static string Key(IEnumerable<Fault> faults) => string.Join('\u0001', Set(faults).Order(StringComparer.Ordinal));
+
+    private readonly record struct CallKey(string Operation, string Agent, int Invocation);
+    private sealed record CallPosition(string Operation, string Agent, int Invocation, int Position);
+    private sealed record CallSequence(IReadOnlyList<CallPosition> Calls,
+        IReadOnlyDictionary<CallKey, CallPosition> ByInvocation);
+
+    private static CallSequence? ControlCalls(Exploration exploration)
+    {
+        if (exploration.Boundary is not { } boundary) return null;
+        var first = boundary.Baseline.Where(row => row.Arm == "control").OrderBy(row => row.Trial).FirstOrDefault();
+        if (first is null) return null;
+        var invocations = new Dictionary<(string Operation, string Agent), int>();
+        var calls = new List<CallPosition>();
+        var byInvocation = new Dictionary<CallKey, CallPosition>();
+        foreach (var e in first.Events.Where(e => e.Kind == "call"))
+        {
+            var key = (e.Name, e.Agent);
+            int invocation = invocations[key] = invocations.GetValueOrDefault(key) + 1;
+            var call = new CallPosition(e.Name, e.Agent, invocation, calls.Count);
+            calls.Add(call);
+            byInvocation.Add(new(e.Name, e.Agent, invocation), call);
+        }
+        return new(calls, byInvocation);
+    }
+
+    private static bool Corresponds(FaultProfile earlier, FaultProfile later, CallSequence before,
+        CallSequence after, int wholeLcs)
+    {
+        if (!StringComparer.Ordinal.Equals(earlier.Signature, later.Signature)) return false;
+        List<(CallPosition Before, CallPosition After)> pairs = [];
+        bool changed = false;
+        foreach (var (identity, oldInvocations) in earlier.Groups)
+        {
+            if (identity.Agent is null) return false;
+            var newInvocations = later.Groups[identity];
+            for (int i = 0; i < oldInvocations.Count; i++)
+            {
+                int oldInvocation = oldInvocations[i], newInvocation = newInvocations[i];
+                if (oldInvocation != newInvocation) changed = true;
+                if (!before.ByInvocation.TryGetValue(new(identity.Operation, identity.Agent, oldInvocation),
+                        out var oldCall)
+                    || !after.ByInvocation.TryGetValue(new(identity.Operation, identity.Agent, newInvocation),
+                        out var newCall)) return false;
+                pairs.Add((oldCall, newCall));
+            }
+        }
+        if (!changed) return false;
+
+        // Several distinct faults can target the same call. They share one alignment pair, but each fault above
+        // still had to match exactly by identity and multiplicity.
+        var unique = new List<(CallPosition Before, CallPosition After)>();
+        foreach (var pair in pairs.OrderBy(p => p.Before.Position).ThenBy(p => p.After.Position))
+        {
+            if (pair.Before.Operation != pair.After.Operation || pair.Before.Agent != pair.After.Agent) return false;
+            var existing = unique.FirstOrDefault(p => p.Before.Position == pair.Before.Position);
+            if (existing.Before is not null)
+            {
+                if (existing.After.Position != pair.After.Position) return false;
+                continue;
+            }
+            if (unique.Any(p => p.After.Position == pair.After.Position)) return false;
+            unique.Add(pair);
+        }
+        unique.Sort((x, y) => x.Before.Position.CompareTo(y.Before.Position));
+        for (int i = 1; i < unique.Count; i++)
+            if (unique[i - 1].After.Position >= unique[i].After.Position) return false;
+
+        int common = 0, oldStart = 0, newStart = 0;
+        foreach (var (oldCall, newCall) in unique)
+        {
+            common += LcsLength(before.Calls, oldStart, oldCall.Position - oldStart, after.Calls, newStart,
+                newCall.Position - newStart);
+            common++;
+            oldStart = oldCall.Position + 1;
+            newStart = newCall.Position + 1;
+        }
+        common += LcsLength(before.Calls, oldStart, before.Calls.Count - oldStart, after.Calls, newStart,
+            after.Calls.Count - newStart);
+        return common == wholeLcs;
+    }
+
+    private static bool HasInvocationChange(FaultProfile earlier, FaultProfile later) =>
+        earlier.Groups.Any(group => !group.Value.SequenceEqual(later.Groups[group.Key]));
+
+    private static bool HasCallPairs(FaultProfile earlier, FaultProfile later, CallSequence before,
+        CallSequence after) => earlier.Groups.All(group => group.Key.Agent is { } agent
+        && group.Value.All(invocation => before.ByInvocation.ContainsKey(
+            new(group.Key.Operation, agent, invocation)))
+        && later.Groups[group.Key].All(invocation => after.ByInvocation.ContainsKey(
+            new(group.Key.Operation, agent, invocation))));
+
+    private readonly record struct FaultIdentity(string Operation, string Kind, string? Agent, int? Ms, string? Value, int? Calls);
+
+    private sealed record FaultProfile(string Signature, Dictionary<FaultIdentity, List<int>> Groups)
+    {
+        public static FaultProfile? Create(IEnumerable<Fault> faults)
+        {
+            var groups = new Dictionary<FaultIdentity, List<int>>();
+            foreach (var fault in faults)
+            {
+                if (fault.Invocation is not { } invocation) return null;
+                var identity = new FaultIdentity(fault.Operation, fault.Kind, fault.Agent, fault.Ms, fault.Value, fault.Calls);
+                if (!groups.TryGetValue(identity, out var invocations)) groups[identity] = invocations = [];
+                invocations.Add(invocation);
+            }
+            foreach (var invocations in groups.Values) invocations.Sort();
+            var signature = string.Concat(groups.OrderBy(g => g.Key.Operation, StringComparer.Ordinal)
+                .ThenBy(g => g.Key.Kind, StringComparer.Ordinal).ThenBy(g => g.Key.Agent, StringComparer.Ordinal)
+                .ThenBy(g => g.Key.Ms).ThenBy(g => g.Key.Value, StringComparer.Ordinal).ThenBy(g => g.Key.Calls)
+                .Select(g => $"{Encode(g.Key.Operation)}{Encode(g.Key.Kind)}{Encode(g.Key.Agent)}" +
+                    $"{Encode(g.Key.Ms?.ToString(System.Globalization.CultureInfo.InvariantCulture))}" +
+                    $"{Encode(g.Key.Value)}{Encode(g.Key.Calls?.ToString(System.Globalization.CultureInfo.InvariantCulture))}{g.Value.Count};"));
+            return new(signature, groups);
+        }
+
+        private static string Encode(string? value) =>
+            value is null ? "-;" : $"{value.Length}:{value};";
+    }
+
+    private static int LcsLength(IReadOnlyList<CallPosition> before, int beforeStart, int beforeLength,
+        IReadOnlyList<CallPosition> after, int afterStart, int afterLength)
+    {
+        var lengths = new int[afterLength + 1];
+        for (int i = 1; i <= beforeLength; i++)
+        {
+            int diagonal = 0;
+            for (int j = 1; j <= afterLength; j++)
+            {
+                int above = lengths[j];
+                lengths[j] = before[beforeStart + i - 1].Operation == after[afterStart + j - 1].Operation
+                    && before[beforeStart + i - 1].Agent == after[afterStart + j - 1].Agent
+                    ? diagonal + 1 : Math.Max(lengths[j], lengths[j - 1]);
+                diagonal = above;
+            }
+        }
+        return lengths[afterLength];
+    }
+
+    private sealed class InvocationTupleComparer : IComparer<IReadOnlyList<Fault>>
+    {
+        public static readonly InvocationTupleComparer Instance = new();
+
+        public int Compare(IReadOnlyList<Fault>? x, IReadOnlyList<Fault>? y)
+        {
+            if (ReferenceEquals(x, y)) return 0;
+            if (x is null) return -1;
+            if (y is null) return 1;
+            var left = x.Select(f => f.Invocation ?? 0).ToArray();
+            var right = y.Select(f => f.Invocation ?? 0).ToArray();
+            for (int i = 0; i < Math.Min(left.Length, right.Length); i++)
+            {
+                int comparison = left[i].CompareTo(right[i]);
+                if (comparison != 0) return comparison;
+            }
+            return left.Length.CompareTo(right.Length);
+        }
+    }
 
     private static string Site(string prefix, string operation, string agent, int invocation) =>
         $"{prefix}\u0002{operation}\u0000{agent}\u0000{invocation}";
@@ -242,8 +480,8 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
                 w.WriteEndObject();
             }
             w.WriteString("verdict", Verdict);
-            foreach (var (name, changes) in new[] { ("new", New), ("persisting", Persisting), ("masked", Masked),
-                ("unsearched", Unsearched), ("fixed", Fixed), ("unresolved", Unresolved) })
+            foreach (var (name, changes) in new[] { ("new", New), ("persisting", Persisting), ("moved", Moved),
+                ("masked", Masked), ("unsearched", Unsearched), ("fixed", Fixed), ("unresolved", Unresolved) })
             {
                 w.WriteStartArray(name);
                 foreach (var c in changes)
@@ -261,6 +499,13 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
                         w.WriteStartArray("by");
                         foreach (int number in by) w.WriteNumberValue(number);
                         w.WriteEndArray();
+                    }
+                    if (c.Earlier is { } earlier)
+                    {
+                        w.WriteStartObject("earlier");
+                        w.WriteNumber("finding", earlier.Finding);
+                        WriteFaults(w, earlier.Faults);
+                        w.WriteEndObject();
                     }
                     w.WriteEndObject();
                 }
@@ -311,8 +556,8 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
         var lines = new List<string>
         {
             $"{Name} {Before.Variant} to {After.Variant}: {Verdict}; {New.Count} new, {Persisting.Count} persisting, " +
-            $"{Masked.Count} masked, {Unsearched.Count} unsearched, {Fixed.Count} fixed, {Unresolved.Count} " +
-            $"unresolved, {Lost.Count} lost"
+            $"{Moved.Count} moved, {Masked.Count} masked, {Unsearched.Count} unsearched, {Fixed.Count} fixed, " +
+            $"{Unresolved.Count} unresolved, {Lost.Count} lost"
         };
         lines.AddRange(Entries().Select(e => $"  {e.Text}"));
         lines.AddRange(Reasons.Select(reason => $"  {reason}"));
@@ -327,6 +572,9 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
                 $"new finding-{c.Finding}: {Trigger(c.Faults)} (before: {c.Before}): {string.Join(' ', c.Issues)}"))
             .Concat(Persisting.Select(c => ("persisting",
                 $"persisting finding-{c.Finding}: {Trigger(c.Faults)}: {string.Join(' ', c.Issues)}")))
+            .Concat(Moved.Select(c => ("moved",
+                $"moved finding-{c.Finding}: {Trigger(c.Faults)} (from finding-{c.Earlier!.Finding}: " +
+                $"{Trigger(c.Earlier.Faults)}): {string.Join(' ', c.Issues)}")))
             .Concat(Masked.Select(c => ("masked",
                 $"masked finding-{c.Finding}: {Trigger(c.Faults)} (by {By(c)} before): {string.Join(' ', c.Issues)}")))
             .Concat(Unsearched.Select(c => ("unsearched",
@@ -374,6 +622,9 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
             ((string, string, string)?)("failure", "new", $"before: {c.Before}; {string.Join(' ', c.Issues)}"))));
         cases.AddRange(Persisting.Select(c => (Trigger(c.Faults),
             ((string, string, string)?)("skipped", "persisting", string.Join(' ', c.Issues)))));
+        cases.AddRange(Moved.Select(c => (Trigger(c.Faults),
+            ((string, string, string)?)("skipped", "moved",
+                $"from finding-{c.Earlier!.Finding}: {Trigger(c.Earlier.Faults)}; {string.Join(' ', c.Issues)}"))));
         cases.AddRange(Masked.Select(c => (Trigger(c.Faults),
             ((string, string, string)?)("skipped", "masked", $"by {By(c)}; {string.Join(' ', c.Issues)}"))));
         cases.AddRange(Unsearched.Select(c => (Trigger(c.Faults),

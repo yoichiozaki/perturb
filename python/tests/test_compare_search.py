@@ -9,7 +9,9 @@ from functools import cache
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from jsonschema import Draft202012Validator
 from perturb import Check, Experiment, Fault, Injected, explore
+from perturb.engine import Event
 from perturb.exploration import Candidate, VariedCall
 from perturb.model import V3
 from perturb.reporting import (
@@ -27,6 +29,8 @@ GATE = ROOT / "experiments/explore/refund-gate.json"
 INFLIGHT = ROOT / "experiments/attempts/inflight.json"
 CANARY = ROOT / "experiments/compare/canary.json"
 ROLLOUT = ROOT / "experiments/compare/canary-rollout.json"
+MOVED_FINDINGS = ROOT / "conformance/moved-findings.json"
+CHANGES_SCHEMA = json.loads((ROOT / "spec/changes.schema.json").read_bytes())
 LOST = {
     "operation": "issue_refund",
     "kind": "response_loss",
@@ -65,6 +69,61 @@ def _sets(changes):
 def _edited(search, edit):
     """The search with ``edit`` applied to each candidate, in memory."""
     return replace(search, candidates=tuple(edit(c) for c in search.candidates))
+
+
+def _control_calls(search, operations):
+    """Set the first control trace's calls for a focused movement case."""
+    assert search.boundary is not None and search.boundary.baseline
+    first, *rest = search.boundary.baseline
+    events = tuple(
+        Event(
+            n,
+            "call",
+            operation if isinstance(operation, str) else operation[0],
+            "agent" if isinstance(operation, str) else operation[1],
+        )
+        for n, operation in enumerate(operations, 1)
+    )
+    boundary = replace(
+        search.boundary,
+        baseline=(replace(first, events=events), *rest),
+        calls=(),
+    )
+    return replace(search, boundary=boundary)
+
+
+def _fixture_search(name, section):
+    """Build a comparison side from the shared moved-finding vectors."""
+    side = section["searches"][name]
+    base = _search("broken")
+    assert base.boundary is not None and base.boundary.baseline
+    first, *rest = base.boundary.baseline
+    events = tuple(
+        Event(n, "call", call["operation"], call["agent"])
+        for n, call in enumerate(side["control"], 1)
+    )
+    boundary = replace(
+        base.boundary,
+        baseline=(replace(first, events=events), *rest),
+        calls=(),
+    )
+    template = next(c for c in base.candidates if c.verdict == "violation")
+    candidates = tuple(
+        replace(
+            template,
+            faults=tuple(Fault(**fault) for fault in finding["faults"]),
+            issues=tuple(finding["issues"]),
+            verdict="violation",
+        )
+        for finding in side["findings"]
+    )
+    return replace(
+        base,
+        variant=side["host"],
+        candidates=candidates,
+        boundary=boundary,
+        varied=(),
+    )
 
 
 def _named(candidate):
@@ -174,6 +233,20 @@ def test_a_superset_of_an_earlier_finding_is_masked_not_new():
     explained = compare_searches(both, other)
     assert explained["masked"][0]["by"] == [1, 3]
     assert (explained["verdict"], explained["reasons"]) == ("passed", [])
+    change["moved"] = [
+        {
+            "finding": 9,
+            "faults": [LOST],
+            "issues": ["check-1"],
+            "before": "violation",
+            "after": "violation",
+            "earlier": {"finding": 1, "faults": [LOST]},
+        }
+    ]
+    lines = search_lines(change)
+    assert next(
+        i for i, line in enumerate(lines) if line.startswith("  moved ")
+    ) < next(i for i, line in enumerate(lines) if line.startswith("  masked "))
 
 
 def test_a_masked_finding_of_another_check_is_a_reason_but_a_new_one_fails():
@@ -565,9 +638,465 @@ def test_the_command_line_exits_by_the_comparison(tmp_path):
     assert compare("broken", "broken").returncode == 0
 
 
+def test_a_finding_that_moves_to_another_invocation_is_reported(tmp_path):
+    before = _control_calls(_search("broken"), ["issue_refund"])
+    finding = next(c for c in before.candidates if c.verdict == "violation")
+    moved_fault = replace(finding.faults[0], invocation=2)
+    after = _control_calls(
+        _edited(
+            before,
+            lambda c: (
+                replace(c, faults=(moved_fault,)) if c.verdict == "violation" else c
+            ),
+        ),
+        ["issue_refund", "issue_refund"],
+    )
+
+    change = report_search_comparison(
+        before, after, tmp_path / "moved", sarif="after.json"
+    )
+
+    assert change["verdict"] == "passed"
+    assert change["new"] == change["persisting"] == []
+    assert change["moved"] == [
+        {
+            "finding": 1,
+            "faults": [
+                {
+                    "operation": "issue_refund",
+                    "kind": "response_loss",
+                    "agent": "agent",
+                    "invocation": 2,
+                }
+            ],
+            "issues": ["check-1"],
+            "before": "violation",
+            "after": "violation",
+            "earlier": {
+                "finding": 1,
+                "faults": [LOST],
+            },
+        }
+    ]
+    written = json.loads((tmp_path / "moved" / "changes.json").read_bytes())
+    assert written["moved"] == change["moved"]
+    # The canonical bytes follow changes.schema.json's order of properties.
+    keys = list(written)
+    assert keys[keys.index("persisting") : keys.index("persisting") + 3] == [
+        "persisting",
+        "moved",
+        "masked",
+    ]
+    assert list(written["moved"][0]) == [
+        "finding",
+        "faults",
+        "issues",
+        "before",
+        "after",
+        "earlier",
+    ]
+    assert list(written["moved"][0]["earlier"]) == ["finding", "faults"]
+    sarif = json.loads((tmp_path / "moved" / "changes.sarif").read_bytes())
+    results = sarif["runs"][0]["results"]
+    assert [(r["ruleId"], r["level"]) for r in results if r["ruleId"] == "moved"] == [
+        ("moved", "note")
+    ]
+    suite = ET.parse(tmp_path / "moved" / "changes.xml").getroot()
+    assert [
+        case.find("skipped").get("message")
+        for case in suite.findall("testcase")
+        if case.find("skipped") is not None
+    ] == ["moved"]
+    assert search_lines(change)[0].startswith(
+        "refund-gate broken to broken: passed; 0 new, 0 persisting, 1 moved, "
+    )
+    assert search_lines(change)[1:] == [
+        "  moved finding-1: response_loss on issue_refund #2 by agent "
+        "(from finding-1: response_loss on issue_refund #1 by agent): check-1"
+    ]
+
+
+def test_moved_findings_prefer_identity_and_claim_sources_once():
+    base = _search("broken")
+    original = next(c for c in base.candidates if c.verdict == "violation")
+    first = replace(original, faults=(replace(original.faults[0], invocation=1),))
+    second = replace(original, faults=(replace(original.faults[0], invocation=2),))
+    third = replace(original, faults=(replace(original.faults[0], invocation=3),))
+    before = _control_calls(
+        replace(base, candidates=(first, second)), ["issue_refund", "issue_refund"]
+    )
+    after = _control_calls(
+        replace(base, candidates=(first, third)),
+        ["issue_refund", "issue_refund", "issue_refund"],
+    )
+
+    change = compare_searches(before, after)
+
+    assert change["persisting"][0]["faults"][0]["invocation"] == 1
+    assert change["moved"][0]["earlier"]["finding"] == 2
+    assert change["moved"][0]["finding"] == 2
+    assert change["new"] == []
+
+    after_shift = _control_calls(
+        replace(base, candidates=(second, third)),
+        ["issue_refund", "issue_refund", "issue_refund"],
+    )
+    change = compare_searches(before, after_shift)
+    assert [c["faults"][0]["invocation"] for c in change["persisting"]] == [2]
+    assert [c["faults"][0]["invocation"] for c in change["new"]] == [3]
+    assert [c["faults"][0]["invocation"] for c in change["unresolved"]] == [1]
+    assert not change["moved"]
+
+    broader_before = replace(
+        base,
+        candidates=(replace(first, issues=("check-1", "check-2")),),
+    )
+    narrower_after = replace(
+        base,
+        candidates=(replace(second, issues=("check-1",)),),
+    )
+    broader_before = _control_calls(broader_before, ["issue_refund"])
+    narrower_after = _control_calls(narrower_after, ["issue_refund", "issue_refund"])
+    assert compare_searches(broader_before, narrower_after)["moved"]
+
+    narrower_before = _control_calls(
+        replace(base, candidates=(first,)), ["issue_refund"]
+    )
+    broader_after = replace(
+        base,
+        candidates=(replace(second, issues=("check-1", "check-2")),),
+    )
+    broader_after = _control_calls(broader_after, ["issue_refund", "issue_refund"])
+    assert compare_searches(narrower_before, broader_after)["new"]
+
+    assert (
+        compare_searches(replace(broader_before, boundary=None), narrower_after)[
+            "moved"
+        ]
+        == []
+    )
+    assert (
+        compare_searches(broader_before, replace(narrower_after, boundary=None))[
+            "moved"
+        ]
+        == []
+    )
+
+
+def test_exact_finding_precedes_a_move_and_unmatched_failure_is_new():
+    base = _search("broken")
+    original = next(c for c in base.candidates if c.verdict == "violation")
+    first = replace(original, faults=(replace(original.faults[0], invocation=1),))
+    second = replace(original, faults=(replace(original.faults[0], invocation=2),))
+    before = _control_calls(replace(base, candidates=(first,)), ["issue_refund"])
+
+    repaired_first = replace(first, verdict="passed", issues=())
+    after = _control_calls(
+        replace(base, candidates=(repaired_first, second)),
+        ["issue_refund", "issue_refund"],
+    )
+    moved = compare_searches(before, after)
+    assert moved["verdict"] == "passed"
+    assert moved["moved"][0]["earlier"]["finding"] == 1
+    assert moved["new"] == moved["fixed"] == moved["unresolved"] == []
+
+    both_fail = _control_calls(
+        replace(base, candidates=(first, second)),
+        ["issue_refund", "issue_refund"],
+    )
+    change = compare_searches(before, both_fail)
+    assert (len(change["persisting"]), len(change["new"]), len(change["moved"])) == (
+        1,
+        1,
+        0,
+    )
+    assert change["verdict"] == "violation"
+
+
+def test_moved_claims_choose_smallest_invocation_tuple_in_candidate_order():
+    base = _search("broken")
+    original = next(c for c in base.candidates if c.verdict == "violation")
+    earlier_faults = (
+        Fault("issue_refund", "response_loss", agent="agent", invocation=1),
+        Fault("notify", "fail", agent="agent", invocation=1),
+    )
+    earlier = replace(original, faults=earlier_faults)
+    later_two = replace(
+        original,
+        faults=(
+            replace(earlier_faults[0], invocation=2),
+            replace(earlier_faults[1], invocation=2),
+        ),
+    )
+    later_tuple = replace(
+        original,
+        faults=(
+            replace(earlier_faults[0], invocation=1),
+            replace(earlier_faults[1], invocation=3),
+        ),
+    )
+    before = _control_calls(
+        replace(base, candidates=(earlier,)),
+        ["issue_refund", "notify"],
+    )
+    after = _control_calls(
+        replace(base, candidates=(later_two, later_tuple)),
+        [
+            "issue_refund",
+            "notify",
+            "issue_refund",
+            "notify",
+            "issue_refund",
+            "notify",
+        ],
+    )
+
+    change = compare_searches(before, after)
+
+    assert [fault["invocation"] for fault in change["moved"][0]["faults"]] == [1, 3]
+    assert [fault["invocation"] for fault in change["new"][0]["faults"]] == [2, 2]
+
+
+def test_moved_output_follows_earlier_finding_order():
+    base = _search("broken")
+    original = next(c for c in base.candidates if c.verdict == "violation")
+    refund = Fault("issue_refund", "response_loss", agent="agent", invocation=1)
+    notify = Fault("notify", "fail", agent="agent", invocation=1)
+    before = _control_calls(
+        replace(
+            base,
+            candidates=(
+                replace(original, faults=(refund,)),
+                replace(original, faults=(notify,)),
+            ),
+        ),
+        ["issue_refund", "notify"],
+    )
+    after = _control_calls(
+        replace(
+            base,
+            candidates=(
+                replace(original, faults=(replace(notify, invocation=2),)),
+                replace(original, faults=(replace(refund, invocation=2),)),
+            ),
+        ),
+        ["issue_refund", "notify", "issue_refund", "notify"],
+    )
+
+    moved = compare_searches(before, after)["moved"]
+
+    assert [item["earlier"]["finding"] for item in moved] == [1, 2]
+    assert [item["finding"] for item in moved] == [2, 1]
+
+
+def test_a_later_finding_can_be_claimed_by_only_one_earlier_finding():
+    base = _search("broken")
+    original = next(c for c in base.candidates if c.verdict == "violation")
+    first = replace(
+        original,
+        faults=(Fault("issue_refund", "response_loss", agent="agent", invocation=1),),
+    )
+    second = replace(
+        original,
+        faults=(Fault("issue_refund", "response_loss", agent="agent", invocation=2),),
+    )
+    later = replace(
+        original,
+        faults=(Fault("issue_refund", "response_loss", agent="agent", invocation=3),),
+    )
+    before = _control_calls(
+        replace(base, candidates=(first, second)),
+        ["issue_refund", "issue_refund"],
+    )
+    after = _control_calls(
+        replace(base, candidates=(later,)),
+        ["issue_refund", "issue_refund", "issue_refund", "issue_refund"],
+    )
+
+    change = compare_searches(before, after)
+
+    assert len(change["moved"]) == 1
+    assert change["moved"][0]["earlier"]["finding"] == 1
+    assert [item["faults"][0]["invocation"] for item in change["unresolved"]] == [2]
+
+
+def test_shared_moved_finding_vectors():
+    vectors = json.loads(MOVED_FINDINGS.read_text(encoding="utf-8"))
+    sections = [vectors]
+    sections.extend(
+        section
+        for section in vectors.values()
+        if isinstance(section, dict)
+        and "searches" in section
+        and "comparisons" in section
+    )
+    for section in sections:
+        for vector in section["comparisons"]:
+            change = compare_searches(
+                _fixture_search(vector["before"], section),
+                _fixture_search(vector["after"], section),
+            )
+            assert change["verdict"] == vector["verdict"], vector["name"]
+            counts = dict(vector["counts"])
+            for category, expected in counts.items():
+                assert len(change[category]) == expected, vector["name"]
+            assert [finding["faults"] for finding in change["new"]] == [
+                finding["faults"] for finding in vector.get("new", [])
+            ]
+            assert [finding["faults"] for finding in change["persisting"]] == [
+                finding["faults"] for finding in vector.get("persisting", [])
+            ]
+            assert [finding["faults"] for finding in change["moved"]] == [
+                finding["faults"] for finding in vector.get("moved", [])
+            ]
+            # changes.schema.json declares exact faults only, so a moved late
+            # fault's calls must validate; lasting faults are not declared.
+            sides = (section["searches"][vector[side]] for side in ("before", "after"))
+            if all(
+                "invocation" in fault
+                for side in sides
+                for finding in side["findings"]
+                for fault in finding["faults"]
+            ):
+                Draft202012Validator(CHANGES_SCHEMA).validate(
+                    json.loads(json.dumps(change))
+                )
+
+
+def test_moved_findings_require_the_same_fault_identity_and_a_joint_call_lcs():
+    base = _search("broken")
+    original = next(c for c in base.candidates if c.verdict == "violation")
+    first_fault = replace(original.faults[0], invocation=1)
+    second_fault = replace(first_fault, invocation=2)
+    before = _control_calls(
+        replace(base, candidates=(replace(original, faults=(first_fault,)),)),
+        ["issue_refund"],
+    )
+
+    different_agent = replace(second_fault, agent="other")
+    after_agent_change = _control_calls(
+        replace(base, candidates=(replace(original, faults=(different_agent,)),)),
+        ["issue_refund", ("issue_refund", "other")],
+    )
+    assert compare_searches(before, after_agent_change)["moved"] == []
+
+    for old, new in (
+        (
+            Fault("issue_refund", "fail", agent="agent", invocation=1),
+            Fault("issue_refund", "timeout", agent="agent", invocation=2),
+        ),
+        (
+            Fault("issue_refund", "delay", agent="agent", invocation=1, ms=1),
+            Fault("issue_refund", "delay", agent="agent", invocation=2, ms=2),
+        ),
+        (
+            Fault("issue_refund", "replace", agent="agent", invocation=1, value="one"),
+            Fault("issue_refund", "replace", agent="agent", invocation=2, value="two"),
+        ),
+        (
+            Fault("issue_refund", "late", agent="agent", invocation=1, calls=3),
+            Fault("issue_refund", "late", agent="agent", invocation=2, calls=1),
+        ),
+    ):
+        previous = _control_calls(
+            replace(base, candidates=(replace(original, faults=(old,)),)),
+            ["issue_refund"],
+        )
+        current = _control_calls(
+            replace(base, candidates=(replace(original, faults=(new,)),)),
+            ["issue_refund", "issue_refund"],
+        )
+        result = compare_searches(previous, current)
+        assert not result["moved"]
+        assert len(result["new"]) == 1
+
+    extra = Fault("notify", "fail", agent="agent", invocation=1)
+    after_extra_fault = _control_calls(
+        replace(
+            base,
+            candidates=(replace(original, faults=(second_fault, extra)),),
+        ),
+        ["issue_refund", "issue_refund", "notify"],
+    )
+    assert compare_searches(before, after_extra_fault)["moved"] == []
+
+    other_fault = Fault("issue_refund", "fail", agent="agent", invocation=3)
+    moved_faults = (
+        replace(first_fault, invocation=2),
+        other_fault,
+    )
+    earlier_two_faults = replace(
+        original,
+        faults=(
+            Fault("issue_refund", "response_loss", agent="agent", invocation=1),
+            other_fault,
+        ),
+    )
+    later_two_faults = replace(original, faults=moved_faults)
+    two_before = _control_calls(
+        replace(base, candidates=(earlier_two_faults,)),
+        ["issue_refund", "issue_refund", "issue_refund"],
+    )
+    two_after = _control_calls(
+        replace(base, candidates=(later_two_faults,)),
+        [
+            "issue_refund",
+            "issue_refund",
+            "issue_refund",
+            "notify",
+        ],
+    )
+    joint = compare_searches(two_before, two_after)
+    assert joint["moved"] == []
+    assert joint["new"]
+
+    same_call_before = _control_calls(
+        replace(
+            base,
+            candidates=(
+                replace(
+                    original,
+                    faults=(
+                        Fault("issue_refund", "fail", agent="agent", invocation=1),
+                        Fault(
+                            "issue_refund",
+                            "response_loss",
+                            agent="agent",
+                            invocation=1,
+                        ),
+                    ),
+                ),
+            ),
+        ),
+        ["issue_refund"],
+    )
+    same_call_after = _control_calls(
+        replace(
+            base,
+            candidates=(
+                replace(
+                    original,
+                    faults=(
+                        Fault("issue_refund", "fail", agent="agent", invocation=2),
+                        Fault(
+                            "issue_refund",
+                            "response_loss",
+                            agent="agent",
+                            invocation=2,
+                        ),
+                    ),
+                ),
+            ),
+        ),
+        ["issue_refund", "issue_refund"],
+    )
+    assert compare_searches(same_call_before, same_call_after)["moved"]
+
+
 _LOOK = {"operation": "look", "kind": "fail", "agent": "agent", "invocation": 1}
 
 
+@cache
 def _told(looks, retries, shaken=None):
     """A search of an agent that looks ``looks`` times, then tells, and tells
     again up to ``retries`` times while telling fails, or ``shaken`` times once
@@ -598,7 +1127,16 @@ def _told(looks, retries, shaken=None):
         api_version=V3,
     )
     operations = {"look": "call", "tell": "call"}
-    return asyncio.run(explore(plan, scenario, target="probe", operations=operations))
+    return asyncio.run(
+        explore(
+            plan,
+            scenario,
+            target="probe",
+            operations=operations,
+            depth=2,
+            budget=19,
+        )
+    )
 
 
 def test_a_failure_that_lasts_is_masked_by_the_fail_it_contains():
@@ -620,6 +1158,13 @@ def test_a_failure_that_lasts_is_masked_by_the_fail_it_contains():
     moved = compare_searches(_told(1, 0), _told(0, 1))
     assert [n["faults"] for n in moved["new"]] == [lasting]
     assert moved["verdict"] == "violation"
+
+
+def test_comparison_of_exact_and_lasting_failures_does_not_crash():
+    change = compare_searches(_told(0, 1), _told(0, 2))
+    assert change["verdict"] == "passed"
+    assert len(change["masked"]) == 4
+    assert len(change["fixed"]) == 5
 
 
 def test_a_failure_that_lasts_after_a_fault_is_masked_by_the_fail_it_contains():

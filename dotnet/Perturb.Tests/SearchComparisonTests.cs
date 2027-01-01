@@ -36,6 +36,55 @@ public sealed class SearchComparisonTests
     private static Exploration Edited(Exploration search, Func<Candidate, Candidate> edit) =>
         search with { Candidates = [.. search.Candidates.Select(edit)] };
 
+    private static Exploration WithControl(Exploration search, IReadOnlyList<Candidate> candidates,
+        params (string Operation, string Agent)[] calls)
+    {
+        var row = search.Boundary!.Baseline[0] with
+        {
+            Events = calls.Select((call, i) => new TraceEvent(i + 1, "call", call.Operation, call.Agent, 0)).ToArray()
+        };
+        return search with
+        {
+            Candidates = candidates,
+            Varied = [],
+            Baseline = [row],
+            Boundary = search.Boundary with { Baseline = [row], Calls = [] }
+        };
+    }
+
+    private static Exploration SearchVector(Exploration template, JsonElement vector)
+    {
+        var calls = vector.GetProperty("control").EnumerateArray()
+            .Select(call => (call.GetProperty("operation").GetString()!, call.GetProperty("agent").GetString()!))
+            .ToArray();
+        var candidates = vector.GetProperty("findings").EnumerateArray().Select(finding =>
+        {
+            var faults = finding.GetProperty("faults").EnumerateArray().Select(fault => new Fault(
+                fault.GetProperty("operation").GetString()!, fault.GetProperty("kind").GetString()!,
+                fault.GetProperty("agent").GetString(),
+                Invocation: fault.TryGetProperty("invocation", out var invocation) ? invocation.GetInt32() : null,
+                Start: fault.TryGetProperty("start", out var start) ? start.GetInt32() : 1,
+                Limit: fault.TryGetProperty("limit", out var limit) ? limit.GetInt32() : 1,
+                Ms: fault.TryGetProperty("ms", out var ms) ? ms.GetInt32() : null,
+                Value: fault.TryGetProperty("value", out var value) ? value.GetString() : null)
+            {
+                Calls = fault.TryGetProperty("calls", out var calls) ? calls.GetInt32() : null
+            }).ToArray();
+            var issues = finding.GetProperty("issues").EnumerateArray().Select(issue => issue.GetString()!).ToArray();
+            return Finding(faults) with { Issues = issues };
+        }).ToArray();
+        return WithControl(template, candidates, calls);
+    }
+
+    private static Candidate Finding(params Fault[] faults) =>
+        new(faults, "violation", ["check-1"], [], new Treatments(0, 1, 0));
+
+    private static int MovedCount(SearchComparison comparison)
+    {
+        using var json = JsonDocument.Parse(comparison.ToJson());
+        return json.RootElement.GetProperty("moved").GetArrayLength();
+    }
+
     private static Exploration Verified(Exploration exploration, string directory)
     {
         Reports.WriteExploration(exploration, directory);
@@ -428,6 +477,336 @@ public sealed class SearchComparisonTests
         {
             Directory.Delete(directory, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task AShiftedFindingIsMovedAndIsReportedBeforeMaskedFindings()
+    {
+        var source = await Search("broken");
+        var old = source.Candidates.Single(c => c.Verdict == "violation");
+        var before = WithControl(source, [Finding(old.Faults.ToArray())], ("issue_refund", "agent"));
+        var shifted = old.Faults[0] with { Invocation = 2 };
+        var after = WithControl(source,
+            [Finding(new Fault("issue_refund", "timeout", "agent", Invocation: 2)) with
+                { Verdict = "passed", Issues = [] }, Finding(shifted),
+                Finding(old.Faults[0], new Fault("issue_refund", "timeout", "agent", Invocation: 1))],
+            ("issue_refund", "agent"), ("issue_refund", "agent"));
+
+        var comparison = SearchComparison.Compute(before, after);
+        Assert.Equal(0, comparison.ExitCode);
+        using var json = JsonDocument.Parse(comparison.ToJson());
+        string[] fields = json.RootElement.EnumerateObject().Select(property => property.Name).ToArray();
+        Assert.True(Array.IndexOf(fields, "moved") < Array.IndexOf(fields, "masked"));
+        var moved = Assert.Single(json.RootElement.GetProperty("moved").EnumerateArray());
+        Assert.Equal(1, moved.GetProperty("finding").GetInt32());
+        Assert.Equal("violation", moved.GetProperty("before").GetString());
+        Assert.Equal("violation", moved.GetProperty("after").GetString());
+        Assert.Equal(1, moved.GetProperty("earlier").GetProperty("finding").GetInt32());
+        Assert.DoesNotContain("from", moved.GetProperty("earlier").EnumerateObject().Select(p => p.Name));
+        Assert.Equal(old.Faults[0].Invocation, moved.GetProperty("earlier").GetProperty("faults")[0]
+            .GetProperty("invocation").GetInt32());
+        Assert.Equal("refund-gate broken to broken: passed; 0 new, 0 persisting, 1 moved, 1 masked, " +
+            "0 unsearched, 0 fixed, 0 unresolved, 0 lost", comparison.Lines()[0]);
+        Assert.Equal("  moved finding-1: response_loss on issue_refund #2 by agent " +
+            "(from finding-1: response_loss on issue_refund #1 by agent): check-1", comparison.Lines()[1]);
+        Assert.StartsWith("  masked finding-2:", comparison.Lines()[2], StringComparison.Ordinal);
+
+        string directory = Path.Combine(AppContext.BaseDirectory, $"moved-{Guid.NewGuid():N}");
+        try
+        {
+            Reports.WriteSearchComparison(before, after, directory, "after.json");
+            var suite = XDocument.Load(Path.Combine(directory, "changes.xml")).Root!;
+            var skipped = Assert.Single(suite.Descendants("skipped"), e => (string?)e.Attribute("message") == "moved");
+            Assert.Contains("from finding-1", skipped.Value, StringComparison.Ordinal);
+            using var sarif = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "changes.sarif")));
+            var result = Assert.Single(sarif.RootElement.GetProperty("runs")[0].GetProperty("results").EnumerateArray(),
+                e => e.GetProperty("ruleId").GetString() == "moved");
+            Assert.Equal("note", result.GetProperty("level").GetString());
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SharedMovedFindingVectorsDriveTheCSharpComparison()
+    {
+        var source = await Search("broken");
+        using var vectors = JsonDocument.Parse(Read("conformance", "moved-findings.json"));
+        var root = vectors.RootElement;
+        foreach (var group in new[] { root, root.GetProperty("multi_fault"), root.GetProperty("in_memory") })
+        {
+            var searches = group.GetProperty("searches");
+            foreach (var vector in group.GetProperty("comparisons").EnumerateArray())
+            {
+                string name = vector.GetProperty("name").GetString()!;
+                var before = SearchVector(source, searches.GetProperty(vector.GetProperty("before").GetString()!));
+                var after = SearchVector(source, searches.GetProperty(vector.GetProperty("after").GetString()!));
+                var comparison = SearchComparison.Compute(before, after);
+                Assert.True(vector.GetProperty("exit").GetInt32() == comparison.ExitCode, name);
+                Assert.True(vector.GetProperty("verdict").GetString() == comparison.Verdict, name);
+                var counts = vector.GetProperty("counts");
+                Assert.True(counts.GetProperty("new").GetInt32() == comparison.New.Count, name);
+                Assert.True(counts.GetProperty("persisting").GetInt32() == comparison.Persisting.Count, name);
+                Assert.True(counts.GetProperty("moved").GetInt32() == comparison.Moved.Count, name);
+                Assert.True(counts.GetProperty("unresolved").GetInt32() == comparison.Unresolved.Count, name);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ShiftedLateFaultsWithDifferentCallsAreNotMoved()
+    {
+        var source = await Search("broken");
+        var before = WithControl(source,
+            [Finding(new Fault("pay", "late", "agent", Invocation: 1) { Calls = 3 })],
+            [("pay", "agent")]);
+        var after = WithControl(source,
+            [Finding(new Fault("pay", "late", "agent", Invocation: 2) { Calls = 1 })],
+            [("pay", "agent"), ("pay", "agent")]);
+        var change = SearchComparison.Compute(before, after);
+        Assert.Empty(change.Moved);
+        Assert.Single(change.New);
+    }
+
+    [Fact]
+    public async Task AnExactFindingTakesPrecedenceOverAMovedMatch()
+    {
+        var source = await Search("broken");
+        var old = source.Candidates.Single(c => c.Verdict == "violation");
+        var original = Finding(old.Faults.ToArray());
+        var before = WithControl(source, [original], ("issue_refund", "agent"));
+        var after = WithControl(source,
+            [original, Finding(old.Faults[0] with { Invocation = 2 })],
+            ("issue_refund", "agent"), ("issue_refund", "agent"));
+
+        var comparison = SearchComparison.Compute(before, after);
+        Assert.Equal(1, comparison.ExitCode);
+        Assert.Equal(0, MovedCount(comparison));
+        Assert.Single(comparison.Persisting);
+        Assert.Single(comparison.New);
+        Assert.Equal("refund-gate broken to broken: violation; 1 new, 1 persisting, 0 moved, 0 masked, " +
+            "0 unsearched, 0 fixed, 0 unresolved, 0 lost", comparison.Lines()[0]);
+    }
+
+    [Fact]
+    public async Task MovedMatchingUsesOnlyCallEventsInTheFirstBoundaryControlTrial()
+    {
+        var source = await Search("broken");
+        var old = source.Candidates.Single(c => c.Verdict == "violation");
+        var before = WithControl(source, [Finding(old.Faults.ToArray())], ("issue_refund", "agent"));
+        var after = WithControl(source, [Finding(old.Faults[0] with { Invocation = 2 })],
+            ("issue_refund", "agent"), ("issue_refund", "agent"));
+
+        Result Trial(Exploration search, int number, params TraceEvent[] events) =>
+            search.Boundary!.Baseline[0] with { Trial = number, Events = events };
+        TraceEvent Mark(int seq) => new(seq, "mark", "issue_refund", "agent", 0);
+        TraceEvent Call(int seq) => new(seq, "call", "issue_refund", "agent", 0);
+        var beforeFirst = Trial(before, 1, Mark(1), Call(2));
+        var beforeSecond = Trial(before, 2, Call(1), Call(2), Call(3));
+        var afterFirst = Trial(after, 1, Mark(1), Call(2), Call(3));
+        var afterSecond = Trial(after, 2, Call(1), Call(2), Call(3), Call(4));
+        before = before with
+        {
+            Baseline = [beforeSecond],
+            Boundary = before.Boundary! with { Baseline = [beforeSecond, beforeFirst] }
+        };
+        after = after with
+        {
+            Baseline = [afterSecond],
+            Boundary = after.Boundary! with { Baseline = [afterSecond, afterFirst] }
+        };
+
+        Assert.Equal(1, MovedCount(SearchComparison.Compute(before, after)));
+    }
+
+    [Fact]
+    public async Task MovedMatchingRequiresBothControlBoundaries()
+    {
+        var source = await Search("broken");
+        var old = source.Candidates.Single(c => c.Verdict == "violation");
+        var before = WithControl(source, [Finding(old.Faults.ToArray())], ("issue_refund", "agent"));
+        var after = WithControl(source, [Finding(old.Faults[0] with { Invocation = 2 })],
+            ("issue_refund", "agent"), ("issue_refund", "agent"));
+
+        Assert.Equal(0, MovedCount(SearchComparison.Compute(before with { Boundary = null }, after)));
+        Assert.Equal(0, MovedCount(SearchComparison.Compute(before, after with { Boundary = null })));
+    }
+
+    [Fact]
+    public async Task APreviouslyPassedOrIncompleteExactSetDoesNotBlockAMovedFinding()
+    {
+        var source = await Search("broken");
+        var old = source.Candidates.Single(c => c.Verdict == "violation");
+        var shifted = Finding(old.Faults[0] with { Invocation = 2 });
+        foreach (string verdict in new[] { "passed", "incomplete" })
+        {
+            var priorNonFinding = Finding(old.Faults[0] with { Invocation = 2 }) with
+            {
+                Verdict = verdict,
+                Issues = []
+            };
+            var before = WithControl(source, [Finding(old.Faults.ToArray()), priorNonFinding],
+                ("issue_refund", "agent"), ("issue_refund", "agent"));
+            var after = WithControl(source, [shifted], ("issue_refund", "agent"), ("issue_refund", "agent"),
+                ("issue_refund", "agent"));
+            Assert.Equal(1, MovedCount(SearchComparison.Compute(before, after)));
+        }
+    }
+
+    [Fact]
+    public async Task ASeveralFaultMoveMustFitOneLongestCommonSubsequence()
+    {
+        var source = await Search("broken");
+        var beforeSet = Finding(
+            new Fault("issue_refund", "response_loss", "agent", Invocation: 1),
+            new Fault("issue_refund", "timeout", "agent", Invocation: 2));
+        var afterSet = Finding(
+            new Fault("issue_refund", "response_loss", "agent", Invocation: 2),
+            new Fault("issue_refund", "timeout", "agent", Invocation: 3));
+        var before = WithControl(source, [beforeSet], ("issue_refund", "agent"), ("issue_refund", "agent"));
+        var after = WithControl(source, [afterSet], ("issue_refund", "agent"), ("issue_refund", "agent"),
+            ("issue_refund", "agent"));
+        Assert.Equal(1, MovedCount(SearchComparison.Compute(before, after)));
+
+        var sameCallBefore = Finding(
+            new Fault("issue_refund", "response_loss", "agent", Invocation: 1),
+            new Fault("issue_refund", "timeout", "agent", Invocation: 1));
+        var sameCallAfter = Finding(
+            new Fault("issue_refund", "response_loss", "agent", Invocation: 2),
+            new Fault("issue_refund", "timeout", "agent", Invocation: 2));
+        before = WithControl(source, [sameCallBefore], ("issue_refund", "agent"));
+        after = WithControl(source, [sameCallAfter], ("issue_refund", "agent"), ("issue_refund", "agent"));
+        Assert.Equal(1, MovedCount(SearchComparison.Compute(before, after)));
+
+        var crossedBefore = Finding(
+            new Fault("issue_refund", "response_loss", "agent", Invocation: 2),
+            new Fault("notify", "response_loss", "agent", Invocation: 1));
+        var crossedAfter = Finding(
+            new Fault("issue_refund", "response_loss", "agent", Invocation: 2),
+            new Fault("notify", "response_loss", "agent", Invocation: 2));
+        before = WithControl(source, [crossedBefore], ("issue_refund", "agent"), ("notify", "agent"),
+            ("issue_refund", "agent"), ("notify", "agent"));
+        after = WithControl(source, [crossedAfter], ("issue_refund", "agent"), ("issue_refund", "agent"),
+            ("notify", "agent"), ("notify", "agent"));
+        var crossing = SearchComparison.Compute(before, after);
+        Assert.Equal(0, MovedCount(crossing));
+        Assert.Single(crossing.New);
+    }
+
+    [Fact]
+    public async Task AForcedPairCannotDropTheLengthOfTheWholeLongestSubsequence()
+    {
+        var source = await Search("broken");
+        var before = WithControl(source, [Finding(new Fault("a", "response_loss", "agent", Invocation: 1))],
+            ("a", "agent"), ("b", "agent"), ("c", "agent"));
+        var after = WithControl(source, [Finding(new Fault("a", "response_loss", "agent", Invocation: 2))],
+            ("a", "agent"), ("b", "agent"), ("c", "agent"), ("a", "agent"));
+
+        var comparison = SearchComparison.Compute(before, after);
+        Assert.Equal(0, MovedCount(comparison));
+        Assert.Single(comparison.New);
+    }
+
+    [Fact]
+    public async Task AShiftedFindingMustNotBreakANewCheckToBeMoved()
+    {
+        var source = await Search("broken");
+        var old = source.Candidates.Single(c => c.Verdict == "violation");
+        var before = WithControl(source, [Finding(old.Faults.ToArray())], ("issue_refund", "agent"));
+        var changed = Finding(old.Faults[0] with { Invocation = 2 }) with { Issues = ["check-1", "check-2"] };
+        var after = WithControl(source, [changed], ("issue_refund", "agent"), ("issue_refund", "agent"));
+
+        var comparison = SearchComparison.Compute(before, after);
+        Assert.Equal(0, MovedCount(comparison));
+        Assert.Single(comparison.New);
+        Assert.Equal(1, comparison.ExitCode);
+    }
+
+    [Fact]
+    public async Task AShiftedFindingCannotChangeAgentOrAddAnUnrelatedFault()
+    {
+        var source = await Search("broken");
+        var old = source.Candidates.Single(c => c.Verdict == "violation");
+        var before = WithControl(source, [Finding(old.Faults.ToArray())], ("issue_refund", "agent"));
+        var otherAgent = Finding(new Fault("issue_refund", "response_loss", "other", Invocation: 2));
+        var changedAgent = WithControl(source, [otherAgent], ("issue_refund", "other"), ("issue_refund", "other"));
+        Assert.Equal(0, MovedCount(SearchComparison.Compute(before, changedAgent)));
+
+        var extra = Finding(old.Faults[0] with { Invocation = 2 },
+            new Fault("notify", "timeout", "agent", Invocation: 1));
+        var unrelated = WithControl(source, [extra], ("issue_refund", "agent"), ("issue_refund", "agent"),
+            ("notify", "agent"));
+        var comparison = SearchComparison.Compute(before, unrelated);
+        Assert.Equal(0, MovedCount(comparison));
+        Assert.Single(comparison.New);
+    }
+
+    [Fact]
+    public async Task AFindingClaimsOnlyItsDeterministicallySmallestMovedCandidate()
+    {
+        var source = await Search("broken");
+        var old = source.Candidates.Single(c => c.Verdict == "violation");
+        var before = WithControl(source, [Finding(old.Faults[0] with { Invocation = 1 })],
+            ("issue_refund", "agent"));
+        var laterThree = Finding(old.Faults[0] with { Invocation = 3 });
+        var laterTwo = Finding(old.Faults[0] with { Invocation = 2 });
+        var after = WithControl(source, [laterThree, laterTwo], ("issue_refund", "agent"),
+            ("issue_refund", "agent"), ("issue_refund", "agent"));
+
+        var comparison = SearchComparison.Compute(before, after);
+        using var json = JsonDocument.Parse(comparison.ToJson());
+        var moved = Assert.Single(json.RootElement.GetProperty("moved").EnumerateArray());
+        Assert.Equal(2, moved.GetProperty("finding").GetInt32());
+        Assert.Equal(2, moved.GetProperty("faults")[0].GetProperty("invocation").GetInt32());
+        Assert.Single(comparison.New);
+        Assert.Equal(1, comparison.New[0].Finding);
+    }
+
+    [Fact]
+    public async Task TwoEarlierFindingsCannotClaimTheSameLaterFinding()
+    {
+        var source = await Search("broken");
+        var before = WithControl(source,
+            [
+                Finding(new Fault("issue_refund", "response_loss", "agent", Invocation: 1)),
+                Finding(new Fault("issue_refund", "response_loss", "agent", Invocation: 3))
+            ],
+            ("issue_refund", "agent"), ("issue_refund", "agent"), ("issue_refund", "agent"), ("notify", "agent"));
+        var after = WithControl(source,
+            [Finding(new Fault("issue_refund", "response_loss", "agent", Invocation: 2))],
+            ("issue_refund", "agent"), ("issue_refund", "agent"), ("notify", "agent"),
+            ("issue_refund", "agent"), ("issue_refund", "agent"));
+
+        var comparison = SearchComparison.Compute(before, after);
+        var moved = Assert.Single(comparison.Moved);
+        Assert.Equal(1, moved.Earlier!.Finding);
+        Assert.Equal([2], comparison.Unresolved.Select(change => change.Finding));
+    }
+
+    [Fact]
+    public async Task MovedCandidateTieUsesItsExistingFaultOrderForInvocationTuples()
+    {
+        var source = await Search("broken");
+        var before = WithControl(source,
+            [Finding(new Fault("notify", "timeout", "agent", Invocation: 1),
+                new Fault("issue_refund", "response_loss", "agent", Invocation: 1))],
+            ("issue_refund", "agent"), ("notify", "agent"));
+        var first = Finding(new Fault("notify", "timeout", "agent", Invocation: 1),
+            new Fault("issue_refund", "response_loss", "agent", Invocation: 2));
+        var second = Finding(new Fault("notify", "timeout", "agent", Invocation: 2),
+            new Fault("issue_refund", "response_loss", "agent", Invocation: 1));
+        var after = WithControl(source, [second, first], ("issue_refund", "agent"), ("issue_refund", "agent"),
+            ("notify", "agent"), ("notify", "agent"));
+
+        var comparison = SearchComparison.Compute(before, after);
+        using var json = JsonDocument.Parse(comparison.ToJson());
+        var moved = Assert.Single(json.RootElement.GetProperty("moved").EnumerateArray());
+        // Invocation tuples use each candidate's existing fault order, so [1, 2] wins despite appearing second.
+        Assert.Equal(2, moved.GetProperty("finding").GetInt32());
+        Assert.Equal([1, 2], moved.GetProperty("faults").EnumerateArray()
+            .Select(f => f.GetProperty("invocation").GetInt32()));
     }
 
     private sealed class Body(Func<Trial, Task<IReadOnlyDictionary<string, int>>> body) : IScenario

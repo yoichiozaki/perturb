@@ -1,18 +1,19 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Perturb search comparison (changes.json)",
-  "description": "What changed between two verified perturb.dev/v3alpha1 explorations of one executable definition (ADR 0039, #53). Findings are matched by their exact fault sets. A finding of the later search whose fault set violated a check in the earlier one is persisting when it breaks no check the earlier finding did not, and new otherwise; one whose set the earlier search did not run is masked when it contains earlier findings, unsearched when the earlier search could not cover it, and new otherwise. A finding of the earlier search is fixed when the later one ran its fault set and passed, and unresolved otherwise. A call the earlier search placed faults on after a fault set is lost when the later search made it in only some arms after the same set.",
+  "description": "What changed between two verified perturb.dev/v3alpha1 explorations of one executable definition (ADRs 0039 and 0059). Exact fault sets take precedence; otherwise, findings may move between corresponding calls in the control sequences without breaking another check. A finding of the later search whose fault set violated a check in the earlier one is persisting when it breaks no check the earlier finding did not, and new otherwise; one whose set the earlier search did not run is masked when it contains earlier findings, unsearched when the earlier search could not cover it, and new otherwise. A finding of the earlier search is fixed when the later one ran its fault set and passed, and unresolved otherwise. A call the earlier search placed faults on after a fault set is lost when the later search made it in only some arms after the same set.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["name", "target", "before", "after", "verdict", "new", "persisting", "masked", "unsearched", "fixed", "unresolved", "lost", "reasons", "registered", "manifest"],
+  "required": ["name", "target", "before", "after", "verdict", "new", "persisting", "moved", "masked", "unsearched", "fixed", "unresolved", "lost", "reasons", "registered", "manifest"],
   "properties": {
     "name": {"$ref": "#/$defs/label"},
     "target": {"$ref": "#/$defs/label"},
     "before": {"$ref": "#/$defs/side"},
     "after": {"$ref": "#/$defs/side"},
-    "verdict": {"$ref": "#/$defs/verdict", "description": "violation for a new finding or a later control that failed; incomplete when the reasons say the comparison cannot vouch for what it did not find; else passed. A persisting or masked finding does not fail the comparison."},
+    "verdict": {"$ref": "#/$defs/verdict", "description": "violation for a new finding or a later control that failed; incomplete when the reasons say the comparison cannot vouch for what it did not find; else passed. A persisting, moved or masked finding does not fail the comparison."},
     "new": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/change", "description": "A finding of the later search; finding numbers its finding-N.json there and after is violation. before is violation for a known fault set that now breaks another check, and passed, ineffective, incomplete or not run otherwise."}},
     "persisting": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/change", "description": "A finding of the later search that the earlier one also found, breaking no check it did not; before and after are violation."}},
+    "moved": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/moved"}},
     "masked": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/masked"}},
     "unsearched": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/change", "description": "A finding of the later search, numbered there, that the earlier search could not cover: before is not run or incomplete, and the set has more faults than the earlier depth or a kind the earlier search did not register, a budget or a stop ended the earlier search, or an incomplete earlier candidate is the set or a part of it."}},
     "fixed": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/change", "description": "A finding of the earlier search, numbered there, whose fault set the later search ran and passed."}},
@@ -73,8 +74,9 @@
         "kind": {"$ref": "#/$defs/label"},
         "agent": {"$ref": "#/$defs/label"},
         "invocation": {"type": "integer", "minimum": 1, "maximum": 256},
-        "ms": {"type": "integer", "minimum": 1, "maximum": 60000},
-        "value": {"$ref": "#/$defs/label"}
+        "ms": {"type": "integer", "minimum": 1, "maximum": 86400000},
+        "value": {"$ref": "#/$defs/label"},
+        "calls": {"type": "integer", "minimum": 1, "maximum": 256}
       }
     },
     "change": {
@@ -87,6 +89,26 @@
         "issues": {"type": "array", "items": {"type": "string"}},
         "before": {"$ref": "#/$defs/status"},
         "after": {"$ref": "#/$defs/status"}
+      }
+    },
+    "moved": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["finding", "faults", "issues", "before", "after", "earlier"],
+      "description": "A later finding whose fault set differs only in invocation numbers from an unclaimed earlier finding, with at least one invocation changed and all calls corresponding under one longest common subsequence of the first control trials. It breaks no additional check and does not fail the comparison.",
+      "properties": {
+        "finding": {"type": "integer", "minimum": 1, "maximum": 10000},
+        "faults": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/fault"}},
+        "issues": {"type": "array", "items": {"type": "string"}},
+        "before": {"const": "violation"},
+        "after": {"const": "violation"},
+        "earlier": {
+          "type": "object", "additionalProperties": false, "required": ["finding", "faults"],
+          "properties": {
+            "finding": {"type": "integer", "minimum": 1, "maximum": 10000},
+            "faults": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/fault"}}
+          }
+        }
       }
     },
     "masked": {

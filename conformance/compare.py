@@ -1,5 +1,6 @@
 """Run both distribution entry points. Invoke from the repository root after Release build."""
 
+import asyncio
 import json
 import re
 import shutil
@@ -12,7 +13,8 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
 from jsonschema import Draft202012Validator
-from perturb.reporting import read_record
+from perturb import Experiment, Injected, Receipt, explore
+from perturb.reporting import read_exploration, read_record, report_exploration
 from referencing import Registry, Resource
 
 OUT = Path("artifacts/parity")
@@ -1450,6 +1452,434 @@ def verify_record_bounds():
     )
 
 
+def moved_scenario(settings, operations):
+    """Build a local deterministic host from a moved-findings vector entry."""
+    host = settings["host"]
+    if host == "lcs-gap":
+
+        async def lcs_gap_scenario(session):
+            refunds = 0
+            refund_invocation = 0
+            notify_invocation = 0
+            lost_at = failed_at = None
+
+            for call in settings["calls"]:
+                operation = call["operation"]
+                if operation == "refund":
+                    refund_invocation += 1
+                    committed = call["committed"]
+                    refunded = refunds
+
+                    async def post(committed=committed):
+                        nonlocal refunds
+                        if committed:
+                            refunds += 1
+                        return Receipt(True, committed)
+
+                    try:
+                        await session.write(operation, post)
+                    except Injected:
+                        if refunds > refunded:
+                            lost_at = refund_invocation
+                else:
+                    notify_invocation += 1
+
+                    async def sent():
+                        return "sent"
+
+                    try:
+                        await session.call(operation, sent)
+                    except Injected as error:
+                        if error.kind == "fail":
+                            failed_at = notify_invocation
+            return {
+                "refunds": refunds,
+                "unsafe": int(
+                    lost_at == settings["unsafe_loss_invocation"]
+                    and failed_at == settings["unsafe_fail_invocation"]
+                ),
+            }
+
+        return lcs_gap_scenario
+
+    prefix_calls = settings["prefix_calls"]
+    business_calls = settings["business_calls"]
+    followup_calls = settings.get("followup_calls", 0)
+    followup_commit = settings.get("followup_commit", True)
+    notify_before_business = settings.get("notify_before_business", False)
+
+    async def scenario(session):
+        refunds = 0
+        retries = 0
+        notify_failed = False
+        inserted_was_lost = False
+
+        async def write_refund(committed=True):
+            async def post():
+                nonlocal refunds
+                if committed:
+                    refunds += 1
+                return Receipt(True, committed)
+
+            return await session.write("refund", post)
+
+        async def lookup():
+            return "eligible"
+
+        async def notify():
+            async def sent():
+                return "sent"
+
+            try:
+                await session.call("notify", sent)
+                return False
+            except Injected as error:
+                return error.kind == "fail"
+
+        if host == "inserted-broken":
+            refunded = refunds
+            try:
+                await write_refund()
+            except Injected:
+                if refunds > refunded:
+                    retries += 1
+                    inserted_was_lost = True
+                    try:
+                        await write_refund()
+                    except Injected:
+                        pass
+        elif host == "inserted-harmless":
+            for _ in range(prefix_calls):
+                try:
+                    await write_refund(committed=False)
+                except Injected:
+                    pass
+        elif host != "baseline":
+            raise ValueError(f"Unknown moved-finding host {host!r}")
+
+        try:
+            await session.read("lookup", lookup)
+        except Injected:
+            pass
+        if notify_before_business and "notify" in operations:
+            notify_failed = await notify()
+
+        if not inserted_was_lost:
+            for _ in range(business_calls):
+                refunded = refunds
+                try:
+                    await write_refund()
+                except Injected:
+                    if refunds > refunded:
+                        retries += 1
+                        try:
+                            await write_refund()
+                        except Injected:
+                            pass
+                        # A successful retry completes this business sequence.
+                        break
+
+        if "notify" in operations and not notify_before_business:
+            notify_failed = await notify()
+
+        if retries and notify_failed:
+            for _ in range(followup_calls):
+                try:
+                    await write_refund(committed=followup_commit)
+                except Injected:
+                    pass
+
+        result = {"refunds": refunds}
+        if "notify" in operations:
+            result["unsafe"] = int(retries > 0 and notify_failed)
+        else:
+            result["retries"] = retries
+        return result
+
+    return scenario
+
+
+def _vector_fault(fault):
+    return {
+        key: value
+        for key, value in (
+            ("operation", fault.operation),
+            ("kind", fault.kind),
+            ("agent", fault.agent),
+            ("invocation", fault.invocation),
+            ("ms", fault.ms),
+            ("value", fault.value),
+        )
+        if value is not None
+    }
+
+
+def _vector_faults(faults):
+    return sorted(json.dumps(fault, sort_keys=True) for fault in faults)
+
+
+def _assert_moved_vectors(actual, expected):
+    assert _vector_faults(actual["faults"]) == _vector_faults(expected["faults"])
+    assert actual["issues"] == expected["issues"]
+    if "finding" in expected:
+        assert actual["finding"] == expected["finding"]
+    earlier = expected.get("earlier")
+    earlier_finding = expected.get(
+        "earlier_finding", earlier.get("finding") if earlier else None
+    )
+    if earlier_finding is not None:
+        assert actual["earlier"]["finding"] == earlier_finding
+    if earlier is not None:
+        assert _vector_faults(actual["earlier"]["faults"]) == _vector_faults(
+            earlier["faults"]
+        )
+    elif "earlier_invocation" in expected:
+        assert (
+            actual["earlier"]["faults"][0]["invocation"]
+            == expected["earlier_invocation"]
+        )
+
+
+def _lcs_length(left, right):
+    lengths = [0] * (len(right) + 1)
+    for label in left:
+        previous = 0
+        for j, other in enumerate(right, 1):
+            old = lengths[j]
+            lengths[j] = (
+                previous + 1 if label == other else max(lengths[j], lengths[j - 1])
+            )
+            previous = old
+    return lengths[-1]
+
+
+def _anchors_in_one_lcs(left, right, anchors):
+    total = _lcs_length(left, right)
+    ordered = sorted(anchors)
+    if any(
+        left[i] != right[j] or p >= i or q >= j
+        for (p, q), (i, j) in zip(ordered, ordered[1:], strict=False)
+    ):
+        return False
+    previous_left = previous_right = -1
+    matched = 0
+    for i, j in ordered:
+        matched += (
+            _lcs_length(left[previous_left + 1 : i], right[previous_right + 1 : j]) + 1
+        )
+        previous_left, previous_right = i, j
+    matched += _lcs_length(left[previous_left + 1 :], right[previous_right + 1 :])
+    return matched == total
+
+
+def verify_moved_search_comparison(clis=THREE):
+    """Generate verified searches with local SDK hosts, then verify and compare
+    their evidence in each CLI. Readers never execute these hosts."""
+    vectors = json.loads(Path("conformance/moved-findings.json").read_bytes())
+    root = OUT / "compare-search" / "moved-findings"
+    shutil.rmtree(root, ignore_errors=True)
+    validate = Draft202012Validator(
+        json.loads(Path("spec/changes.schema.json").read_bytes())
+    ).validate
+
+    def searches(section, suite):
+        definition = section["definition"]
+        Draft202012Validator(PLAN).validate(definition)
+        plan = Experiment.parse(definition)
+        operations = section["operations"]
+        documents, paths = {}, {}
+        for name, settings in section["searches"].items():
+            found = asyncio.run(
+                explore(
+                    plan,
+                    moved_scenario(settings, operations),
+                    target=plan.target,
+                    operations=operations,
+                    variant=name,
+                    depth=2,
+                    budget=98,
+                )
+            )
+            output = root / suite / "searches" / name
+            report_exploration(found, output)
+            path = output / "explore.json"
+            document = json.loads(path.read_bytes())
+            explorer().validate(document)
+            verified = read_exploration(path)
+            expected_design = plan.definition()
+            expected_design["hypothesis"] = "redacted"
+            assert document["design"] == expected_design, (suite, name)
+            calls = [
+                {"operation": event.name, "agent": event.agent}
+                for event in verified.boundary.baseline[0].events
+                if event.kind == "call"
+            ]
+            assert calls == settings["control"], (suite, name, calls)
+            findings = [
+                {
+                    "faults": _vector_faults(
+                        [_vector_fault(fault) for fault in candidate.faults]
+                    ),
+                    "issues": list(candidate.issues),
+                }
+                for candidate in verified.candidates
+                if candidate.verdict == "violation"
+            ]
+            expected_findings = [
+                {
+                    "faults": _vector_faults(item["faults"]),
+                    "issues": item["issues"],
+                }
+                for item in settings["findings"]
+            ]
+            assert findings == expected_findings, (suite, name, findings)
+            expected_exit = {"passed": 0, "violation": 1, "incomplete": 3}[
+                document["verdict"]
+            ]
+            for _, cli in clis:
+                invoke(cli, "verify-search", path, expected=expected_exit)
+            documents[name] = document
+            paths[name] = path
+        assert (
+            len(
+                {
+                    json.dumps(doc["design"], sort_keys=True)
+                    for doc in documents.values()
+                }
+            )
+            == 1
+        ), suite
+        return documents, paths
+
+    def comparisons(section, suite, paths):
+        for case in section["comparisons"]:
+            before = paths[case["before"]]
+            after = paths[case["after"]]
+            outputs = []
+            for name, cli in clis:
+                output = root / suite / "outputs" / name / case["name"]
+                lines = invoke(
+                    cli,
+                    "compare-search",
+                    before,
+                    after,
+                    "--out",
+                    output,
+                    expected=case["exit"],
+                )
+                assert Path(lines[-1]) == output / "changes.json", lines
+                document = json.loads((output / "changes.json").read_bytes())
+                validate(document)
+                assert document["verdict"] == case["verdict"], document
+                counts = {
+                    category: len(document[category]) for category in case["counts"]
+                }
+                assert counts == case["counts"], (suite, case["name"], counts)
+                for category in ("new", "persisting", "moved"):
+                    actual_changes = document[category]
+                    expected_changes = case[category]
+                    assert len(actual_changes) == len(expected_changes), (
+                        suite,
+                        case["name"],
+                        category,
+                        actual_changes,
+                    )
+                    for actual, expected in zip(
+                        actual_changes, expected_changes, strict=True
+                    ):
+                        _assert_moved_vectors(actual, expected)
+                suite_xml = ET.parse(output / "changes.xml").getroot()
+                assert len(suite_xml.findall("testcase/failure")) == len(
+                    document["new"]
+                )
+                assert len(
+                    suite_xml.findall("testcase/skipped[@message='moved']")
+                ) == len(document["moved"])
+                outputs.append(
+                    (
+                        lines[:-1],
+                        {p.name: p.read_bytes() for p in output.glob("*.*")},
+                    )
+                )
+            assert all(output == outputs[0] for output in outputs[1:]), (
+                suite,
+                case["name"],
+                outputs,
+            )
+            if case.get("individual_anchors"):
+                left = section["searches"][case["before"]]["control"]
+                right = section["searches"][case["after"]]["control"]
+                left_labels = [(call["operation"], call["agent"]) for call in left]
+                right_labels = [(call["operation"], call["agent"]) for call in right]
+                anchors = []
+                for anchor in case["individual_anchors"]:
+                    i, j = anchor["before_position"] - 1, anchor["after_position"] - 1
+                    assert (
+                        left[i]["operation"],
+                        left[i]["agent"],
+                    ) == (anchor["operation"], "agent"), (suite, anchor)
+                    assert (
+                        right[j]["operation"],
+                        right[j]["agent"],
+                    ) == (anchor["operation"], "agent"), (suite, anchor)
+                    assert _anchors_in_one_lcs(left_labels, right_labels, [(i, j)])
+                    anchors.append((i, j))
+                assert not _anchors_in_one_lcs(left_labels, right_labels, anchors), (
+                    suite,
+                    case["name"],
+                    anchors,
+                )
+
+    single_docs, single_paths = searches(vectors, "single")
+    comparisons(vectors, "single", single_paths)
+    multi = vectors["multi_fault"]
+    multi_docs, multi_paths = searches(multi, "multi-fault")
+    comparisons(multi, "multi-fault", multi_paths)
+
+    for control in vectors["negative_controls"]:
+        case = next(
+            c for c in vectors["comparisons"] if c["name"] == control["comparison"]
+        )
+        earlier = [
+            candidate
+            for candidate in single_docs[case["before"]]["candidates"]
+            if candidate["verdict"] == "violation"
+        ]
+        later = [
+            candidate
+            for candidate in single_docs[case["after"]]["candidates"]
+            if candidate["verdict"] == "violation"
+        ]
+
+        def operation_key(candidate, match_fields=control["match_fields"]):
+            return tuple(
+                sorted(
+                    tuple(fault.get(field) for field in match_fields)
+                    for fault in candidate["faults"]
+                )
+            )
+
+        known = {operation_key(candidate) for candidate in earlier}
+        wrongly_new = [
+            candidate for candidate in later if operation_key(candidate) not in known
+        ]
+        wrong_exit = int(bool(wrongly_new))
+        assert len(wrongly_new) == control["expected_new"]
+        assert wrong_exit == control["expected_exit"] != case["exit"], (
+            "operation-only matching must pass the both-defects negative control",
+            wrong_exit,
+            case["exit"],
+        )
+
+    print(
+        "Moved findings: verified local-SDK searches in the CLIs; harmless "
+        "single-fault shift passes, exact identity yields persisting + new and "
+        "fails (operation-only negative control passes), extra checks block moving, "
+        "multi-fault anchors must share one LCS, and a source claims only its "
+        "smallest eligible finding"
+    )
+
+
 def verify_search_comparison():
     """The three CLIs compare two explorations alike, each reading explorations
     other CLIs wrote: the same lines, changes.json and changes.xml. A new finding
@@ -1651,6 +2081,7 @@ def verify_search_comparison():
         "placement that changed nothing is no reason, a missed candidate is; all "
         "three refuse other definitions, v1 explorations and an exploration's folder"
     )
+    verify_moved_search_comparison()
 
 
 def verify_facts():
@@ -3462,6 +3893,7 @@ def verify_sarif():
     )
     masked = (search(canary, "broken"), search(canary, "fixed"))
     lost = (search(rollout, "broken"), search(rollout, "fixed"))
+    moved = OUT / "compare-search" / "moved-findings" / "single" / "searches"
     record = OUT / "python" / "refund" / "broken" / "run.json"
     passed = OUT / "dotnet" / "refund" / "fixed" / "run.json"
     # The path each result is located at is the last argument.
@@ -3484,6 +3916,15 @@ def verify_sarif():
         ("explore-cut", ["explore", "--variant", "broken", "--budget", "2", gate], 3),
         ("regressed", ["compare-search", fixed, broken], 1),
         ("known", ["compare-search", broken, broken], 0),
+        (
+            "moved",
+            [
+                "compare-search",
+                moved / "baseline" / "explore.json",
+                moved / "harmless" / "explore.json",
+            ],
+            0,
+        ),
         ("cut", ["compare-search", broken, cut], 3),
         ("early", ["compare-search", early, broken], 3),
         ("masked", ["compare-search", *masked], 0),

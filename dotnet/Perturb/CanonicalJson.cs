@@ -39,8 +39,8 @@ internal static class CanonicalJson
     private static readonly (string Key, string Fields)[] Roots =
     [
         ("hypothesis", Definition),
-        ("persisting", "name target before after verdict new persisting masked unsearched fixed unresolved lost reasons " +
-            "registered manifest"),
+        ("persisting", "name target before after verdict new persisting moved masked unsearched fixed unresolved lost " +
+            "reasons registered manifest"),
         ("candidates", "name target variant depth budget control complete verdict candidates findings varied boundary design " +
             "registered"),
         ("planned", Statistics),
@@ -87,6 +87,8 @@ internal static class CanonicalJson
         ["fixed[]"] = Change,
         ["unresolved[]"] = Change,
         ["lost[]"] = "faults operation agent invocation trials",
+        ["moved[]"] = "finding faults issues before after earlier",
+        ["earlier"] = "finding faults",
         ["manifest[]"] = "entry before after",
         ["statistics"] = Statistics,
         ["paired"] = "pairs both before_only after_only neither difference newcombe95 mcnemar_p verdict"
