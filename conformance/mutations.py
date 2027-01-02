@@ -13,7 +13,9 @@ A mutation of a core counts only when a test fails on it (#94). Each one is
 then matched to the tests that failed, which the log names and
 artifacts/mutations/<runtime>-<K>of<N>.json lists; any other outcome fails the
 gate under its own name: survived, compile error, crash, missing tests (fewer
-tests ran than on the unchanged tree) or no tests.
+tests ran than on the unchanged tree) or no tests. Python and C# runs stop at
+their first failure first, and run again in full unless that decides the
+mutation.
 """
 
 import argparse
@@ -863,6 +865,28 @@ def _unselected(trx, selection):
     names = [f"{m.get('className')}.{m.get('name')}" for m in methods]
     terms = [t.removeprefix("FullyQualifiedName~") for t in selection.split("|")]
     return [t for t in terms if not any(t in name for name in names)]
+
+
+# A C# run that stops at its first failed test: xUnit's StopOnFail, through the
+# VSTest adapter's RunSettings. xUnit 2.9 then ends its test host with an
+# unhandled OperationCanceledException, after the failure is recorded.
+STOP_DOTNET = ["--", "xUnit.StopOnFail=true"]
+
+
+def _stopped(trx, code, ran):
+    """The tests that failed in a C# run stopped at its first failure, when that
+    decides a mutation: exit 1 and a failed test, each one a test that passed on
+    the unchanged tree (``ran``, their names). Any other end returns None, and
+    the run is repeated in full."""
+    if code != 1 or not trx.exists():
+        return None
+    failed = tuple(name for name, outcome, _ in _failures(trx) if outcome == "Failed")
+    return failed if failed and set(failed) <= ran else None
+
+
+def _names(trx):
+    """The names of the tests of a TRX file."""
+    return {r.get("testName") for r in ET.parse(trx).findall(".//{*}UnitTestResult")}
 
 
 def _failures(trx):
@@ -5370,7 +5394,7 @@ def _check_extensions(
             project = root / tests
             subprocess.run(["dotnet", "restore", project, "--locked-mode"], check=True)
 
-            def verify():
+            def verify(*options):
                 trx = root / "controls.trx"
                 trx.unlink(missing_ok=True)
                 process = subprocess.run(
@@ -5387,21 +5411,25 @@ def _check_extensions(
                         "trx;LogFileName=controls.trx",
                         "--results-directory",
                         root,
+                        *options,
                     ],
                     capture_output=True,
                     timeout=600,
                 )
-                assert trx.exists(), (process.stdout, process.stderr)
+                if not trx.exists():
+                    return process.returncode, None, process
                 results = ET.parse(trx).findall(".//{*}UnitTestResult")
-                return process.returncode, [r.get("outcome") for r in results]
+                return process.returncode, [r.get("outcome") for r in results], process
 
-            code, outcomes = verify()
+            code, outcomes, process = verify()
+            assert outcomes is not None, (process.stdout, process.stderr)
             assert code == 0 and outcomes and set(outcomes) == {"Passed"}, (
                 code,
                 _failures(root / "controls.trx"),
             )
             unselected = _unselected(root / "controls.trx", selected)
             assert not unselected, unselected
+            ran = _names(root / "controls.trx")
 
             def trial(case):
                 file, old, new = case
@@ -5409,9 +5437,12 @@ def _check_extensions(
                 content = path.read_text(encoding="utf-8")
                 assert content.count(old) == 1, old
                 path.write_text(content.replace(old, new), encoding="utf-8")
-                code, mutated = verify()
-                assert code == 1 and len(mutated) == len(outcomes), (old, code)
-                assert "Failed" in mutated, (old, code)
+                code, _, _ = verify(*STOP_DOTNET)
+                if _stopped(root / "controls.trx", code, ran) is None:
+                    code, mutated, process = verify()
+                    assert mutated is not None, (process.stdout, process.stderr)
+                    assert code == 1 and len(mutated) == len(outcomes), (old, code)
+                    assert "Failed" in mutated, (old, code)
                 path.write_text(content, encoding="utf-8")
                 return old
 
@@ -10140,7 +10171,7 @@ def check_dotnet():
             subprocess.run(["dotnet", "restore", tests, "--locked-mode"], check=True)
 
             # The first build compiles the whole tree, beside the other workers'.
-            def verify(timeout=120):
+            def verify(*options, timeout=120):
                 trx = root / "oracle.trx"
                 trx.unlink(missing_ok=True)
                 process = subprocess.run(
@@ -10157,6 +10188,7 @@ def check_dotnet():
                         "trx;LogFileName=oracle.trx",
                         "--results-directory",
                         root,
+                        *options,
                     ],
                     capture_output=True,
                     timeout=timeout,
@@ -10168,7 +10200,8 @@ def check_dotnet():
 
             # The unchanged tree states how many tests the filter selects, and
             # every term of the filter must select one; each mutant must then
-            # run as many.
+            # run as many, unless a run stopped at its first failed test
+            # decides it.
             process, baseline = verify(timeout=600)
             assert baseline is not None, (process.stdout, process.stderr)
             assert process.returncode == 0 and set(baseline) == {"Passed"}, (
@@ -10177,6 +10210,7 @@ def check_dotnet():
             )
             unselected = _unselected(root / "oracle.trx", ORACLE)
             assert not unselected, unselected
+            ran = _names(root / "oracle.trx")
 
             def trial(case):
                 file, old, new = case
@@ -10184,9 +10218,13 @@ def check_dotnet():
                 content = path.read_text(encoding="utf-8")
                 assert content.count(old) == 1, old
                 path.write_text(content.replace(old, new), encoding="utf-8")
-                process, outcomes = verify()
-                failed = ()
-                if outcomes is None:
+                process, outcomes = verify(*STOP_DOTNET)
+                failed = _stopped(root / "oracle.trx", process.returncode, ran)
+                if failed is None:
+                    process, outcomes = verify()
+                if failed is not None:
+                    kind = "caught"
+                elif outcomes is None:
                     compiled = b"error CS" not in process.stdout
                     kind = "crash" if compiled else "compile error"
                 elif not outcomes:

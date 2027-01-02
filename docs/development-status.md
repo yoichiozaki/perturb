@@ -2644,6 +2644,24 @@ Remaining for #41: the owner's decision on the Python import name; the environme
 
 Next test: the owner's first run with every input false, whose verify job must accept the release commit's qualification run and attest five packages.
 
+### C# controls stop at their first failed test
+
+Problem: the open risk above. In push run [53229780412](https://github.com/yoichiozaki/perturb/actions/runs/53229780412) the ten C# shards took 19 to 32 minutes each, 262 of Linux's 686 job minutes, and the account runs 20 jobs at once. Each of the 812 core controls rebuilt the core and ran all 2,828 tests that `ORACLE` selects, about 40 s with two workers on a four-core runner. On a workstation the build took 4.1 s and the tests 12.2 s. The tests' own durations add up to 47.6 s, so a runner's few cores, not waiting, bound them.
+
+Decision: a C# control first runs its filter with xUnit's `StopOnFail` (`-- xUnit.StopOnFail=true`), which the VSTest adapter has taken since 2.5.1; the repository uses 3.1.5. That run decides the control only with exit 1 and failed tests that each passed on the unchanged tree, by name. Any other end is run again in full and judged as before: survived, compile error, crash, missing tests or no tests. Python controls work the same way with `-x`. The same applies to `_check_extensions`: Microsoft.Extensions.AI, the HTTP adapter and the C# reference applications.
+- **Why not pick tests per control.** Running the tests that caught a control last time would cut more, but it needs a map kept up to date, in the repository or in a CI cache. Stopping needs nothing, and a stale map is impossible.
+- **What is given up.** A stopped run cannot count its tests, so a control that both fails a test and loses others is accepted when the failure comes first. A lost test alone still fails the gate, because it ends the stopped run without a failure, and the full run then counts.
+- **xUnit's exit.** After the stop, xUnit 2.9's test host throws an unhandled `OperationCanceledException` in `XunitTestAssemblyRunner.RunTestCollectionAsync`. The failure is already in the TRX file, and `dotnet test` exits with 1. If the host ever died before recording it, the stopped run would show no failure and the full run would decide.
+
+Measured on a workstation:
+- **One control.** The control that drops `Time` from timed events: 212 of 2,828 tests fail in 11.4 s of tests; stopped, 150 ran, one failed, in 2.3 s.
+- **All of them.** From the log of each shard of run 53229780412, the first test that the log names for each of 810 controls (two names did not match) ends at the quartiles 0.40, 1.26 and 3.24 s, on average 2.21 s, of a baseline that takes 9.02 s. 90 % end within 5.84 s.
+- **Through the gate's worker.** With `check_dotnet`'s worker: the timed-events control and a statistics control were caught in 5.4 and 8.2 s instead of about 16; a control with extra parentheses was refused as `survived` after the full run, in 26.2 s; one that does not compile was refused as `compile error`. Reference application B's first control was caught in 2.4 s; one with extra parentheses was refused.
+
+Expected: a C# shard in about half its time, or less. The shards are unchanged.
+
+Next test: the push run of this change, in which every C# shard passes and takes less time than in run 53229780412.
+
 ## TypeScript engine
 
 Slice 1 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine) adds a third native engine in `typescript/` ([ADR 0038](adr/0038-typescript-engine.md)): the model, the engine and the record reader for `v1alpha1`, `v1` and `v3alpha1` without facts, profiles, failure domains or timed events. Slice 2 adds its command line, and slice 3a its facts. It has no runtime dependency, and a feature of a later slice is refused, never ignored.
