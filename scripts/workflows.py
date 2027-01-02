@@ -10,7 +10,9 @@ shards themselves. The jobs that build the
 TypeScript engine must set up the pinned Node.js. CI must run exactly the Python
 minors that the package's classifiers name, from the floor of requires-python. Every
 action that a workflow or one of this repository's composite actions uses is pinned to
-a full commit.
+a full commit. The release workflow starts only by hand, verifies the run with
+scripts/release.py before anything is published, and publishes each registry from a
+job that waits in the owner's environment of its name and reads no secret.
 """
 
 import contextlib
@@ -24,6 +26,7 @@ import tomllib
 from pathlib import Path
 
 import cloud
+import release
 import scope
 import yaml
 from qualify import GROUPS, JOBS, MUTATIONS, SETUP, TYPESCRIPT, WHEEL, gates
@@ -328,6 +331,99 @@ def published(steps):
     return None
 
 
+# What marks a step list that publishes to each registry of release.yml.
+REGISTRIES = {
+    "pypi": "pypa/gh-action-pypi-publish@",
+    "nuget": "NuGet/login@",
+    "npm": "npm publish",
+}
+
+
+def released(document):
+    """Why release.yml could publish without the owner or without a verified run,
+    or None. It must start only by hand, read the repository only, by default, and
+    read no secret. Its verify job must run scripts/release.py and publish nothing.
+    Each registry is published from the job of its name alone, which runs only when
+    its input is set, needs verify, waits in the environment of its name and may
+    do nothing but request an OIDC token."""
+    triggers = document.get("on", document.get(True)) or {}
+    if set(triggers) != {"workflow_dispatch"}:
+        return f"it starts on {sorted(map(str, triggers))}, not by hand alone"
+    if document.get("permissions") != {"contents": "read"}:
+        return f"its default permissions are {document.get('permissions')}"
+    if "secrets." in json.dumps(document):
+        return "it reads a secret"
+    jobs = document.get("jobs") or {}
+    if set(jobs) != {"verify", *REGISTRIES}:
+        return f"its jobs are {sorted(jobs)}, not verify and {sorted(REGISTRIES)}"
+    for name, job in jobs.items():
+        steps = job.get("steps") or []
+        text = json.dumps(steps)
+        publishes = [r for r, marker in REGISTRIES.items() if marker in text]
+        if name == "verify":
+            if publishes:
+                return f"verify publishes to {publishes}"
+            if not any("scripts/release.py" in str(s.get("run", "")) for s in steps):
+                return "verify does not run scripts/release.py"
+            continue
+        environment = job.get("environment")
+        if isinstance(environment, dict):
+            environment = environment.get("name")
+        problems = {
+            "publishes to": (publishes, [name]),
+            "runs if": (job.get("if"), f"inputs.{name}"),
+            "needs": (job.get("needs"), "verify"),
+            "waits in": (environment, name),
+            "may": (job.get("permissions"), {"id-token": "write"}),
+        }
+        for what, (found, wanted) in problems.items():
+            if found != wanted:
+                return f"job {name} {what} {found}, not {wanted}"
+    return None
+
+
+def released_refused(document):
+    """Why released() misses a known fault, or None: release.yml passes, and a
+    push trigger, write access by default, a stored token, a publish from verify,
+    a job that does not wait for verify or for its environment, and a job that
+    publishes to another registry each fail."""
+    problem = released(document)
+    if problem:
+        return problem
+
+    def changed(edit):
+        copied = copy.deepcopy(document)
+        edit(copied)
+        return copied
+
+    def trigger(d):
+        d[True if True in d else "on"]["push"] = {"tags": ["v*"]}
+
+    faults = {
+        "a push trigger": trigger,
+        "write access by default": lambda d: d.update(
+            permissions={"contents": "write"}
+        ),
+        "a stored token": lambda d: d["jobs"]["npm"]["steps"][-1]["env"].update(
+            NODE_AUTH_TOKEN="${{ secrets.NPM_TOKEN }}"
+        ),
+        "a publish from verify": lambda d: d["jobs"]["verify"]["steps"].append(
+            {"run": "npm publish release/npm/*.tgz"}
+        ),
+        "a job that does not wait for verify": lambda d: d["jobs"]["nuget"].pop(
+            "needs"
+        ),
+        "a job without its environment": lambda d: d["jobs"]["pypi"].pop("environment"),
+        "a job that publishes to another registry": lambda d: d["jobs"]["pypi"][
+            "steps"
+        ].append({"run": "npm publish release/npm/*.tgz"}),
+    }
+    for name, edit in faults.items():
+        if released(changed(edit)) is None:
+            return f"released() accepts {name}"
+    return None
+
+
 def minors(project, jobs, hosted):
     """What is wrong with the Python minors that CI runs, or None. The
     python-versions jobs and the other jobs' setup-python together must run
@@ -447,6 +543,11 @@ def main() -> int:
             if problem:
                 print(f"{path.name}: {problem}", file=sys.stderr)
                 return 1
+        if path.name == "release.yml":
+            problem = released_refused(document)
+            if problem:
+                print(f"{path.name}: {problem}", file=sys.stderr)
+                return 1
         if path.name == "ci.yml":
             matrix = jobs["qualify"]["strategy"]["matrix"]
             steps = [step.get("run", "") for step in jobs["changes"]["steps"]]
@@ -499,6 +600,12 @@ def main() -> int:
     problem = cloud.cases()
     if problem:
         print(f"Release receipt: {problem}", file=sys.stderr)
+        return 1
+    # What the release workflow publishes: the packages of this commit's versions
+    # with the digests that the receipt's Linux checks job printed.
+    problem = release.cases()
+    if problem:
+        print(f"Release packages: {problem}", file=sys.stderr)
         return 1
     print(
         f"The {len(JOBS)} qualification jobs, {len(MUTATIONS)} of them on Linux "

@@ -1,0 +1,143 @@
+name: Release
+# Publishes the packages that a passing qualification run of this commit built on Linux (docs/releasing.md,
+# #41). Only the owner runs it, by hand on main at the release commit, and it publishes only to the registries
+# whose input is set. The verify job takes the run's Linux checks artifact only if scripts/release.py finds the
+# run to be this commit's release receipt and each package to have the digest that the run printed; it then
+# attests their provenance. Each registry's job waits in the GitHub environment of its name, whose required
+# reviewers the owner sets, and signs in with the job's OIDC token through the Trusted Publisher that the owner
+# registered for this file and that environment, so no token is stored. scripts/workflows.py requires all of
+# this. A run's artifacts last seven days; after that, run the run's Linux checks job again.
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: The qualification run (ci.yml) of this commit whose packages to publish
+        required: true
+        type: string
+      pypi:
+        description: Publish perturb-agents to PyPI
+        type: boolean
+        default: false
+      nuget:
+        description: Publish Perturb, Perturb.Cli and Perturb.Extensions.AI to nuget.org
+        type: boolean
+        default: false
+      npm:
+        description: Publish perturb-agents to npm
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    outputs:
+      npm-tag: ${{ steps.verify.outputs.npm-tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # scripts/cloud.py reads ci.yml's plan with PyYAML, installed by hash; no cache in a release.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check -q --require-hashes -r python/dev.lock
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: perturb-ubuntu-latest-checks
+          run-id: ${{ inputs.run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/built
+      - id: verify
+        run: python scripts/release.py "$RUN" "$RUNNER_TEMP/built/dist" "$RUNNER_TEMP/release"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.run }}
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release/*/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release/
+          retention-days: 7
+          if-no-files-found: error
+  pypi:
+    if: inputs.pypi
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/perturb-agents/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      # PEP 740 attestations are uploaded by default.
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: release/pypi/
+  nuget:
+    if: inputs.nuget
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: nuget
+      url: https://www.nuget.org/packages/Perturb/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      # The nuget.org profile name is a repository variable, not a secret; the key lasts about an hour.
+      - id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - run: dotnet nuget push "release/nuget/*.nupkg" --api-key "$KEY" --source https://api.nuget.org/v3/index.json
+        env:
+          KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+  npm:
+    if: inputs.npm
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/perturb-agents
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      # Trusted publishing needs npm 11.5.1 or later, which Node.js 24 brings; no cache in a release.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      # A prerelease goes to the dist-tag next, never latest.
+      - run: npm publish release/npm/*.tgz --tag "$TAG" --access public --provenance
+        env:
+          TAG: ${{ needs.verify.outputs.npm-tag }}

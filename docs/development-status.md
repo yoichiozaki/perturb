@@ -2623,6 +2623,27 @@ Push run [53223618748](https://github.com/yoichiozaki/perturb/actions/runs/53223
 
 Open risk: most of the 55 minutes is now the Linux mutation shards queued behind the account's 20 concurrent jobs, and the longest took 32.5 of its 45 minutes.
 
+### The release workflow (#41)
+
+Problem: #41 asks for a release workflow with OIDC Trusted Publishing and provenance attestations, which only the owner runs and which publishes the digests that CI printed. There was none, so a first release meant uploading files by hand and comparing digests by eye.
+
+Decision: [`release.yml`](../.github/workflows/release.yml) starts only by hand and publishes what a qualification run built, never a new build ([releasing](releasing.md#the-release-workflow)):
+- **verify** reads the run's Linux `checks` artifact. [`scripts/release.py`](../scripts/release.py) accepts it only if the run is the commit's release receipt, the one that `cloud.py --receipt` gives. The artifact must hold exactly the five packages of the commit's versions, each with the SHA-256 of the run's "Package checksums" step. `reproducible.py` prints the `.nupkg` digests earlier in the same log, and those lines do not count. The job then attests the packages' provenance.
+- **pypi**, **nuget** and **npm** run only if chosen and verify passed. Each waits in the environment of its name and signs in with Trusted Publishing, and no token is stored. A prerelease goes to npm's dist-tag `next`.
+- **The checks.** `scripts/workflows.py` refuses a `release.yml` that starts other than by hand, has write access by default, reads a secret, or publishes from verify. It also refuses a registry's job without verify, its input or its environment, or one that publishes to another registry.
+- **No rebuild.** The packages are the ones the run built. A rebuild on another day could use another .NET SDK patch and give other `.nupkg` bytes. `reproducible.py` already proved in the run that the commit packs to the same bytes.
+
+What was tested, offline on Windows:
+- **A real run.** The Linux `checks` artifact of push run [53229780412](https://github.com/yoichiozaki/perturb/actions/runs/53229780412) of `495b1b7` held the five packages with the digests that its log printed. In a worktree at `495b1b7`, `cloud.py --receipt --run 53229780412` gave the receipt: full, 49 of 49 jobs passed on three systems. `release.main` with that receipt wrote the packages into `pypi`, `nuget` and `npm` and `npm-tag=next`. With one digest changed, it refused the package.
+- **The controls.** `release.cases()` refuses a changed byte, a missing package, another version's package, an extra file and a digest printed before or after the step. Five mutants of `release.py` each failed it: the digest comparison, the step's bounds, the extra-file check, the missing-file check and the dist-tag. The bounds mutant first survived, because the control printed the outside digest only before the step; it now prints it after the step too. `released_refused()` has seven faults. Without the environment, secret or `needs` check, `released()` accepts the matching fault and the gate says so.
+- **The pins.** Each action is pinned to the commit of its latest release tag: `pypa/gh-action-pypi-publish` 1.14.3, `NuGet/login` 1.2.0 and `actions/attest-build-provenance` 4.2.2.
+
+Not run: the workflow itself. Even with every input false, it would write public attestations. Nothing was published or reserved.
+
+Remaining for #41: the owner's decision on the Python import name; the environments, Trusted Publishers and `NUGET_USER`; npm's first version by hand; and the first run of the workflow.
+
+Next test: the owner's first run with every input false, whose verify job must accept the release commit's qualification run and attest five packages.
+
 ## TypeScript engine
 
 Slice 1 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine) adds a third native engine in `typescript/` ([ADR 0038](adr/0038-typescript-engine.md)): the model, the engine and the record reader for `v1alpha1`, `v1` and `v3alpha1` without facts, profiles, failure domains or timed events. Slice 2 adds its command line, and slice 3a its facts. It has no runtime dependency, and a feature of a later slice is refused, never ignored.
