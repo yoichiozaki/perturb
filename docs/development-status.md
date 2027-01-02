@@ -2615,6 +2615,14 @@ Open risk: a system-specific bug that only a mutated core shows, not the tests, 
 
 Next test: a push run of this change in which 39 qualify jobs pass, the two macOS groups inside 90 minutes, and the run ends within about 70 minutes of the push.
 
+Push run [53223618748](https://github.com/yoichiozaki/perturb/actions/runs/53223618748) of `90e324b` passed all 49 jobs, and `qualified` passed 55.5 minutes after the push, against 247 before:
+- **Job minutes.** 645 on Linux, 84 on Windows and 59 on macOS, 788 in all against 2,265.
+- **Last job per system.** On Linux it ended after 54.7 minutes, on Windows after 39.1 and on macOS after 50.6, against 103, 92 and 247. The longest job took 32.5, 34.9 and 34.4 minutes.
+- **macOS.** The groups got runners after 6.0 and 16.3 minutes. `adapter-hosts-compare` took 25.0 minutes and `adapter-tests-checks` 34.4.
+- **The run before.** The run waited about three minutes for push run 53214085019 of `5cfc705`, which was cancelled. In that run, Windows `mutations-typescript-2` had failed its baseline when `engine.test.js` reached the 60 s limit for a test file, with the shard's scratch trees running side by side. Windows no longer runs the shards, and `checks` runs the same file there alone.
+
+Open risk: most of the 55 minutes is now the Linux mutation shards queued behind the account's 20 concurrent jobs, and the longest took 32.5 of its 45 minutes.
+
 ## TypeScript engine
 
 Slice 1 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine) adds a third native engine in `typescript/` ([ADR 0038](adr/0038-typescript-engine.md)): the model, the engine and the record reader for `v1alpha1`, `v1` and `v3alpha1` without facts, profiles, failure domains or timed events. Slice 2 adds its command line, and slice 3a its facts. It has no runtime dependency, and a feature of a later slice is refused, never ignored.
