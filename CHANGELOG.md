@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- CI runs the mutation controls on Linux only, and Windows and macOS run the other five jobs: `checks`, `compare`, `adapter-tests` and the two host shards, on macOS as the groups `adapter-hosts-compare` and `adapter-tests-checks`. A control asks whether a test catches a wrong rule, which does not depend on the system, and every system still runs the tests themselves. In push run 53184180925 the controls took 615 of Linux's 668 job minutes and 772 of Windows's 854, and the five macOS groups that held them ended 247 minutes after the push, against 103 on Linux. A macOS group now has 90 minutes instead of 240. `scripts/workflows.py` requires the controls' jobs to run nothing else, the matrix to run them on Linux only, and the groups to hold each other job once.
+
 ## 2.0.0-rc.1 — 2027-01-01
 
 ### Added

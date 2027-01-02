@@ -2597,6 +2597,22 @@ The other four macOS groups passed in 143, 149, 157 and 170 minutes, the last wi
 
 Open risk: a Windows TypeScript shard has 6 minutes left of its 45.
 
+### Mutation controls on Linux only
+
+Problem: in push run [53184180925](https://github.com/yoichiozaki/perturb/actions/runs/53184180925) of `9aa25f7`, the last job ended 247 minutes after the push on macOS, 92 on Windows and 103 on Linux.
+- **Where the work is.** The mutation controls took 615 of Linux's 668 job minutes, 772 of Windows's 854 and 621 of macOS's 743. The other five jobs took 53 minutes on Linux and 82 on Windows.
+- **Why macOS is last.** A hosted macOS runner has three cores and 7 GB against four and 16 GB, and the account runs at most five macOS jobs at once, shared with its other repositories. Four of the five groups waited 75 to 81 minutes for a runner, with GitHub's notice that macOS arm64 runners were short, and each group ran its jobs one after another for 143 to 170 minutes.
+
+Decision: only Linux runs the jobs of `qualify.py`'s `MUTATIONS`, the 26 mutation shards and `adapter-mutations`. Windows runs `checks`, `compare`, `adapter-tests` and the two host shards, and macOS runs the same jobs as two groups, `adapter-hosts-compare` (both shards, the gather, then `compare`) and `adapter-tests-checks`. A macOS group has 90 minutes. No control is dropped or weakened.
+- **Why the controls need one system.** A control asks whether a test catches a wrong rule. Whether it does depends on the test and the rule, not on the system, and every control was caught on Linux, Windows and macOS in the last run that passed on all three. Every system still runs the three SDKs' tests, the sweeps, `compare.py`, the adapter tests and the agent hosts.
+- **The checks.** `scripts/workflows.py` refuses a job of `MUTATIONS` that runs a gate other than a control or what prepares it (setup, the TypeScript install, the wheel), a matrix that runs such a job on another system or leaves one out, and groups that do not hold each other job once. With the filter removed from `scope.matrix`, it reports `windows-latest runs [... 'adapter-mutations', ...]`; with `compare` taken out of a group, it reports the group and `conformance/compare.py` as not run. The saved receipt that checks an old full run against today's plan names the new groups and a Windows shard that is no longer planned.
+
+Expected: by the job minutes above, a full run needs about 850 job minutes instead of 2,265, and its last job should end about an hour after the push instead of four hours, when macOS runners are free.
+
+Open risk: a system-specific bug that only a mutated core shows, not the tests, is no longer looked for on Windows or macOS. The tests themselves still run everywhere.
+
+Next test: a push run of this change in which 39 qualify jobs pass, the two macOS groups inside 90 minutes, and the run ends within about 70 minutes of the push.
+
 ## TypeScript engine
 
 Slice 1 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine) adds a third native engine in `typescript/` ([ADR 0038](adr/0038-typescript-engine.md)): the model, the engine and the record reader for `v1alpha1`, `v1` and `v3alpha1` without facts, profiles, failure domains or timed events. Slice 2 adds its command line, and slice 3a its facts. It has no runtime dependency, and a feature of a later slice is refused, never ignored.

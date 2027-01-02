@@ -24,8 +24,9 @@ jobs:
   # checks job, which holds every gate that reads documentation; anything else runs every job. A push's
   # change set runs from the last commit on main that passed every job, so the scope needs `actions: read`. Pull
   # requests run Windows and Linux. Pushes to main and manual runs add macOS, whose minutes cost the most,
-  # so every commit on main has a three-OS result; scripts/cloud.py starts manual runs without it. macOS runs
-  # every job as qualify.py's five groups, because an account runs at most five macOS jobs at once.
+  # so every commit on main has a three-OS result; scripts/cloud.py starts manual runs without it. Only Linux
+  # runs the mutation controls (qualify.py's MUTATIONS, nine tenths of the work); macOS runs the other jobs as
+  # qualify.py's two groups, because an account runs at most five macOS jobs at once.
   changes:
     if: vars.PERTURB_HOSTED_CI == 'true'
     runs-on: ubuntu-latest
@@ -59,17 +60,18 @@ jobs:
       # The jobs of scripts/qualify.py, which together run every gate: mutations-typescript-1 to -8,
       # mutations-dotnet-1 to -10, mutations-python-1 to -8, adapter-hosts-1 and -2, adapter-mutations,
       # compare, checks and adapter-tests;
-      # the hosts job below then checks the host shards' records together. On macOS the same jobs run as
+      # the hosts job below then checks the host shards' records together. The mutation controls run on Linux
+      # only: whether a test catches a wrong rule does not depend on the system, and checks, compare,
+      # adapter-tests and the host shards run the tests themselves everywhere. On macOS those other jobs run as
       # qualify.py's groups, whose first gathers the host shards itself. scripts/workflows.py requires
-      # scope.py's full matrix to hold every job on every system exactly once. Run as one job, the Windows
-      # gates took 68 minutes, two thirds of them in mutation testing. The longest jobs are created first.
+      # scope.py's full matrix to hold each job exactly once on every system that runs it. Run as one job, the
+      # Windows gates took 68 minutes, two thirds of them in mutation testing. The longest jobs are created first.
       matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
-    # A macOS job runs a group of qualify.py's jobs on runners GitHub reports as short of capacity: its
-    # groups took 20 to 36 minutes when they passed and were cancelled at 45, and later, with more mutation
-    # controls, two groups ran out of 90 and later four of 135; five groups then took 143 to 170 minutes (push run
-    # 53184180925), so macOS gets 240.
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 240 || 45 }}
+    # A macOS job runs a group of qualify.py's jobs on runners GitHub reports as short of capacity. While the
+    # groups held the mutation controls they took 143 to 170 minutes (push run 53184180925); without them they
+    # hold about 30 and 27 minutes of Linux work, so macOS gets 90.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 90 || 45 }}
     env:
       # Lines reach the log when they are printed, so its timestamps show where a job spends its time.
       # qualify.py sets each job's scratch trees for the mutation gates (PERTURB_JOBS).

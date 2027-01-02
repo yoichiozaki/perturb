@@ -8,7 +8,8 @@ jobs and their systems), hosts (the systems of the hosts job) and full.
 A change set that touches only documentation runs the checks job alone, because it
 holds every gate that reads documentation: the live tables of the README and
 docs/integrations.md and the README's own-agent example. Any other change, a manual
-run, and a change set this script cannot read in full run every job. A pull
+run, and a change set this script cannot read in full run every job: the mutation
+controls on Linux, the others on every system. A pull
 request's change set runs from its base (BASE). A push's runs from the newest
 commit on main whose push run passed every job, not from the previous push: GitHub
 replaces a waiting run on main with a newer one, and a commit whose run failed or
@@ -20,13 +21,18 @@ import os
 import subprocess
 import sys
 
-from qualify import GROUPS, JOBS
+from qualify import GROUPS, JOBS, MUTATIONS
 
 SYSTEMS = ["windows-latest", "ubuntu-latest"]
 MACOS = "macos-latest"
-# Systems that run every job as qualify.py's GROUPS, which gather the host shards'
-# records themselves; the other systems run each job alone and a hosts job.
+# Systems that run every job outside qualify.py's MUTATIONS as its GROUPS, which
+# gather the host shards' records themselves; the other systems run each job alone
+# and a hosts job.
 GROUPED = (MACOS,)
+# The one system that runs the jobs of qualify.py's MUTATIONS: whether a test catches
+# a wrong rule does not depend on the system, and their shards are nine tenths of a
+# run's work.
+MUTATING = "ubuntu-latest"
 # The compare API lists at most this many files; a longer list may be cut short.
 LISTED = 300
 # Push runs on main searched for the last one that passed every job.
@@ -62,13 +68,17 @@ def jobs(paths):
 
 def matrix(selected, systems):
     """The qualify jobs of a run, as a matrix of (os, job) entries: every job of
-    ``selected`` on every system, longest first, except that a grouped system runs
-    every job as the groups. The groups come first: macOS runners are the scarcest."""
+    ``selected`` on every system, longest first, except that only MUTATING runs the
+    jobs of MUTATIONS and a grouped system runs the others as the groups. The groups
+    come first: macOS runners are the scarcest."""
     full = selected == list(JOBS)
     grouped = [s for s in systems if full and s in GROUPED]
     include = [{"os": s, "job": g} for g in GROUPS for s in grouped]
     include += [
-        {"os": s, "job": j} for j in selected for s in systems if s not in grouped
+        {"os": s, "job": j}
+        for j in selected
+        for s in systems
+        if s not in grouped and (s == MUTATING or j not in MUTATIONS)
     ]
     return {"include": include}
 

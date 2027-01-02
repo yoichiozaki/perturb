@@ -2,10 +2,11 @@
 
 A duplicate key silently replaces the earlier value, as when two jobs merge into one.
 The hosted CI matrix must run the jobs that scripts/scope.py chooses, every job of
-scripts/qualify.py on every system unless a change is documentation only, and those
-jobs, with the job that checks the agent host shards' records together, must run
-every gate of a full qualification. So must qualify.py's groups, which run every
-job on macOS and gather the host shards themselves. The jobs that build the
+scripts/qualify.py unless a change is documentation only, and those jobs, with the
+job that checks the agent host shards' records together, must run every gate of a
+full qualification. Only Linux runs the mutation controls, and their jobs hold
+nothing else. qualify.py's groups run every other job on macOS and gather the host
+shards themselves. The jobs that build the
 TypeScript engine must set up the pinned Node.js. CI must run exactly the Python
 minors that the package's classifiers name, from the floor of requires-python. Every
 action that a workflow or one of this repository's composite actions uses is pinned to
@@ -25,7 +26,7 @@ from pathlib import Path
 import cloud
 import scope
 import yaml
-from qualify import GROUPS, JOBS, TYPESCRIPT, gates
+from qualify import GROUPS, JOBS, MUTATIONS, SETUP, TYPESCRIPT, WHEEL, gates
 
 ROOT = Path(__file__).resolve().parents[1]
 MATRIX = "${{ fromJSON(needs.changes.outputs.matrix) }}"
@@ -90,8 +91,9 @@ def uncovered(grouped=False):
     """The gates of a full run that the jobs do not run, whole or in all parts:
     all three parts of adapters.py, the hosts in shards 1/N to N/N that the
     gathering job then checks together, and mutations.py's Python, C# and
-    TypeScript shards 1/N to N/N. ``grouped`` checks the groups, which must gather the
-    shards themselves, instead of the jobs and the gathering job."""
+    TypeScript shards 1/N to N/N. ``grouped`` checks the groups instead, which must
+    run every gate of the jobs outside MUTATIONS and gather the host shards
+    themselves."""
 
     def key(gate):
         return (gate,) if isinstance(gate, str) else tuple(map(str, gate))
@@ -102,9 +104,13 @@ def uncovered(grouped=False):
             f"{k}/{count}" for k in range(1, count + 1)
         )
 
-    ran = {key(g) for job in (GROUPS if grouped else JOBS) for g in gates(job)}
-    if not grouped:
-        ran |= {key(g) for g in gates(gather=True)}
+    if grouped:
+        ran = {key(g) for group in GROUPS for g in gates(group)}
+        wanted = {key(g) for job in JOBS if job not in MUTATIONS for g in gates(job)}
+        wanted |= {key(g) for g in gates(gather=True)}
+        return sorted(" ".join(gate) for gate in wanted - ran)
+    ran = {key(g) for job in JOBS for g in gates(job)}
+    ran |= {key(g) for g in gates(gather=True)}
     missing = []
     for gate in map(key, gates()):
         if gate in ran:
@@ -130,10 +136,25 @@ def uncovered(grouped=False):
     return missing
 
 
+def controls(gate):
+    """Whether ``gate`` runs a part of the mutation controls."""
+    text = gate if isinstance(gate, str) else " ".join(map(str, gate))
+    return "conformance/mutations.py --part " in text or (
+        "conformance/adapters.py --part mutations" in text
+    )
+
+
+def prepares(gate):
+    """Whether ``gate`` only prepares the mutation controls: the setup, the
+    TypeScript install and the wheel that the adapters' controls install."""
+    return gate in SETUP or gate in (TYPESCRIPT[0], "clean-dist", WHEEL)
+
+
 def scoped():
     """What is wrong with the scope of a run: a gate that reads documentation
-    outside checks, a path classified the wrong way, groups that do not hold each
-    job once, or a matrix that does not run each selected job once per system."""
+    outside checks, a path classified the wrong way, a job of MUTATIONS that runs
+    another gate, groups that do not hold each other job once, or a matrix that does
+    not run each selected job once per system, the jobs of MUTATIONS on Linux only."""
     problems = []
     checks = {" ".join(map(str, g)) for g in gates("checks") if not isinstance(g, str)}
     for reader in scope.READERS:
@@ -156,10 +177,18 @@ def scoped():
     full = list(JOBS)
     if scope.jobs(["README.md", "python/README.md"]) != full or scope.jobs([]) != full:
         problems.append("a code or unread change does not run every job")
-    # Each job once in the groups, which a full run's matrix uses on grouped systems.
+    # The controls run on one system only, so their jobs may run nothing else.
+    for job in MUTATIONS:
+        other = [g for g in gates(job) if not (controls(g) or prepares(g))]
+        if other or not any(map(controls, gates(job))):
+            problems.append(f"{job} runs {other} beside the mutation controls")
+    if scope.MUTATING not in scope.SYSTEMS:
+        problems.append(f"{scope.MUTATING}, which runs the controls, is not a system")
+    # Each other job once in the groups, which a full run's matrix uses on grouped
+    # systems.
     held = sorted(m for members in GROUPS.values() for m in members)
-    if held != sorted(JOBS) or set(GROUPS) & set(JOBS):
-        problems.append(f"the groups {GROUPS} do not hold each job once")
+    if held != sorted(j for j in JOBS if j not in MUTATIONS) or set(GROUPS) & set(JOBS):
+        problems.append(f"the groups {GROUPS} do not hold each other job once")
     for name, members in GROUPS.items():
         if "checks" in members and (members[-1], name[-6:]) != ("checks", "checks"):
             problems.append(f"{name} does not end with checks, whose packages it keeps")
@@ -169,8 +198,11 @@ def scoped():
         for system in systems:
             names = [e["job"] for e in include if e["os"] == system]
             ran = sorted(m for n in names for m in GROUPS.get(n, (n,)))
-            if ran != sorted(selected):
-                problems.append(f"{system} runs {ran}, not {selected}")
+            wanted = sorted(
+                j for j in selected if system == scope.MUTATING or j not in MUTATIONS
+            )
+            if ran != wanted:
+                problems.append(f"{system} runs {ran}, not {wanted}")
     return problems
 
 
@@ -469,7 +501,8 @@ def main() -> int:
         print(f"Release receipt: {problem}", file=sys.stderr)
         return 1
     print(
-        f"The {len(JOBS)} qualification jobs, and their {len(GROUPS)} groups, "
+        f"The {len(JOBS)} qualification jobs, {len(MUTATIONS)} of them on Linux "
+        f"only, and the {len(GROUPS)} groups of the others, "
         "run every gate, and CI runs every Python minor the package names"
     )
     return 0

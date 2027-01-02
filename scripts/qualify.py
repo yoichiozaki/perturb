@@ -11,7 +11,8 @@ Without --job every gate runs, one after another: most of an hour on a workstati
 with every core busy. CI runs the gates as the jobs in JOBS, side by side on
 separate runners: each job runs the setup gates and then its own, and together they
 run every gate. The agent hosts are split over jobs, and --gather then checks what
-their records show together. On macOS CI runs the same jobs as the four GROUPS. On
+their records show together. CI runs the mutation jobs (MUTATIONS) on Linux only
+and, on macOS, the other jobs as the two GROUPS. On
 a workstation run --quick, a minute or two of
 lint, types and unit tests, and let scripts/cloud.py run every job on the hosted
 CI. PERTURB_JOBS sets how many scratch trees the mutation gates run at once:
@@ -124,49 +125,33 @@ JOBS = {
         for k in range(1, HOST_SHARDS + 1)
     },
 }
-# On macOS, CI runs the jobs as these five groups, each on one runner, one job after
-# another. An account runs at most five macOS jobs at once, shared with its other
-# repositories, and GitHub cancels a job that no macOS runner took within 15 to 35
-# minutes: of eleven macOS jobs of 4 to 9.5 minutes each, most waited and some never
-# ran. A group has 240 minutes. In push run 53042335360 four groups took 91 to 102
-# minutes; in push run 53146645270 all four ran out of 135, after C# shards of 40 to
-# 48 minutes each of six, TypeScript shards of 48 each of four, Python shards of 37 to
-# 39 each of four, compare 14 and the host shards 13 together, about 700 minutes in
-# all. By those times, with ten C# shards of about 29 minutes, eight TypeScript shards
-# of 26 and eight Python shards of 21, each group takes about 150 minutes; in push run
-# 53184180925 they took 143 to 170, and the group with checks reached adapter-tests
-# after 121. The group
-# with every host shard gathers their records itself, so macOS needs no hosts job. A
-# group runs each setup gate once and its jobs in the order given, except that checks
-# comes last and its group's name ends with it: the group uploads the packages that
-# checks built, and ci.yml prints their checksums. scripts/workflows.py requires both,
-# and the groups to hold every job once.
+# The jobs of the mutation controls, which CI runs on Linux only (scripts/scope.py).
+# A control asks whether a test catches a wrong rule, and the answer does not depend
+# on the system; every system still runs the tests themselves in checks, compare,
+# adapter-tests and the host shards. In push run 53184180925 the controls took 615 of
+# Linux's 668 job minutes and 772 of Windows's 854, and on macOS they filled all five
+# groups, of 122 to 170 minutes each, so the run's last job ended 247 minutes after
+# the push while Linux's ended after 103.
+MUTATIONS = tuple(
+    job for job in JOBS if job.startswith("mutations-") or job == "adapter-mutations"
+)
+# On macOS, CI runs the other jobs as these two groups, each on one runner, one job
+# after another. An account runs at most five macOS jobs at once, shared with its
+# other repositories, and GitHub cancels a job that no macOS runner took within 15 to
+# 35 minutes: of eleven macOS jobs of 4 to 9.5 minutes each, most waited and some
+# never ran. On Linux in push run 53184180925 the host shards took 14 minutes,
+# compare 11, adapter-tests 7 and checks 20. The group with every host shard gathers
+# their records itself, so macOS needs no hosts job. A group runs each setup gate
+# once and its jobs in the order given, except that checks comes last and its
+# group's name ends with it: the group uploads the packages that checks built, and
+# ci.yml prints their checksums. scripts/workflows.py requires both, and the groups
+# to hold every job outside MUTATIONS once.
 GROUPS = {
-    "adapter-hosts-tests-dotnet-9-10-python-7-8-checks": (
+    "adapter-hosts-compare": (
         *(f"adapter-hosts-{k}" for k in range(1, HOST_SHARDS + 1)),
-        "mutations-dotnet-9",
-        "mutations-dotnet-10",
-        "mutations-python-7",
-        "mutations-python-8",
-        "adapter-tests",
-        "checks",
-    ),
-    **{
-        f"mutations-dotnet-{k}-{k + 1}-typescript-{k}-{k + 1}-python-{k}-{k + 1}": tuple(
-            f"mutations-{part}-{n}"
-            for part in ("dotnet", "typescript", "python")
-            for n in (k, k + 1)
-        )
-        for k in (1, 3, 5)
-    },
-    "adapter-mutations-dotnet-7-8-typescript-7-8-compare": (
         "compare",
-        "mutations-dotnet-7",
-        "mutations-dotnet-8",
-        "mutations-typescript-7",
-        "mutations-typescript-8",
-        "adapter-mutations",
     ),
+    "adapter-tests-checks": ("adapter-tests", "checks"),
 }
 # Scratch trees a job's mutation gates run side by side, unless PERTURB_JOBS is set:
 # a pytest run uses one core, a dotnet test several. In adapter-mutations the C#
