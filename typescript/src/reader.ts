@@ -838,7 +838,8 @@ function verdict(row: Trial, plan: Experiment, legacy: boolean, control: readonl
 
 function count(data: Uint8Array, byte: number): number {
   let n = 0;
-  for (const b of data) if (b === byte) n += 1;
+  // An index, not for...of: the iterator takes several times as long over a record of 100 MiB.
+  for (let i = 0; i < data.length; i += 1) if (data[i] === byte) n += 1;
   return n;
 }
 

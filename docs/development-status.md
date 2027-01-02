@@ -2597,6 +2597,8 @@ The other four macOS groups passed in 143, 149, 157 and 170 minutes, the last wi
 
 Open risk: a Windows TypeScript shard has 6 minutes left of its 45.
 
+Push run [53199657848](https://github.com/yoichiozaki/perturb/actions/runs/53199657848) of `a7add96` could not pass: its macOS group `adapter-mutations-dotnet-7-8-typescript-7-8-compare` found no runner ("The job was not acquired by Runner of type hosted even after multiple attempts"), so it was cancelled for the run of `5cfc705`. In push run [53214085019](https://github.com/yoichiozaki/perturb/actions/runs/53214085019) of `5cfc705`, the Windows baseline of `mutations-typescript-2` failed again at the 60 s limit for a test file, this time in `engine.test.js`: 3,742 tests passed and one was cancelled. Its test `a reader takes a record up to its version's limit` reads records of 96 and 128 MiB. It took 5.0 s on a workstation, most of it in `withinStructure`, which counts braces, brackets and commas before decoding: 0.9 to 1.6 s for each read of 96 MiB, because `count` went through the bytes with `for...of`. An index gives the same counts in about a quarter of the time, so the test now takes 1.9 s. `envelope.ts` counts the same way for `v2` files and now uses an index too. The mutation controls of those counts change the comparisons, which are unchanged.
+
 ### Mutation controls on Linux only
 
 Problem: in push run [53184180925](https://github.com/yoichiozaki/perturb/actions/runs/53184180925) of `9aa25f7`, the last job ended 247 minutes after the push on macOS, 92 on Windows and 103 on Linux.
