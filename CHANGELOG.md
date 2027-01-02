@@ -5,6 +5,7 @@
 ### Changed
 
 - CI runs the mutation controls on Linux only, and Windows and macOS run the other five jobs: `checks`, `compare`, `adapter-tests` and the two host shards, on macOS as the groups `adapter-hosts-compare` and `adapter-tests-checks`. A control asks whether a test catches a wrong rule, which does not depend on the system, and every system still runs the tests themselves. In push run 53184180925 the controls took 615 of Linux's 668 job minutes and 772 of Windows's 854, and the five macOS groups that held them ended 247 minutes after the push, against 103 on Linux. A macOS group now has 90 minutes instead of 240. `scripts/workflows.py` requires the controls' jobs to run nothing else, the matrix to run them on Linux only, and the groups to hold each other job once.
+- The TypeScript readers count a file's braces, brackets and commas before they decode it about four times as fast. On a record of 96 MiB that count took 0.9 to 1.6 s, and the test that reads records at their limits took 5 s, which let a loaded Windows runner stop `engine.test.js` at its 60 s limit. The counts are the same.
 
 ## 2.0.0-rc.1 — 2027-01-01
 
@@ -77,7 +78,6 @@
 - The freeze left four invalid definitions of [`late.json`](conformance/late.json) and [`redeliver.json`](conformance/redeliver.json) refused for the wrong reason. To make them `v1` and `v1alpha1`, they set `sampling` to null, and their suites kept the null. So every parser refused the null before it reached the rule that a `late` or `redeliver` fault needs `perturb.dev/v3`. In the three runtimes, both files' suites now remove a field whose change is null, as the other vector files state. Each of the six mutation controls of those two rules is now caught. With the old suites, the two Python controls survived, and so did the TypeScript control of `redeliver` in push run 53176843220.
 - In the same run, the C# half of `adapter-mutations` failed its baseline: Perturb.Extensions.AI.Tests reads the `perturb.dev/v2` records that the freeze moved into `conformance/corpus`, which its scratch trees did not copy. They now do. CI also starts `checks` and `compare` before the mutation shards, which are no longer longer than they are.
 - `integrations/agents/live.py` builds the C# agent in a temporary folder that it now resolves. On macOS, which reaches that folder through a link, the agent could not see the core's types, so the offline campaign test of [#88](https://github.com/yoichiozaki/perturb/issues/88) failed there.
-- The TypeScript readers count a file's braces, brackets and commas before they decode it about four times as fast. On a record of 96 MiB that count took 0.9 to 1.6 s, and the test that reads records at their limits took 5 s, which let a loaded Windows runner stop `engine.test.js` at its 60 s limit. The counts are the same.
 
 ### Removed
 
